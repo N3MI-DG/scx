@@ -251,6 +251,10 @@ fn through(
             interval: grown_iv,
         };
     }
+    // An edge is proved to meet the new seam only at `to` against the seam's one angle.
+    if super::cut_spread_of(&grown, &frame, &[seam], face)? > 0.0 {
+        return Err(SeamError::CutShape { face, edge: e.id });
+    }
     // The edges ending at `to` meet the new seam there: each proved to reach its angle
     // nowhere else, then left out of the crossing test the moves make.
     let mut at_to = Vec::new();

@@ -1335,7 +1335,7 @@ fn own_seams(body: &Brep, v: VertexId) -> Vec<FaceId> {
 /// The hull on `face`'s [`cut_frame`] of the band of `asks` ([`off_crowded_ends`]).
 fn band(body: &Brep, face: FaceId, asks: &[BlendAsk]) -> Option<Hull> {
     let f = body.face(face)?;
-    let frame = cut_frame(body, face).ok()?;
+    let (frame, spread) = cut_frame(body, face).ok()?;
     let uses = || f.record().loops.iter().flat_map(|l| &l.uses);
     let corners: Vec<VertexId> = uses()
         .filter_map(|u| body.edge(u.edge))
@@ -1344,7 +1344,7 @@ fn band(body: &Brep, face: FaceId, asks: &[BlendAsk]) -> Option<Hull> {
     let zone = body.resolution().zone().mm();
     let mut hull = Hull::new();
     for a in asks {
-        let reach = zone + a.size.scale().mm();
+        let reach = zone + a.size.scale().mm() + spread.mm();
         for e in a.edges.iter().filter_map(|&e| body.edge(e)) {
             let ends = e.ends();
             if uses().any(|u| u.edge == e.id()) {

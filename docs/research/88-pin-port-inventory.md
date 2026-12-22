@@ -142224,9 +142224,17 @@ searched kinds. The boxes are `Extent2d` and `Extent3d`, whose empty box is no b
   build). The face's own surface is kept apart from it: `Turned::was` and the turn back restore that one, on every path
   (plain, slid, split, lifted, through a vertex, across holes, no turn), so a turn and its turn back leave no change.
 - A cut has one angle only where it is proved on one half-plane from the axis, all its pieces on the same one
-  (`on_half_plane`): a line by its ends, a circle by the closed-form range of its two coordinates over its interval, a NURBS
+  (`spread_on`): a line by its ends, a circle by the closed-form range of its two coordinates over its interval, a NURBS
   curve with positive weights by its control points. Any other is `SeamError::CutShape`, naming the face and the edge; before,
   a cut read at its ends and its middle could bow between them, and one that failed the reading was taken to be at `u = 0`.
+- The circle's range is an enclosure: the angle of an extreme is reduced by the rounded turn with that rounding counted, so
+  an arc at large angles that may pass its extreme is taken to pass it (at about 1e15 every arc is). A cut rational curve's
+  points take the rounding of its weights.
+- A cut within its edge's accuracy of `u = 0` but not on it: read from the ruling it is on, where there is one. Where its
+  cuts lie on no one ruling exactly, what they stand off by (`cut_spread_of`) widens every hull a seam is placed or tested by:
+  the room, the crossing test of a turn (plain, slid, split, lifted), the turn back, the pieces on the axis and the hulls the
+  blend and the local operations build (`cut_frame` gives it). A turn through a vertex is refused (`CutShape`), and a seam
+  cut across holes is left, where it is not nought.
 - Read for a cylinder, a cone, a sphere and a torus. A surface of revolution kept as a procedure is still taken from its own
   `u = 0`, unproved, as before.
 - `seam::lift`: an arc of the rim the seam's kept end slides on is no landing place for the end that leaves its feature; it

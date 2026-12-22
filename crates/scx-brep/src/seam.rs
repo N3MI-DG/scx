@@ -1000,8 +1000,10 @@ fn read_record(
 /// a cone imprinted at its seam and at +-90 deg, its pieces merged again). Every angle of this
 /// module runs from the cut, so such a face is read on a frame that starts there, taken from
 /// the cuts' point farthest off the axis; each cut is then proved to lie on that half-plane
-/// whole ([`on_half_plane`]). Only a cylinder, a cone, a sphere and a torus are read so: any
-/// other surface is taken from its own `u = 0`, unproved.
+/// whole ([`spread_on`]). So is a face whose cuts stand off `u = 0` within their reach, where
+/// they lie on one half-plane exactly; where they lie on none exactly, what they stand off by
+/// is carried into every test of the turned seam ([`cut_spread_of`]). Only a cylinder, a cone, a
+/// sphere and a torus are read so: any other surface is taken from its own `u = 0`, unproved.
 fn cut_of(surface: &Surface, edges: &[FaceEdge], face: FaceId) -> Cut {
     let frame = match surface {
         Surface::Cylinder(c) => *c.frame(),
@@ -1021,14 +1023,18 @@ fn cut_of(surface: &Surface, edges: &[FaceEdge], face: FaceId) -> Cut {
             _ => None,
         })
         .collect();
-    let off = |frame: &Frame| {
-        cuts.iter()
-            .find(|(e, curve, over)| !on_half_plane(curve, *over, frame, e.reach))
-            .map(|(e, ..)| e.id)
+    // The cuts' spread on a frame, or the first cut not proved within its reach of it.
+    let spread = |frame: &Frame| {
+        cuts.iter().try_fold(0.0_f64, |s, (e, curve, over)| {
+            spread_on(curve, *over, frame, e.reach)
+                .map(|d| s.max(d))
+                .ok_or(e.id)
+        })
     };
-    let Some(edge) = off(&frame) else {
+    let own = spread(&frame);
+    if own == Ok(0.0) {
         return Cut::AtStart;
-    };
+    }
     let z = frame.z().as_vec();
     let mut far = Vec3::ZERO;
     for (_, curve, over) in &cuts {
@@ -1040,50 +1046,96 @@ fn cut_of(surface: &Surface, edges: &[FaceEdge], face: FaceId) -> Cut {
             }
         }
     }
-    let Some(to) = Frame::new(frame.origin(), z, far) else {
-        return Cut::Unplaced(edge);
+    let placed = match Frame::new(frame.origin(), z, far) {
+        Some(to) => spread(&to).map(|s| (to, s)),
+        None => own.map(|s| (frame, s)),
     };
-    if let Some(edge) = off(&to) {
-        return Cut::Unplaced(edge);
+    match (own, placed) {
+        // Within their reach of `u = 0`, and on no half-plane exactly.
+        (Ok(_), Err(_)) => Cut::AtStart,
+        (Ok(_), Ok((_, s))) if s > 0.0 => Cut::AtStart,
+        (_, Ok((to, _))) => on_frame(surface, to, face).map_or_else(
+            |_| own.map_or_else(Cut::Unplaced, |_| Cut::AtStart),
+            Cut::Off,
+        ),
+        (Err(_), Err(edge)) => Cut::Unplaced(edge),
     }
-    on_frame(surface, to, face).map_or(Cut::Unplaced(edge), Cut::Off)
 }
 
-/// Whether `curve` over `over` is proved to lie within `reach` of `frame`'s half-plane from
-/// its axis through its x axis: `|y| <= reach` and `x >= -reach`, a convex set. A line lies in
-/// it with its ends, a NURBS curve with positive weights with its control points over the
-/// interval (its hull), a circle where the ranges of its two coordinates do. Not proved for any
-/// other curve.
-fn on_half_plane(curve: &Curve, over: Extent1d, frame: &Frame, reach: f64) -> bool {
-    let (x, y) = (frame.x().as_vec(), frame.y().as_vec());
-    let on = |p: Point3| {
-        let w = p - frame.origin();
-        w.dot(x) >= -reach && w.dot(y).abs() <= reach
+/// How far `curve` over `over` may stand to either side of `frame`'s half-plane from its axis
+/// through its x axis (mm), where it is proved to lie within `reach` of it: `|y| <= reach` and
+/// `x >= -reach`, a convex set. Nought where it is on it to rounding, else a bound of `|y|`,
+/// rounding included. A line lies in the set with its ends, a NURBS curve with positive
+/// weights with its control points over the interval (its hull), a circle where the ranges of
+/// its two coordinates do. `None` where that is not proved, and for any other curve.
+fn spread_on(curve: &Curve, over: Extent1d, frame: &Frame, reach: f64) -> Option<f64> {
+    let (o, x, y) = (frame.origin(), frame.x().as_vec(), frame.y().as_vec());
+    // The least `x`, the greatest `|y|`, and the rounding in both.
+    let held = |left: f64, side: f64, pad: f64| {
+        (left - pad >= -reach && side + pad <= reach).then_some(if side <= pad {
+            0.0
+        } else {
+            side + pad
+        })
+    };
+    let hull = |points: &mut dyn Iterator<Item = Point3>, rounding: f64| {
+        let (mut left, mut side, mut scale) = (f64::INFINITY, 0.0_f64, 0.0_f64);
+        for p in points {
+            let w = p - o;
+            // `min` and `max` drop a NaN.
+            if !w.length().is_finite() {
+                return None;
+            }
+            left = left.min(w.dot(x));
+            side = side.max(w.dot(y).abs());
+            scale = scale.max(w.length() + o.to_vec().length());
+        }
+        held(left, side, rounding * scale)
     };
     match curve {
-        Curve::Line(_) => on(curve.point(over.min())) && on(curve.point(over.max())),
+        Curve::Line(_) => hull(
+            &mut [curve.point(over.min()), curve.point(over.max())].into_iter(),
+            ROUNDING,
+        ),
         Curve::Circle(c) => {
-            let (lo, _) = circle_along(c, over, frame.origin(), x);
-            let (left, right) = circle_along(c, over, frame.origin(), y);
-            lo >= -reach && left >= -reach && right <= reach
+            let (left, _) = circle_along(c, over, o, x);
+            let (lo, hi) = circle_along(c, over, o, y);
+            let at = c.frame().origin();
+            let scale = (at - o).length() + o.to_vec().length() + c.radius().mm();
+            held(left, hi.max(-lo), ROUNDING * scale)
         }
         Curve::Nurbs(n) => {
-            let hull = |n: &scx_nurbs::NurbsCurve<3>| {
-                n.points().iter().all(|&[a, b, c]| on(Point3::new(a, b, c)))
+            let points = |n: &scx_nurbs::NurbsCurve<3>, rounding: f64| {
+                hull(
+                    &mut n.points().iter().map(|&[a, b, c]| Point3::new(a, b, c)),
+                    rounding,
+                )
             };
             let dom = n.domain();
-            n.weights().is_none_or(|w| w.iter().all(|&w| w > 0.0))
-                && dom.min() <= over.min()
-                && over.max() <= dom.max()
-                && (hull(n) || restricted(n, over.min(), over.max()).is_some_and(|n| hull(&n)))
+            // Cutting a rational curve rounds its points by up to the ratio of its weights.
+            let (light, heavy) = n.weights().map_or((1.0, 1.0), |w| {
+                w.iter()
+                    .fold((f64::INFINITY, 0.0_f64), |(a, b), &w| (a.min(w), b.max(w)))
+            });
+            if !(light > 0.0 && dom.min() <= over.min() && over.max() <= dom.max()) {
+                return None;
+            }
+            points(n, ROUNDING).or_else(|| {
+                points(
+                    &restricted(n, over.min(), over.max())?,
+                    ROUNDING * (heavy / light),
+                )
+            })
         }
-        _ => false,
+        _ => None,
     }
 }
 
 /// The range of the coordinate from `origin` along `dir` on circle `c` over the angles `over`:
 /// `m + a cos t + b sin t`, whose extremes are at the interval's ends and where `t` is the
-/// angle of `(a, b)`, or opposite it, inside the interval.
+/// angle of `(a, b)`, or opposite it, inside the interval. An extreme that rounding leaves in
+/// doubt is taken to be inside: the range is never short of it by more than the arithmetic of
+/// the coordinate itself.
 fn circle_along(c: &scx_curve::Circle, over: Extent1d, origin: Point3, dir: Vec3) -> (f64, f64) {
     let centre = c.frame().origin();
     let m = (centre - origin).dot(dir);
@@ -1094,13 +1146,54 @@ fn circle_along(c: &scx_curve::Circle, over: Extent1d, origin: Point3, dir: Vec3
         let (s, c) = fmath::sin_cos(t);
         m + a * c + b * s
     };
-    let (p, q) = (at(over.min()), at(over.max()));
+    let (from, to) = (over.min(), over.max());
+    let (p, q) = (at(from), at(to));
     let (top, size) = (fmath::atan2(b, a), fmath::hypot(a, b));
-    let inside = |t: f64| over.min() + (t - over.min()).rem_euclid(TAU) <= over.max();
+    // `t - from` is rounded to within `EPSILON / 2` of itself, and reducing it by the rounded
+    // `TAU` leaves the difference of the two for each turn, `EPSILON / 4` of the angle: all
+    // under `EPSILON` of the largest angle here, of which four are taken either side. Past an
+    // angle of about 1e15 that is a turn, and every extreme is inside.
+    let slack = 4.0 * f64::EPSILON * (from.abs().max(to.abs()) + TAU);
+    let inside = |t: f64| (t - from + slack).rem_euclid(TAU) <= to - from + 2.0 * slack;
     (
         if inside(top + PI) { m - size } else { p.min(q) },
         if inside(top) { m + size } else { p.max(q) },
     )
+}
+
+/// How far the seam edges `seams` of `read` may stand to either side of `frame`'s half-plane
+/// (mm), wherever a turn takes them. The turn is rigid, so a seam is clear of a curve at the
+/// angle its frame is turned by where the curve, taken that much wider, does not reach the
+/// angle: the margin every hull a seam is placed or tested by is built with.
+///
+/// # Errors
+///
+/// `CutShape` for a seam not proved within its reach of the half-plane, on a surface whose
+/// cuts are read ([`cut_of`]).
+fn cut_spread_of(
+    read: &FaceRead,
+    frame: &Frame,
+    seams: &[usize],
+    face: FaceId,
+) -> Result<f64, SeamError> {
+    let mut most = 0.0_f64;
+    for e in seams.iter().filter_map(|&i| read.edges.get(i)) {
+        let EdgeShape::Curve { curve, interval } = &e.shape else {
+            continue;
+        };
+        match spread_on(curve, *interval, frame, e.reach) {
+            Some(s) => most = most.max(s),
+            None if matches!(
+                read.surface,
+                Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_)
+            ) =>
+            {
+                return Err(SeamError::CutShape { face, edge: e.id });
+            }
+            None => {}
+        }
+    }
+    Ok(most)
 }
 
 fn read_body(body: &Brep, face: FaceId) -> Result<FaceRead, SeamError> {
@@ -1421,12 +1514,13 @@ fn hull_of(read: &FaceRead, frame: &Frame, edges: &[usize], margin: f64) -> Hull
 /// pole or apex along the surface's meridian, must lie within the tolerance of every
 /// vertex of the face on the axis. A hull off the axis is clear; one on it with no vertex
 /// there, or on a surface whose meridian near the axis has no bound here, is not.
-/// `tolerance` gives a vertex's point and tolerance (mm).
+/// A seam `spread` to either side of its angle adds that to `off`. `tolerance` gives a
+/// vertex's point and tolerance (mm).
 fn axis_clear(
     read: &FaceRead,
     frame: &Frame,
     hull: &Hull,
-    at: f64,
+    (at, spread): (f64, f64),
     tolerance: impl Fn(VertexId) -> Option<(Point3, f64)>,
 ) -> bool {
     if !hull.touches_axis() {
@@ -1446,7 +1540,7 @@ fn axis_clear(
         delta = delta.min(d * TAU);
     }
     // The bound is grown by a part in 10^12 to cover its own rounding.
-    let radius = 2.0 * hull.axis_reach() / fmath::sin(delta) * (1.0 + 1e-12);
+    let radius = 2.0 * (hull.axis_reach() + spread) / fmath::sin(delta) * (1.0 + 1e-12);
     // From the radius off the axis to the distance from the pole or apex: a cone's
     // meridian leaves the apex at its half-angle, a sphere's square to the axis, so a point
     // within a quarter turn of the pole lies within sqrt 2 of its radius.
@@ -1488,14 +1582,19 @@ fn axis_refusal(surface: &Surface, face: FaceId) -> SeamError {
 }
 
 /// The frame `face` of `body` is read on here: its surface's [`seam_frame`], its x axis toward
-/// where the face is cut open even where that is not the surface's `u = 0`. A band given to
-/// [`seam_room_beside`] or [`seam_room_clear_of`] is built on it.
+/// where the face is cut open even where that is not the surface's `u = 0`; and how far the cut
+/// may stand to either side of that x axis, nought but for a cut kept within its accuracy only.
+/// A band given to [`seam_room_beside`] or [`seam_room_clear_of`] is built on the frame, its
+/// reach widened by that much.
 ///
 /// # Errors
 ///
 /// `Absent`, `CutShape`, and as [`seam_frame`].
-pub fn cut_frame(body: &Brep, face: FaceId) -> Result<Frame, SeamError> {
-    seam_frame(read_body(body, face)?.cut_surface(face)?, face)
+pub fn cut_frame(body: &Brep, face: FaceId) -> Result<(Frame, Length), SeamError> {
+    let read = read_body(body, face)?;
+    let frame = seam_frame(read.cut_surface(face)?, face)?;
+    let spread = cut_spread_of(&read, &frame, &layout(&read, &frame).seams, face)?;
+    Ok((frame, Length::from_mm(spread)))
 }
 
 /// Where `face`'s seam can go so that it clears `region`: [`SeamRoom::Clear`] where it
@@ -1557,6 +1656,7 @@ fn room_beside(
     }
     let frame = seam_frame(read.cut_surface(face)?, face)?;
     let zone = body.resolution().zone().mm();
+    let spread = || cut_spread_of(&read, &frame, &layout(&read, &frame).seams, face);
     let hull = match region {
         Region::Loops | Region::Features => {
             let edges = || {
@@ -1576,7 +1676,7 @@ fn room_beside(
         }
         Region::Footprint(points) => {
             let mut hull = Hull::new();
-            hull.add_points(&frame, points, zone);
+            hull.add_points(&frame, points, zone + spread()?);
             if hull.touches_axis() || hull.is_whole() {
                 return Err(footprint_refusal(&read.surface, &frame, points, zone, face));
             }
@@ -1584,13 +1684,19 @@ fn room_beside(
         }
         Region::Band { edges, margin } => {
             let mut hull = Hull::new();
+            let spread = spread()?;
             for &id in edges {
                 let e = body
                     .edge(id)
                     .ok_or_else(|| SeamError::Absent { entity: id.into() })?;
                 if let EdgeShape::Curve { curve, interval } = e.shape() {
                     let acc = e.accuracy().map_or(0.0, |a| a.acc.length().mm());
-                    hull.add_curve(&frame, curve, *interval, zone.max(acc) + margin.mm());
+                    hull.add_curve(
+                        &frame,
+                        curve,
+                        *interval,
+                        zone.max(acc) + margin.mm() + spread,
+                    );
                 }
             }
             if hull.touches_axis() {
@@ -1637,14 +1743,15 @@ where
             return Err(e);
         }
     }
-    let mut hull = hull_of(read, frame, &lay.rest, 0.0);
+    let spread = cut_spread_of(read, frame, &lay.seams, face)?;
+    let mut hull = hull_of(read, frame, &lay.rest, spread);
     hull.join(band);
     let room = place(&hull, face)?;
     let at = match room {
         SeamRoom::Clear { .. } => 0.0,
         SeamRoom::Turn { by, .. } => by,
     };
-    if !axis_clear(read, frame, &hull, at, tolerance) {
+    if !axis_clear(read, frame, &hull, (at, spread), tolerance) {
         return Err(axis_refusal(&read.surface, face));
     }
     Ok(room)
@@ -2329,10 +2436,12 @@ fn moves(
     by: f64,
     face: FaceId,
 ) -> Result<Moves, SeamError> {
-    // The new seam must cross none of the face's other edges.
+    // The new seam must cross none of the face's other edges, wherever it stands about its
+    // angle.
+    let spread = cut_spread_of(read, frame, &lay.seams, face)?;
     for &i in &lay.rest {
         if let Some(e) = read.edges.get(i)
-            && hull_of(read, frame, &[i], 0.0).holds(by)
+            && hull_of(read, frame, &[i], spread).holds(by)
         {
             return Err(SeamError::Crossing { face, edge: e.id });
         }
@@ -2660,6 +2769,18 @@ fn plan_back(draft: &Draft, t: &Turned, zone: f64) -> Result<Result<Plan, Kept>,
         }
     } else {
         let input = (-t.by).rem_euclid(1.0);
+        // The seams the turn moved stand about the input angle as about the turned one.
+        let moved: Vec<usize> = lay
+            .seams
+            .iter()
+            .copied()
+            .filter(|&i| {
+                (read.edges.get(i)).is_some_and(|e| t.edges.iter().any(|(id, ..)| *id == e.id))
+            })
+            .collect();
+        let Ok(spread) = cut_spread_of(&read, &frame, &moved, t.face) else {
+            return Ok(Err(Kept::Moved));
+        };
         // A lifted seam's input ruling ends on the features at the vertex it left.
         let rest: Vec<usize> = lay
             .rest
@@ -2675,7 +2796,7 @@ fn plan_back(draft: &Draft, t: &Turned, zone: f64) -> Result<Result<Plan, Kept>,
             .collect();
         if let Some(e) = rest
             .iter()
-            .find(|&&i| hull_of(&read, &frame, &[i], 0.0).holds(input))
+            .find(|&&i| hull_of(&read, &frame, &[i], spread).holds(input))
             .and_then(|&i| read.edges.get(i))
         {
             // A hole the round left across the input ruling: cut it there, as the pin does.
@@ -2698,8 +2819,8 @@ fn plan_back(draft: &Draft, t: &Turned, zone: f64) -> Result<Result<Plan, Kept>,
         if !axis_clear(
             &read,
             &frame,
-            &hull_of(&read, &frame, &rest, 0.0),
-            input,
+            &hull_of(&read, &frame, &rest, spread),
+            (input, spread),
             tolerance,
         ) {
             return Ok(Err(Kept::OnAxis));
@@ -3019,7 +3140,7 @@ mod tests {
         let hull = hull_of(&read, &frame(), &[0], 0.0);
         assert!(hull.touches_axis() && !hull.is_whole());
         let clear = |tol: f64| {
-            axis_clear(&read, &frame(), &hull, 0.5, |v| {
+            axis_clear(&read, &frame(), &hull, (0.5, 0.0), |v| {
                 let t = if v == VertexId::from_raw(0) {
                     interval.min()
                 } else {
@@ -3047,7 +3168,7 @@ mod tests {
         let ((s0, c0), (s1, c1)) = (fmath::sin_cos(from), fmath::sin_cos(to));
         assert!(s0 < 0.0 && s1 > 0.0 && c0 > 0.0 && c1 > 0.0);
         let over = Extent1d::new(from, to).unwrap();
-        assert!(!on_half_plane(&c.into(), over, &frame(), 1e-5));
+        assert_eq!(spread_on(&c.into(), over, &frame(), 1e-5), None);
     }
 
     /// A circle about the axis covers its own angles, widened by the reach's angle.
