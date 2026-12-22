@@ -236,7 +236,7 @@ mod tests {
     /// Poles of 100 and a cut where the curve passes the origin: the cut's place is 1e-2 and
     /// carries the rounding of the poles, not its own. The bound holds against the polynomials
     /// themselves, at the start, along the piece, at the far end and in the tail past the joint,
-    /// run forward and back, and stays a few last places of the poles.
+    /// run forward and back, and stays some last places of the poles.
     #[test]
     fn the_bound_holds_where_a_cut_cancels() {
         let line = |knots: Vec<f64>, x: &[f64]| {
@@ -265,6 +265,10 @@ mod tests {
         .unwrap();
         let first = new.points().first().unwrap()[0];
         assert!((first - start).abs() <= off, "{first} {start} {off}");
+        // an enclosed point goes through three levels, each some five last places either side, of
+        // poles up to 300 from the one they are read about: two points are 32 of them, and the
+        // new curve's own poles are rounded by no more
+        let tight = 64.0 * f64::EPSILON * 300.0;
         for i in -40..=40 {
             let near = 1.0 / 3.0 + f64::from(i) * 2.0_f64.powi(-20);
             for (c, from, end) in [
@@ -277,7 +281,7 @@ mod tests {
                 for (c, from, end, x) in [(c, from, end, 1.0), (&back, -end, -from, -1.0)] {
                     let over = Extent1d::new(from, end).unwrap();
                     let (new, off) = leaving(c, over, Vec3::new(x, 0.0, 0.0), 1e-7).unwrap();
-                    assert!(off < 1e-12, "{from} {end}: {off}");
+                    assert!(off < tight, "{from} {end}: {off}");
                     for k in 0..=8 {
                         let t = (from + (end - from) * f64::from(k) / 8.0).min(end);
                         let side = if k == 0 { Side::Above } else { Side::Below };
