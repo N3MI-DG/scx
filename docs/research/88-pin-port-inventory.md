@@ -142203,6 +142203,10 @@ read as lines in space. No solidcore or new external dependency; trigonometry by
   turns are exact and the halves of a circle meet exactly. Angles are read modulo 360, and ends a sketch
   takes as one point are a whole turn (docs/12 `dxf-arc-angles-not-modulo-a-turn`,
   `dxf-nearly-whole-arc-lost`). A value that is not finite gives `None`.
+  An arc over 359.9 degrees is two halves too: three points whose ends all but meet do not hold its
+  centre (docs/12 `dxf-nearly-whole-arc-off-its-centre`). The limit is an angle, so a drawing gives the
+  same pieces wherever it lies. A bulge that nearly closes keeps the ends the file gives: the file itself
+  holds its centre no better.
 - `scx_dxf::bulge_middle`: the chord's length cancels, so there is no root and no shortest chord.
 - `scx_dxf::WirePlacement`: pivot, turn, scale, move. The turn is in degrees (the caller has them), exact
   at a quarter turn. Each point is measured from the pivot first, as in the pin.

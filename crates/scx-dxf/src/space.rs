@@ -18,6 +18,13 @@ use scx_planar::wire3d::MEET;
 /// 0 to 360 leaves (the pin's allowance).
 const WHOLE_TURN: f64 = 1e-9;
 
+/// The longest arc (degrees) held by one triple of points. The ends of a longer one are so close
+/// that their rounding turns the chord between them, and with it the circle through the three
+/// points: the centre is off by the rounding times `2 / (turn left out, in radians)`, 1146 here,
+/// which stays under [`MEET`] for a drawing some metres across. It grows without limit from there:
+/// 0.03 mm on a radius of 100 near (1000, 1000, 1000) where the ends are 1e-9 apart.
+const ONE_ARC: f64 = 359.9;
+
 /// The object coordinate system of an entity with this extrusion direction (groups 210, 220, 230),
 /// by the DXF reference's arbitrary axis algorithm: z along the direction, x along world Y × z
 /// where z lies within 1/64 of the world's Z axis in both x and y, along world Z × z elsewhere.
@@ -41,9 +48,10 @@ pub fn object_frame(extrusion: Vec3) -> Option<Frame> {
 /// there from `degrees[0]` to `degrees[1]`, each read modulo 360. Equal angles are a whole turn, so
 /// a `CIRCLE` is `[0.0, 0.0]`.
 ///
-/// One arc, or two halves that meet exactly at both ends for a whole turn: one arc cannot start
-/// and end at the same point. An arc within 1e-9 degrees of a whole turn, or one over a half
-/// turn whose ends a sketch takes as one point ([`MEET`]), is a whole turn.
+/// One arc, or two halves for one longer than 359.9 degrees: three points of which two all but
+/// meet do not hold a circle. The halves meet exactly, and at both ends for a whole turn. An arc
+/// within 1e-9 degrees of a whole turn, or one over a half turn whose ends a sketch takes as one
+/// point ([`MEET`]), is a whole turn.
 ///
 /// `None` when a value is not finite, `radius` is not above 0, or a point is out of an `f64`'s
 /// range.
@@ -70,14 +78,15 @@ pub fn arc_pieces(
     let whole = sweep == 0.0
         || sweep >= 360.0 - WHOLE_TURN
         || (sweep > 180.0 && start.distance_squared(end) < MEET * MEET);
-    Some(if whole {
-        let half = at(from + 180.0)?;
+    let (sweep, end) = if whole { (360.0, start) } else { (sweep, end) };
+    let half = at(from + sweep * 0.5)?;
+    Some(if sweep > ONE_ARC {
         vec![
-            [start, at(from + 90.0)?, half],
-            [half, at(from + 270.0)?, start],
+            [start, at(from + sweep * 0.25)?, half],
+            [half, at(from + sweep * 0.75)?, end],
         ]
     } else {
-        vec![[start, at(from + sweep * 0.5)?, end]]
+        vec![[start, half, end]]
     })
 }
 

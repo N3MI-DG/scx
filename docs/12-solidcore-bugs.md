@@ -5715,3 +5715,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 784a872481): (1, 2, 3). The length is tested against 1e-12, and its square overflows.
 - scx (PF5077): (3, 1, 2): `a_sideways_extrusion_uses_world_z_for_the_x_axis`.
 - Row: none (scx right). Seen: pins 22d4cd3e4c, 784a872481, 54472e42f5.
+
+### `dxf-nearly-whole-arc-off-its-centre`
+
+**SolidCraft's 3-D DXF reader moves an `ARC` a hair short of a whole turn off its centre.**
+- Input (`cad_geom::placement3::dxf_arc_pieces`): centre (987.3, 912.7, 951.1), extrusion (0.3, 0.4, 0.8), the ends 2e-9 apart, 200 start angles.
+- Truth: the entity's own centre and radius.
+- solidcore (pin 784a872481): the circle through its three points has its centre off by up to 8.4e-4 on a radius of 5 and 2.2e-2 on a radius of 100 (2.3e-8 at 0.001 degrees short). The ends' rounding turns the chord between them. Exact arithmetic on the same three points misses by as much, so no formula for the centre mends it.
+- scx (PF5077): an arc over 359.9 degrees is two halves, the centre within 1e-9: `crates/scx-dxf/tests/space.rs` `a_nearly_whole_arc_keeps_its_centre`.
+- Row: none (scx right). Seen: pins 784a872481, 54472e42f5.

@@ -19,7 +19,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::wire3d::arc_from_3_points;
+use scx_planar::wire3d::{MEET, arc_from_3_points};
 
 const UP: Frame = Frame::WORLD;
 
@@ -183,12 +183,47 @@ fn ends_a_sketch_takes_as_one_point_are_a_whole_turn() {
     let halves = arc_pieces(Point3::ORIGIN, 1.0, nearly, &UP).unwrap();
     assert_eq!(halves.len(), 2);
     assert!(halves.iter().all(|h| is_arc(*h)));
-    // On a radius of 100 they are 1.7e-8 apart, two points: one arc.
-    let one = arc_pieces(Point3::ORIGIN, 100.0, nearly, &UP).unwrap();
-    assert!(one.len() == 1 && is_arc(one[0]));
+    assert_eq!(halves[1][2], halves[0][0]);
+    // On a radius of 100 they are 1.7e-8 apart, two points: the arc stays open.
+    let open = arc_pieces(Point3::ORIGIN, 100.0, nearly, &UP).unwrap();
+    let gap = open[1][2].distance(open[0][0]);
+    assert!((gap - 1e-6_f64.to_radians()).abs() < 1e-13, "{gap}");
     // Ends as near each other on a short arc are a short arc.
     let short = arc_pieces(Point3::ORIGIN, 1.0, [0.0, 1e-8], &UP).unwrap();
     assert_eq!(short.len(), 1);
+}
+
+/// Every arc comes back on its own centre and radius, however near its ends are, far from the
+/// origin and on a tilted plane. As one triple of points the last two sweeps miss by up to 0.03.
+#[test]
+fn a_nearly_whole_arc_keeps_its_centre() {
+    let tilted = object_frame(Vec3::new(0.3, 0.4, 0.8)).unwrap();
+    let c = p3(987.3, 912.7, 951.1);
+    for frame in [UP, tilted] {
+        let centre = frame.to_world(c);
+        for radius in [1.0, 5.0, 100.0] {
+            // The last leaves the ends 2e-9 apart.
+            let least = (2e-9_f64 / radius).to_degrees();
+            for (left_out, count) in [(90.0, 1), (0.1001, 1), (0.0999, 2), (1e-3, 2), (least, 2)] {
+                for from in [0.0, 17.3, 201.9] {
+                    let turn = [from, from + 360.0 - left_out];
+                    let pieces = arc_pieces(c, radius, turn, &frame).unwrap();
+                    let at = format!("r {radius}, {turn:?}");
+                    assert_eq!(pieces.len(), count, "{at}");
+                    for &[a, m, b] in &pieces {
+                        let arc = arc_from_3_points(a, m, b).unwrap();
+                        assert!(arc.centre.distance(centre) < MEET, "{at}: {arc:?}");
+                        assert!((arc.radius - radius).abs() < MEET, "{at}: {arc:?}");
+                    }
+                    assert!(pieces.windows(2).all(|p| p[0][2] == p[1][0]), "{at}");
+                    let ends = [pieces[0][0], pieces[count - 1][2]];
+                    let chord = 2.0 * radius * (left_out.to_radians() * 0.5).sin();
+                    let gap = ends[0].distance(ends[1]);
+                    assert!((gap - chord).abs() < 1e-11, "{at}: {gap} for {chord}");
+                }
+            }
+        }
+    }
 }
 
 /// Angles are directions: any whole number of turns more or less is the same arc. SolidCraft's
