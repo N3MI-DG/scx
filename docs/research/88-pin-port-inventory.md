@@ -144221,3 +144221,20 @@ measured from the cylinder's own origin, so one solid drawn two ways got two cor
   red). `tests/ext.rs` `flat_disc_corner_is_one_body_however_it_is_drawn` holds the body to 1e-6 mm^3 over four drawings.
 - sampled: none new. retries: none. slow-downs: a few additions a spring, not measured.
 - Apart: the least fill degree that certifies jumps by about 0.13 mm^3 as an input crosses its line (row PF6595).
+
+## PF6737 as built (2026-12-22): two panels that rest at a shared corner are not swept along their joint
+
+The whole check of the hull of two circles ended in 17 s in place and not in 30 minutes scaled by 25.4 or turned.
+
+- **Cause** (`scx-check`, `cross/band.rs`): neighbouring panels share a rim and a ruling, and both charts stand still at the
+  corner where the rim rests. Every count proved the bands beside both edges but for the piece at that corner. A band with a
+  failing end was kept only for a procedural face or a net's collapsed side, so both were thrown away and the pair was asked
+  whole. The intersector's edge solves then swept the joint box by box at the resolution, work that grows with the joint's length
+  over the resolution. It ended early only where a box at the corner was refused, which rounding decides.
+- **Now:** at a corner whose control point both nets hold twice (`corner::rests_at`, exact, so the same wherever the body
+  lies) the finest band is kept, as at a collapsed side, and its short run is left to the asks.
+- **A stop:** one pair of faces spends at most `PAIR_WORK` (2^24) units, whatever the check's budget. Past it the pair is
+  `Why::Exhausted`, its faces named, and the other pairs are checked.
+- Pin: none to compare; its check asks no pair of faces.
+- Test: `faces_cross_resting_corner.rs`, two mirrored ruled panels given by their control points.
+- sampled: none. retries: none. slow-downs: none found.
