@@ -141886,6 +141886,7 @@ or new external dependency; determinism by plain f64 and `fmath`.
   absolute error of an ulp of 1); these do not. Elsewhere the last bits move.
 - tests: `open_conic`'s `inverse_hyperbolics_are_accurate_and_odd` goes with the copies it tested; scx-num
   `fmath.rs` and `fmath_worst.rs` hold the functions to correct rounding.
+
 ## repin-c25 slice 3 as built (12-22): `plane_geom` at pin 54472e42f5
 - #32724: the pin's new `PlaneGeom::dir_to_local` is `scx_num::frame::Frame::dir_to_local`, already here; its test is
   ported (`frame.rs` `a_directions_parts_are_its_parts_along_the_axes`).
@@ -142231,3 +142232,36 @@ searched kinds. The boxes are `Extent2d` and `Extent3d`, whose empty box is no b
   decides some, and it is the band's own (its area is the height times the period), so the test asks for that sign or none.
 - Pin route: `loop_area_sign` decides the same sign from an enclosed area, over Bezier hulls (`replaced`, as the ledger says).
 - sampled: none. retries: none. slow-downs: a few interval operations per refined part, not measured.
+
+
+## PF6565 as built (12-22, area-lab-setback-spring-1): a set-back corner's edge on a cylinder is its ends' alone
+
+A setback corner beside a cylinder leaves an edge (a spring) on it. The port took the pin's formula, whose heights are
+measured from the cylinder's own origin, so one solid drawn two ways got two corners (docs/12
+`cylinder-spring-follows-its-origin`). t2 review 1221zzYV.
+
+- The law: the height along the spring is `m + Q((h - m) W) / W`, `m` the middle of the two ends' heights, `W = 1 + t^2`,
+  `Q` the reduction from degree 6 to the quartic with the ends' values and derivatives and its middle coefficient its
+  neighbours' mean. `Q` is linear but does not keep `W`, hence the dependence without `m`. In code `FacePlane::new`
+  puts a cylinder's plane at the point of the axis between the ends, so no large height is formed or added back.
+- Unchanged: the curve lies on the cylinder, keeps both end tangents, and refuses as before. A cone's spring is exact at
+  degree 6 and a sphere's has no axis, so neither depended on an origin.
+- What moves (origin at the body's bottom, before and after; the fill's degree is 5 in all, before and after):
+
+  | case (rounds, setback) | before | after | edge on the cylinder moves |
+  |---|---|---|---|
+  | r 10, x 4 (1, 3) | 2335.398225 | 2335.399115 | 0.0026 mm |
+  | r 10, x 4 (2, 4) | 2296.972691 | 2296.974824 | 0.0026 |
+  | flat leaning 20 degrees (1, 3) | 1990.325413 | 1990.323203 | 0.0031 |
+  | acute, x -4 (1, 3) | 777.100065 | 777.097155 | 0.0006 |
+  | r 5, x 2 (1, 3) | 579.863940 | 579.867335 | 0.0096 |
+  | D prism (2/2.5/3; 3/3.75/4.5) | 2256.112366 | 2256.125240 | 0.0029 |
+
+- The D prism's 0.0129 mm^3 is not a change of degree: held at degree 5 it is the same, and at degree 6 0.0115. The volume
+  moves in a straight line with the origin, 0.0019 mm^3 for each mm; the ends' middle is 6.625 mm above the old origin.
+- The normals either side of the fill's edges agree to 5.6e-10 degrees on the cylinder and 3.8e-9 elsewhere, under both.
+- tests: `spring_on/tests.rs` `a_cylinder_s_spring_does_not_follow_its_origin` (origins to 1e6 mm, the axis reversed, the ends
+  swapped, ends at one height), `a_leaning_cylinder_s_spring_is_the_upright_one_s`, `a_cylinder_s_spring_shrinks_with_its_ends`;
+  `curved_setback.rs` `a_set_back_corner_does_not_follow_its_cylinder_s_origin` (eleven drawings of one solid).
+- sampled: none new. retries: none. slow-downs: none (a few additions a spring).
+- Apart: the least fill degree that certifies jumps by about 0.13 mm^3 as an input crosses its line (row PF6595).
