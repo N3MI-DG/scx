@@ -794,6 +794,7 @@ dependencies = [
  "scx-nurbs-surface",
  "scx-offset",
  "scx-planar",
+ "scx-profile",
  "scx-ssi",
  "scx-stitch",
  "scx-surface",

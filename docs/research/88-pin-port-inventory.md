@@ -141789,3 +141789,30 @@ or new external dependency; determinism by plain f64 and `fmath`.
   stay within that tolerance of square over the whole section (`on_edge::EndCut::square`, the edge roll's too).
   Test `a_wide_round_s_far_vertex_is_on_the_nose_s_own_tangent_plane`.
 - Left: the exact NURBS nose (the ledge's class reads an analytic cylinder only), row PF6272.
+
+
+## PF5070 as built (first part, 12-22): cad-geom slice S4, `path`, `chord_step` and `lean_geom` (research 107)
+
+SolidCraft's `cad_geom::{path, chord_step, lean_geom}` at the pin 784a872481 onto scx types.
+`arc_fit` is the second part.
+
+- `scx_paths::space_path`: the pin's `PathSpan` is `PathSeg`, which holds a sketch's free curve as
+  its span, not as a curve on a plane. New: `PathSeg::of_sketch` (a loose `Seg2`; a conic of any
+  weight is a span), `SpaceBezier::flat` (the plane and the sketch curve of a span in one plane),
+  `runs_square_to`.
+- **Fixed**: `PathSeg::tangents` of an arc of negative angle ran against the arc (the pin gives
+  them the way it runs; `along` was right). `path_sweep` reads them for the start of a path and at
+  its joints, so a path mixing such an arc with a free span was read as turning back there.
+- `scx_paths::chord_step` (new): `next_station`, `chord_copies`. The pin's eight parameters are a
+  `ChordRun`; `orient` and its normal are one `turned_about`; its `Invalid` is `Spacing` or `Path`.
+- `scx_paths::lean_wall` (new): `LeanWall`, `turn_share`, `slid_off`, with `UnitVec3` directions.
+- `scx_drawing::dash_phase` (new): `DashPhase`, a piece given as a `DashPiece`.
+- Replaced by what scx had: `PathSpan`'s ends, length, `along`, reversal, placement and points
+  (`PathSeg`); `flattened` (scx's sheet sweeps carry a span as it is).
+- Ledger: the 27 keys of the three modules flipped from APP.
+- tests: scx-paths `path_shapes.rs`, scx-drawing `dash_phase.rs`: every pin test of the three
+  modules but `results_are_the_adapters_to_the_bit` (bits of another maths library; closed forms
+  are asserted in its place) and `tangent_shares`' (a dot product).
+- sampled: `next_station` probes the path eight times a step and `runs_square_to` reads it at the
+  caller's places, both as the pin does; plain readings, recorded on no entity, so nothing is owed.
+  retries: none. slow-downs: none.

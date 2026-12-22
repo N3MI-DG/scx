@@ -19,15 +19,19 @@
 //! |---|---|
 //! | `SpaceBezier` and its methods | [`SpaceBezier`] (whole) |
 //! | `PathSeg::{Line, Arc, Bezier}` and `start, end, tangents, length, along, reversed, mapped` | [`PathSeg`] (whole) |
-//! | `PathSeg::Curve { plane, seg }`, `of_sketch`, `space_bezier` | [`PathSeg::of_segment`]: a sketch line, arc, cubic, hyperbola arc or Bezier carried onto its plane; an ellipse arc takes its edge's curve |
+//! | `PathSeg::Curve { plane, seg }`, `of_sketch`, `space_bezier` | [`PathSeg::of_segment`]: a sketch line, arc, cubic, hyperbola arc or Bezier carried onto its plane; an ellipse arc takes its edge's curve. [`PathSeg::of_sketch`] the same of a loose [`Seg2`], whose conic is a span whatever its weight |
+//! | `PathSpan::flat` | [`SpaceBezier::flat`] |
+//! | `runs_square_to` | [`runs_square_to`] |
 //! | `catmull_rom::{is_closed, spans, samples, beziers}` | [`catmull_rom`] (whole) |
 
 use core::f64::consts::TAU;
 
 use scx_num::fmath;
 use scx_num::frame::Frame;
-use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, UnitVec3, Vec3, sqrt};
 use scx_planar::Segment;
+use scx_profile::{Bezier, Seg2};
 
 /// The highest degree of a [`SpaceBezier`] (the record's).
 pub const MAX_BEZIER_DEGREE: usize = 9;
@@ -389,6 +393,59 @@ impl SpaceBezier {
         Self::new(&tail)
     }
 
+    /// The span as the sketch curve that is the same curve, and the plane it is drawn on, where
+    /// the span lies in one plane: its controls within 1e-9 mm (the pin's figure) of the plane,
+    /// and its weights ones a sketch segment holds (all alike, or a conic's three). `None` for a
+    /// span that leaves every plane, or a straight one, which lies in many (the widest triangle
+    /// of its controls no wider than 1e-6 of the square of its size, the pin's figure).
+    ///
+    /// The other way from [`PathSeg::of_sketch`]. A conic's end weights are scaled to one, which
+    /// keeps the curve and only moves its parameter.
+    #[must_use]
+    pub fn flat(&self) -> Option<(Frame, Seg2)> {
+        let points: Vec<Point3> = self
+            .ctrl()
+            .iter()
+            .map(|q| (xyz(*q) * (1.0 / q[3])).to_point())
+            .collect();
+        let a = *points.first()?;
+        // The widest triangle the controls make with the first, its normal the plane's.
+        let (along, normal) = points
+            .iter()
+            .flat_map(|p| points.iter().map(move |q| (*p - a, (*p - a).cross(*q - a))))
+            .max_by(|(_, m), (_, n)| m.length_squared().total_cmp(&n.length_squared()))?;
+        let size = points.iter().map(|p| p.distance(a)).fold(0.0, f64::max);
+        if normal.length() <= 1e-6 * size * size {
+            return None;
+        }
+        let plane = Frame::new(a, normal, along)?;
+        let local: Vec<Point3> = points.iter().map(|p| plane.to_local(*p)).collect();
+        if local.iter().any(|p| p.z.abs() > 1e-9) {
+            return None;
+        }
+        let flat: Vec<Point2> = local.iter().map(|p| Point2::new(p.x, p.y)).collect();
+        let weights: Vec<f64> = self.ctrl().iter().map(|q| q[3]).collect();
+        let first = weights.first()?;
+        let alike = weights.iter().all(|w| (w - first).abs() <= 1e-15 * first);
+        let seg = match (flat.as_slice(), weights.as_slice()) {
+            ([a, apex, b], [w0, w1, w2]) => Seg2::Conic {
+                a: *a,
+                apex: *apex,
+                b: *b,
+                w: w1 / sqrt(w0 * w2),
+            },
+            ([p0, p1, p2, p3], _) if alike => Seg2::Cubic {
+                p0: *p0,
+                p1: *p1,
+                p2: *p2,
+                p3: *p3,
+            },
+            (controls, _) if alike => Seg2::Bezier(Bezier::new(controls).ok()?),
+            _ => return None,
+        };
+        Some((plane, seg))
+    }
+
     /// Points along the span, without its start, evenly in its parameter: a count aimed at
     /// chords within `tol` of it (the homogeneous second differences over the smallest weight,
     /// floored at 1e-12), at most [`MAX_SPAN_CHORDS`] chords. A heuristic, not a bound: a chord
@@ -603,9 +660,11 @@ impl PathSeg {
             } => {
                 let k = axis.normalized()?.as_vec();
                 let end = rotate_about(a, centre, k, angle);
+                // a negative angle runs the other way round the axis
+                let way = angle.signum();
                 Some((
-                    k.cross(a - centre).normalized()?.as_vec(),
-                    k.cross(end - centre).normalized()?.as_vec(),
+                    (k.cross(a - centre) * way).normalized()?.as_vec(),
+                    (k.cross(end - centre) * way).normalized()?.as_vec(),
                 ))
             }
             Self::Helix {
@@ -927,14 +986,43 @@ impl PathSeg {
         sag <= tol * (1.0 + 1e-9)
     }
 
+    /// A loose sketch segment of `frame`'s plane as the path segment that is the same curve: a
+    /// line, an arc about the plane's normal, or the rational Bezier span of a cubic, conic or
+    /// Bezier on the same parameter (an affine image keeps the weights). `None` for a span that
+    /// does not evaluate (a control not finite, a conic's weight not above zero).
+    ///
+    /// [`PathSeg::of_segment`] is the same of a checked segment, which holds an ellipse's arc by
+    /// its axes and so gives no span for it.
+    #[must_use]
+    pub fn of_sketch(frame: &Frame, s: &Seg2) -> Option<Self> {
+        let w = |p: Point2| frame.to_world(Point3::new(p.x, p.y, 0.0));
+        let span = |ctrl: &[(Point2, f64)]| {
+            let ctrl: Vec<(Point3, f64)> = ctrl.iter().map(|&(p, k)| (w(p), k)).collect();
+            SpaceBezier::weighted(&ctrl).map(Self::Bezier)
+        };
+        match *s {
+            Seg2::Line { a, b } => Some(Self::Line { a: w(a), b: w(b) }),
+            Seg2::Arc { centre, sweep, .. } => Some(Self::Arc {
+                a: w(s.start()?),
+                centre: w(centre),
+                axis: frame.z().as_vec() * sweep.signum(),
+                angle: sweep.abs(),
+            }),
+            Seg2::Cubic { p0, p1, p2, p3 } => span(&[p0, p1, p2, p3].map(|p| (p, 1.0))),
+            Seg2::Conic { a, apex, b, w } => span(&[(a, 1.0), (apex, w), (b, 1.0)]),
+            Seg2::Bezier(b) => {
+                let ctrl: Vec<(Point2, f64)> = b.controls().iter().map(|&p| (p, 1.0)).collect();
+                span(&ctrl)
+            }
+        }
+    }
+
     /// A sketch segment of `frame`'s plane as the path segment that is the same curve: a line, an
     /// arc about the plane's normal, a whole circle as one turn, a cubic, a hyperbola arc or a
     /// Bezier as its Bezier span. `None` for an ellipse (use the edge's curve instead).
     #[must_use]
     pub fn of_segment(frame: &Frame, s: &Segment) -> Option<Self> {
-        let w = |p: scx_num::vector2d::Point2| {
-            frame.origin() + frame.x().as_vec() * p.x + frame.y().as_vec() * p.y
-        };
+        let w = |p: Point2| frame.origin() + frame.x().as_vec() * p.x + frame.y().as_vec() * p.y;
         let n = frame.z().as_vec();
         Some(match *s {
             Segment::Line { start, end } => Self::Line {
@@ -987,6 +1075,26 @@ impl PathSeg {
             _ => return None,
         })
     }
+}
+
+/// Whether `path` runs square to `normal` all the way, read at `samples + 1` evenly spaced
+/// places of every segment ([`PathSeg::along`]): its direction of travel there is within `tol`
+/// (the sine of the angle) of square to the normal. `false` for an empty path, or a segment that
+/// does not evaluate. A profile on a plane with that normal, carried along such a path with the
+/// path's turns, stays in its plane.
+///
+/// A reading, not a proof: a path that leaves the plane only between two places passes.
+#[must_use]
+pub fn runs_square_to(path: &[PathSeg], normal: UnitVec3, samples: usize, tol: f64) -> bool {
+    let samples = samples.max(1);
+    !path.is_empty()
+        && path.iter().all(|s| {
+            let table = s.arc_table();
+            (0..=samples).all(|i| {
+                s.along_in(table.as_ref(), i as f64 / samples as f64)
+                    .is_some_and(|(_, t)| normal.as_vec().dot(t).abs() < tol)
+            })
+        })
 }
 
 /// The centripetal Catmull-Rom spline through fit points (see the [module](self)).

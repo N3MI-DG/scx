@@ -1,0 +1,404 @@
+// Written for solidcorex. Apache-2.0.
+//! Path segments made of sketch curves and read back (`PathSeg::of_sketch`, `SpaceBezier::flat`),
+//! a path square to a direction, copies along a path by a straight line (`chord_copies`) and a
+//! wall a cable leans on (`LeanWall`): the pin's unit tests of `cad_geom::{path, chord_step,
+//! lean_geom}` on scx types.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::float_cmp
+)]
+// The closed forms the tests check against, not code under test.
+#![allow(clippy::disallowed_methods)]
+
+use core::f64::consts::{FRAC_PI_2, TAU};
+
+use scx_num::fmath;
+use scx_num::frame::Frame;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_paths::{
+    ChordRun, ChordStepError, LeanWall, PathSeg, SpaceBezier, chord_copies, next_station,
+    runs_square_to, slid_off, turn_share,
+};
+use scx_profile::{Bezier, Seg2};
+
+fn p(x: f64, y: f64, z: f64) -> Point3 {
+    Point3::new(x, y, z)
+}
+
+fn q(x: f64, y: f64) -> Point2 {
+    Point2::new(x, y)
+}
+
+fn near(v: Vec3, want: [f64; 3], tol: f64) -> bool {
+    (v - Vec3::from_array(want)).length() < tol
+}
+
+/// A plane through (3, -4, 5) with no axis along the world's.
+fn tilted() -> Frame {
+    Frame::new(
+        p(3.0, -4.0, 5.0),
+        Vec3::new(1.0, 2.0, 2.0),
+        Vec3::new(-2.0, 1.0, 0.0),
+    )
+    .unwrap()
+}
+
+/// An arc of negative angle runs the other way round its axis, and its tangents say so: a quarter
+/// turn clockwise from (0, 3.5) about Z starts along +x and ends along -y, and backwards the other
+/// way round.
+#[test]
+fn an_arc_of_negative_angle_has_its_tangents_the_way_it_runs() {
+    let arc = PathSeg::Arc {
+        a: p(0.0, 3.5, 0.0),
+        centre: Point3::ORIGIN,
+        axis: Vec3::new(0.0, 0.0, 1.0),
+        angle: -FRAC_PI_2,
+    };
+    let (t0, t1) = arc.tangents().unwrap();
+    assert!(near(t0, [1.0, 0.0, 0.0], 1e-12) && near(t1, [0.0, -1.0, 0.0], 1e-12));
+    let (r0, r1) = arc.reversed().tangents().unwrap();
+    assert!(near(r0, [0.0, 1.0, 0.0], 1e-12) && near(r1, [-1.0, 0.0, 0.0], 1e-12));
+    // the ends of `along` go the same way
+    assert!(near(arc.along(0.0).unwrap().1, [1.0, 0.0, 0.0], 1e-12));
+    assert!(near(arc.along(1.0).unwrap().1, [0.0, -1.0, 0.0], 1e-12));
+}
+
+/// Every kind of loose sketch segment on a tilted plane is the path segment through the same
+/// points: its ends, its length (a line's and an arc's in closed form) and a point inside.
+#[test]
+fn a_sketch_segment_is_its_path_segment_on_the_plane() {
+    let f = tilted();
+    let on = |c: Point2| f.to_world(p(c.x, c.y, 0.0));
+    let half = core::f64::consts::FRAC_1_SQRT_2;
+    let quarter = 5.0 * FRAC_PI_2;
+    for (seg, length, middle) in [
+        (
+            Seg2::Line {
+                a: q(1.0, 1.0),
+                b: q(-2.0, 5.0),
+            },
+            Some(5.0),
+            q(-0.5, 3.0),
+        ),
+        (
+            // clockwise
+            Seg2::Arc {
+                centre: q(1.0, 2.0),
+                radius: 5.0,
+                start: FRAC_PI_2,
+                sweep: -FRAC_PI_2,
+            },
+            Some(quarter),
+            q(1.0 + 5.0 * half, 2.0 + 5.0 * half),
+        ),
+        (
+            // the same quarter circle as a conic of its weight
+            Seg2::Conic {
+                a: q(1.0, 7.0),
+                apex: q(6.0, 7.0),
+                b: q(6.0, 2.0),
+                w: half,
+            },
+            Some(quarter),
+            q(1.0 + 5.0 * half, 2.0 + 5.0 * half),
+        ),
+        (
+            Seg2::Cubic {
+                p0: q(0.0, 0.0),
+                p1: q(1.0, 3.0),
+                p2: q(4.0, 3.0),
+                p3: q(5.0, 0.0),
+            },
+            None,
+            q(2.5, 2.25),
+        ),
+        (
+            Seg2::Bezier(Bezier::new(&[q(0.0, 0.0), q(2.0, 4.0), q(4.0, 0.0)]).unwrap()),
+            None,
+            q(2.0, 2.0),
+        ),
+    ] {
+        let path = PathSeg::of_sketch(&f, &seg).unwrap();
+        assert!(path.start().distance(on(seg.start().unwrap())) < 1e-12);
+        assert!(path.end().distance(on(seg.end().unwrap())) < 1e-12);
+        // every one here is the same either way round, so its middle is half way by length
+        let (mid, _) = path.along(0.5).unwrap();
+        assert!(mid.distance(on(middle)) < 1e-9, "{seg:?}: {mid:?}");
+        if let Some(l) = length {
+            assert!((path.length().unwrap() - l).abs() < 1e-9, "{seg:?}");
+        }
+    }
+    let bad = Seg2::Conic {
+        a: q(0.0, 0.0),
+        apex: q(1.0, 1.0),
+        b: q(2.0, 0.0),
+        w: 0.0,
+    };
+    assert_eq!(PathSeg::of_sketch(&f, &bad), None);
+}
+
+/// A cubic, a conic (its weights scaled, which keeps the curve) and a quintic drawn on a tilted
+/// plane and carried into space come back as a sketch curve that is the same curve there; a
+/// cubic that leaves its plane by a thousandth and a straight one do not.
+#[test]
+fn a_span_in_one_plane_is_its_sketch_curve() {
+    let cubic = Seg2::Cubic {
+        p0: q(0.0, 0.0),
+        p1: q(10.0, 10.0),
+        p2: q(20.0, -10.0),
+        p3: q(30.0, 0.0),
+    };
+    let conic = Seg2::Conic {
+        a: q(50.0, 0.0),
+        apex: q(50.0, 50.0),
+        b: q(0.0, 50.0),
+        w: 0.6,
+    };
+    let quintic = Seg2::Bezier(
+        Bezier::new(&[
+            q(0.0, 0.0),
+            q(5.0, 9.0),
+            q(14.0, -8.0),
+            q(20.0, 3.0),
+            q(33.0, 1.0),
+            q(40.0, 12.0),
+        ])
+        .unwrap(),
+    );
+    for seg in [cubic, conic, quintic] {
+        let Some(PathSeg::Bezier(span)) = PathSeg::of_sketch(&tilted(), &seg) else {
+            panic!("{seg:?}");
+        };
+        let scaled: Vec<[f64; 4]> = span.ctrl().iter().map(|h| h.map(|x| x * 3.0)).collect();
+        let span = SpaceBezier::new(&scaled).unwrap();
+        let (plane, flat) = span.flat().unwrap();
+        assert_eq!(
+            core::mem::discriminant(&flat),
+            core::mem::discriminant(&seg)
+        );
+        let back = PathSeg::of_sketch(&plane, &flat).unwrap();
+        for f in [0.0, 0.2, 0.5, 0.9, 1.0] {
+            let (a, b) = (span.along(f).unwrap().0, back.along(f).unwrap().0);
+            assert!(a.distance(b) < 1e-9, "{f}: {a:?} {b:?}");
+        }
+    }
+    let lifted = [
+        p(0.0, 0.0, 0.0),
+        p(10.0, 10.0, 0.0),
+        p(20.0, -10.0, 1e-3),
+        p(30.0, 0.0, 0.0),
+    ];
+    let straight = [0.0, 4.0, 7.0, 9.0].map(|s| p(s, 2.0 * s, -s));
+    for ctrl in [lifted, straight] {
+        assert_eq!(SpaceBezier::cubic(ctrl).unwrap().flat(), None);
+    }
+}
+
+/// A circle and a line on XY run square to Z; a line that rises does not, and an empty path runs
+/// nowhere.
+#[test]
+fn a_path_in_a_plane_runs_square_to_its_normal() {
+    let circle = PathSeg::Arc {
+        a: p(30.0, 0.0, 0.0),
+        centre: Point3::ORIGIN,
+        axis: Vec3::new(0.0, 0.0, 1.0),
+        angle: TAU,
+    };
+    let to = |z: f64| PathSeg::Line {
+        a: Point3::ORIGIN,
+        b: p(10.0, 5.0, z),
+    };
+    let bow = |z: f64| {
+        let ctrl = [
+            p(0.0, 0.0, 0.0),
+            p(1.0, 2.0, z),
+            p(3.0, 2.0, z),
+            p(4.0, 0.0, 0.0),
+        ];
+        PathSeg::Bezier(SpaceBezier::cubic(ctrl).unwrap())
+    };
+    let square = |path: &[PathSeg]| runs_square_to(path, UnitVec3::Z, 16, 1e-6);
+    assert!(square(&[circle, to(0.0), bow(0.0)]));
+    assert!(!square(&[circle, to(1.0)]));
+    assert!(!square(&[bow(0.1)]));
+    assert!(!runs_square_to(&[circle], UnitVec3::X, 16, 1e-6));
+    assert!(!square(&[]));
+}
+
+fn line() -> impl Fn(f64) -> Option<Point3> {
+    move |d: f64| Some(p(d, 0.0, 0.0))
+}
+
+/// A circle of radius `r` about the origin in the XY plane, from (r, 0, 0) anticlockwise.
+fn circle(r: f64) -> impl Fn(f64) -> Option<Point3> {
+    move |d: f64| Some(p(r * fmath::cos(d / r), r * fmath::sin(d / r), 0.0))
+}
+
+fn circle_tangent(r: f64) -> impl Fn(f64) -> Option<Vec3> {
+    move |d: f64| Some(Vec3::new(-fmath::sin(d / r), fmath::cos(d / r), 0.0))
+}
+
+fn along_x() -> impl Fn(f64) -> Option<Vec3> {
+    move |_| Some(Vec3::new(1.0, 0.0, 0.0))
+}
+
+/// `count` in all, `step` apart from the path's start, turning about Z.
+fn run(step: f64, count: usize) -> ChordRun {
+    ChordRun {
+        from: 0.0,
+        step,
+        count,
+        end: None,
+        turned_about: Some(UnitVec3::Z),
+    }
+}
+
+#[test]
+fn a_straight_run_spaces_copies_by_the_step() {
+    let from = ChordRun {
+        from: 2.0,
+        ..run(5.0, 4)
+    };
+    let copies = chord_copies(line(), along_x(), &from).unwrap();
+    assert_eq!(copies.len(), 3);
+    for (i, c) in copies.iter().enumerate() {
+        let k = (i + 1) as f64;
+        assert!((c.station - (2.0 + 5.0 * k)).abs() < 1e-9, "{c:?}");
+        assert!(near(c.offset, [5.0 * k, 0.0, 0.0], 1e-9), "{c:?}");
+        assert!(c.turn.abs() < 1e-9, "{c:?}");
+    }
+}
+
+/// Each chord of 6 on a circle of radius 10 spans 2 asin(0.3) of turn, and each copy turns by one
+/// chord's angle more than the one before; one that is only moved does not turn.
+#[test]
+fn a_bend_takes_twice_the_half_angle_arc_per_copy() {
+    let (r, step) = (10.0_f64, 6.0_f64);
+    let half = fmath::asin(step / (2.0 * r));
+    let copies = chord_copies(circle(r), circle_tangent(r), &run(step, 4)).unwrap();
+    assert_eq!(copies.len(), 3);
+    for (i, c) in copies.iter().enumerate() {
+        let k = (i + 1) as f64;
+        assert!((c.station - 2.0 * r * half * k).abs() < 1e-9, "{c:?}");
+        let before = circle(r)(2.0 * r * half * (k - 1.0)).unwrap();
+        let at = p(r, 0.0, 0.0) + c.offset;
+        assert!((at.distance(before) - step).abs() < 1e-9, "{c:?}");
+        assert!((c.turn - 2.0 * half * k).abs() < 1e-9, "{c:?}");
+    }
+    let moved = ChordRun {
+        turned_about: None,
+        ..run(step, 4)
+    };
+    let moved = chord_copies(circle(r), circle_tangent(r), &moved).unwrap();
+    for (a, b) in copies.iter().zip(&moved) {
+        assert_eq!((a.station, a.offset, 0.0), (b.station, b.offset, b.turn));
+    }
+}
+
+/// On a path 12 long three starts 5 apart fit (0, 5, 10) and a fourth does not; the last one has
+/// no start after it, and turns with the path.
+#[test]
+fn an_open_path_refuses_copies_past_its_end() {
+    let path = |d: f64| Some(p(d.min(12.0), 0.0, 0.0));
+    let turned = |_: f64| Some(Vec3::new(0.0, 1.0, 0.0));
+    let open = |count| ChordRun {
+        end: Some(12.0),
+        ..run(5.0, count)
+    };
+    assert_eq!(
+        chord_copies(path, turned, &open(4)),
+        Err(ChordStepError::PastEnd)
+    );
+    let copies = chord_copies(path, turned, &open(3)).unwrap();
+    let turns: Vec<f64> = copies.iter().map(|c| c.turn).collect();
+    assert_eq!(turns, [0.0, FRAC_PI_2]);
+}
+
+/// (0,0) to (8,0) to (8,8) to (4,8), 20 long: the point 14 along, (8,6), is 10 from the start,
+/// though the points 10 and 20 along are both nearer than 10.
+#[test]
+fn a_point_within_reach_between_two_whole_steps_is_found() {
+    let path = |d: f64| {
+        Some(if d <= 8.0 {
+            p(d, 0.0, 0.0)
+        } else if d <= 16.0 {
+            p(8.0, d - 8.0, 0.0)
+        } else {
+            p(8.0 - (d.min(20.0) - 16.0), 8.0, 0.0)
+        })
+    };
+    let s = next_station(&path, 0.0, 10.0, Some(20.0)).unwrap();
+    assert!((s - 14.0).abs() < 1e-9, "{s}");
+}
+
+#[test]
+fn copies_that_cannot_be_laid_are_refused() {
+    // no two points of a circle of radius 2 are 5 apart
+    assert_eq!(
+        chord_copies(circle(2.0), circle_tangent(2.0), &run(5.0, 2)),
+        Err(ChordStepError::TooTight)
+    );
+    for step in [f64::NAN, -1.0, 0.0] {
+        assert_eq!(
+            chord_copies(line(), along_x(), &run(step, 3)),
+            Err(ChordStepError::Spacing)
+        );
+    }
+    let nowhere = |_: f64| Some(p(f64::NAN, 0.0, 0.0));
+    assert_eq!(
+        chord_copies(nowhere, along_x(), &run(5.0, 3)),
+        Err(ChordStepError::Path)
+    );
+    assert_eq!(
+        chord_copies(|_| None, along_x(), &run(5.0, 3)),
+        Err(ChordStepError::Path)
+    );
+    assert_eq!(
+        chord_copies(line(), along_x(), &run(5.0, 0)),
+        Ok(Vec::new())
+    );
+}
+
+#[test]
+fn a_walls_clearance_and_normal_name_the_cables_side() {
+    let y = UnitVec3::Y;
+    let plane = LeanWall::Plane {
+        point: Point3::ORIGIN,
+        normal: y,
+    };
+    assert_eq!(plane.clearance(p(0.0, 2.0, 0.0)), 2.0);
+    assert_eq!(plane.clearance(p(0.0, -1.0, 5.0)), -1.0);
+    assert_eq!(plane.clearance(p(7.0, 0.0, 0.0)), 0.0);
+    assert_eq!(plane.outward(p(0.0, -9.0, 0.0)), Some(y));
+    // radius 3 about the z axis: the height along the axis does not count
+    let round = LeanWall::Cylinder {
+        origin: Point3::ORIGIN,
+        axis: UnitVec3::Z,
+        radius: 3.0,
+    };
+    assert_eq!(round.clearance(p(5.0, 0.0, 100.0)), 2.0);
+    assert_eq!(round.clearance(p(0.0, -3.0, -7.0)), 0.0);
+    assert_eq!(round.clearance(p(2.0, 0.0, 0.0)), -1.0);
+    assert_eq!(round.outward(p(5.0, 0.0, 4.0)), Some(UnitVec3::X));
+    assert_eq!(round.outward(p(0.0, -2.0, 9.0)), Some(-y));
+    assert_eq!(round.outward(p(0.0, 0.0, 5.0)), None);
+}
+
+/// A direction square to the normal slides off it by the amount's sign and stays unit; one along
+/// the normal cannot turn at all.
+#[test]
+fn a_direction_slides_off_the_normal_and_stays_unit() {
+    let (t, normal) = (UnitVec3::X, UnitVec3::Y);
+    let k = 1.25_f64.sqrt();
+    for amount in [0.5, -0.5] {
+        let slid = slid_off(t, normal, amount).unwrap();
+        assert!(near(*slid, [1.0 / k, -amount / k, 0.0], 1e-12), "{slid:?}");
+    }
+    assert_eq!(slid_off(t, t, 0.5), Some(t));
+    assert_eq!(turn_share(t, t), 0.0);
+    assert_eq!(turn_share(t, normal), 1.0);
+}

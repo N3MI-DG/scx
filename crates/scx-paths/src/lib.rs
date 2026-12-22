@@ -13,9 +13,11 @@
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod bend;
+mod chord_step;
 mod error;
 mod fold;
 mod helix;
+mod lean_wall;
 mod path_shape;
 mod path_sweep;
 mod pin_stations;
@@ -23,12 +25,17 @@ mod point_path;
 mod project;
 mod space_path;
 
+pub use chord_step::{
+    BISECTIONS, ChordCopy, ChordRun, ChordStepError, MAX_REACH_STEPS, PROBES_PER_STEP,
+    chord_copies, next_station,
+};
 pub use error::Caused;
 pub use fold::{Fold, SweepFold, combine_folded};
 pub use helix::{
     ApexLoft, Helix, HelixCause, MAX_PITCH, MAX_TURNS, MESH_CORNERS, MESH_STATIONS, MESH_TURNS,
     loft_to_point, loft_to_point_with_rails, sweep_helix, sweep_helix_mesh,
 };
+pub use lean_wall::{LeanWall, slid_off, turn_share};
 pub use path_shape::{ArcPath, LinePath, path_as_arc, path_as_line};
 pub use path_sweep::{
     MAX_PATH_SEGMENTS, PathSweepCause, PathSwept, SUBSTEPS, sweep_point_path,
@@ -42,5 +49,5 @@ pub use point_path::{
 pub use project::{ProjectCause, Projection, project_onto_face};
 pub use space_path::{
     ArcTable, MAX_BEZIER_CTRL, MAX_BEZIER_DEGREE, MAX_SPAN_CHORDS, MAX_TURN_CHORDS, MIN_CHORD_TURN,
-    PathSeg, SpaceBezier, catmull_rom,
+    PathSeg, SpaceBezier, catmull_rom, runs_square_to,
 };
