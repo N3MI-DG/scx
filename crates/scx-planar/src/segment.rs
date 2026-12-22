@@ -753,13 +753,8 @@ impl Segment {
                 if [from, to] == [start, end] {
                     return self;
                 }
-                self.ellipse_between([start, end]).unwrap_or(Self::ellipse(
-                    centre,
-                    major,
-                    ratio,
-                    [start, end],
-                    sense,
-                ))
+                self.ellipse_between([start, end])
+                    .unwrap_or_else(|| Self::ellipse(centre, major, ratio, [start, end], sense))
             }
             Self::Cubic { c1, c2, .. } => Self::cubic(start, c1, c2, end),
             Self::Conic { apex, weight, .. } => Self::Conic {

@@ -632,7 +632,7 @@ pub(crate) fn cut_by_rips(
 /// ellipse arc's and a hyperbola's ends, a curve's end control points (an arc's on its circle
 /// within its own check). A whole circle, which has no ends, is kept.
 pub(crate) fn with_ends(s: &Segment, a: Option<Point2>, b: Option<Point2>) -> Segment {
-    s.with_ends([a.unwrap_or(s.start()), b.unwrap_or(s.end())])
+    s.with_ends([a.unwrap_or_else(|| s.start()), b.unwrap_or_else(|| s.end())])
 }
 
 /// What two stretches do where one ends and the next starts (see [`join`]).

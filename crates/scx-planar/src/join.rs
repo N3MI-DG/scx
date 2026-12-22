@@ -307,8 +307,8 @@ pub fn join(pieces: &[Segment], res: Resolution) -> Result<Joined, JoinError> {
                 original
             };
             let out_end = id ^ 1;
-            let start = mate_of(id).map_or(s.start(), |(_, p)| p);
-            let end = mate_of(out_end).map_or(s.end(), |(_, p)| p);
+            let start = mate_of(id).map_or_else(|| s.start(), |(_, p)| p);
+            let end = mate_of(out_end).map_or_else(|| s.end(), |(_, p)| p);
             segments.push(s.with_ends([start, end]));
             members.push(Member { piece, reversed });
             match mate_of(out_end) {
