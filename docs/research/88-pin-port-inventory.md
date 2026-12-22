@@ -143010,3 +143010,18 @@ of the net read. No new constant.
   the angle's error over 2) is more than the enclosures' own widening of 1e-15. It holds it now.
 - tests: scx-curve `extent.rs` `a_circle_reaches_its_extremes_however_far_from_0_its_range_is`, all four, to 2^50.
 - sampled: none. retries: none. slow-downs: one `sin_cos` and one `atan2` a call, only for a range that starts more than a turn from 0.
+
+## PF6533 as built (2026-12-22)
+
+SolidCraft [43]'s dump: Prove cut the notch with one vertex 0.0325 wide (the check's limit is 0.02),
+Sample clean. The notch's rim arc ends 1e-9 off the sheet's wall. The certified curve-surface search
+finds no sign change there and takes the hit at the curve's end, but gave it the `uv` kept with the
+stretch: the middle of the feet of the whole piece the stretch was cut from, 0.0325 along the wall.
+The merge read that as a crossing past the corner and the vertex recorded its distance. Sample hunts
+by seeds and Newton, whose `uv` is the foot. `nurbs_hits.rs::answer` now gives such a hit the end's
+own foot: the box a monotone piece already proved about the foot of its own end (`Stretch::ends`), so on
+the branch of the surface the search was on, its middle moved onto the extent and measured there against
+the curve's end. It is a hit only where that distance is proved at most the tolerance, equality included: by the
+enclosures' upper bound, or, where the enclosures leave it open, by the two points in exact rational arithmetic
+(`nurbs_hits/exact_gap.rs`, a line or NURBS curve). Otherwise, or for a run with no such box, it is `Undecided` at that end;
+no floating-point foot and no `uv` of the piece stands in. Nothing in scx-boolean changed.

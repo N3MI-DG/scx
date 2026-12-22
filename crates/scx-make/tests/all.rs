@@ -194,6 +194,7 @@ mod seam_turn;
 mod section_nurbs;
 mod sew;
 mod sheet_side;
+mod slot_ends_on_spline_wall;
 mod spire;
 mod spline_body;
 mod split_by_sheets;
