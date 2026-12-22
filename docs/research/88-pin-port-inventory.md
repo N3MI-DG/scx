@@ -147040,3 +147040,17 @@ edge, a slot cut down into its front, shelled open at its top. scx refused 11 of
   round was dropped from (`landing.rs`). How far a face stands from the slot is measured from the slot's own planes, and
   the rounding of the body's coordinates is charged to it, so a part far from the origin answers alike.
 - sampled: none. retries: none.
+
+## PF6814 as built (12-22): a round-ended notch in a shell's feature split
+
+A 40 x 40 x 10 block with a notch 6 wide, its end a half round 4 from the back, shelled closed past 2: the round's offset passes
+the back wall's and the cavity is two. scx refused `TopologyChanges`: `features::notches` joined faces across concave edges
+alone, and a round end meets the notch's walls tangent.
+
+- A hollow round (a cylinder with its material outside) tangent to a notch's face is now of the notch, so the feature split
+  takes it. The round end of a slot and a fillet at a notch's floor are both such rounds. A notch joined so whose deletion refuses is
+  not split off, as a pocket is not, so no body that had a split loses it there.
+- At 2 exactly the cavity would pinch along a line, and stays refused.
+- The pin (4ea5c83307, through SolidCraft's shell) refuses 2 and builds 2.001, 2.1 and 2.5, at the closed form the test holds scx to.
+- Test: `repin_c6_offset.rs` `a_round_ended_notch_shelled_past_the_back_leaves_two_cavities` (ignored before).
+- sampled: none. retries: the feature split's own (RD54), as for any notch. slow-downs: none; the split runs only where the offset refused.

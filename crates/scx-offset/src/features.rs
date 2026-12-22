@@ -42,6 +42,10 @@
 //! the split, as a through feature does. The pin's merge builds such a body with the notch's
 //! back wall inset ended at the round's step under the opening, a wall thinner than asked
 //! there (docs/12 `shell-notch-wall-ends-at-step`); the split carries it up to the opening.
+//! A hollow round (a cylinder with its material outside) tangent to a notch's wall is of the
+//! notch too (row `PF6814`): the round end of a slot, or a fillet at its floor. The tangent
+//! edge is smooth in `B` as in the body, and both offsets keep it so. A notch joined so whose
+//! deletion refuses is not split off, as a pocket is not.
 //!
 //! **A landed floor** (row `PF5723`). Where a slot's moved floor lands on the face below it, or
 //! passes it, the split is chosen up front for that feature alone ([`cavity_less`],
@@ -64,12 +68,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_bodyq::{ConvexAlong, convex_along};
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, Done};
-use scx_brep::{Brep, EdgeId, FaceId};
+use scx_brep::{Brep, EdgeId, Face, FaceId, FaceSide};
 use scx_num::budget::Budget;
 use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::units::Length;
+use scx_surface::Surface;
 
 use crate::error::{OffsetError, OffsetUnsupported, ShellWhy};
 use crate::join::{Join, Offset, offset_body_by, offset_faces_opened};
@@ -241,25 +246,35 @@ pub(crate) fn pockets(body: &Brep, cx: &Cx<'_>) -> Option<Vec<Feature>> {
     Some(found)
 }
 
+/// Whether `face` is a cylinder with its material outside: a hollow round.
+fn hollow_round(face: Face<'_>) -> bool {
+    let Surface::Cylinder(c) = face.surface() else {
+        return false;
+    };
+    let away = if c.sense().sign() > 0.0 {
+        FaceSide::Front
+    } else {
+        FaceSide::Back
+    };
+    let solid = |side| face.shell(side).region().is_solid();
+    solid(away) && !solid(away.other())
+}
+
 /// The notches of `body` among faces no pocket took (module docs, **Notches**): each set of
-/// two or more faces joined by edges concave along their whole length, every edge it shares
+/// two or more faces joined by edges concave along their whole length, or tangent along it to a
+/// hollow round, every edge it shares
 /// with the rest of the body convex along its whole length, with something of the body left
 /// beside it. Each is a feature that leaves the body across several faces, so a deletion that
-/// refuses declines the split (as a through feature's).
+/// refuses declines the split (as a through feature's), but for one a tangent edge joins.
 fn notches(body: &Brep, taken: &BTreeSet<FaceId>, cx: &Cx<'_>) -> Vec<Feature> {
     let mut budget = Budget::unlimited();
-    // Each edge's side, asked once: `Some(true)` convex, `Some(false)` concave along its whole
-    // length; `None` for any other answer (tangent, mixed, undecided or not read), which
-    // neither joins a notch nor bounds one.
-    let mut seen: BTreeMap<EdgeId, Option<bool>> = BTreeMap::new();
+    // Each edge's side, asked once; `None` where it is not read. Convex bounds a notch, concave
+    // joins one, tangent joins one at a hollow round; any other answer does neither.
+    let mut seen: BTreeMap<EdgeId, Option<ConvexAlong>> = BTreeMap::new();
     let mut along = |e: EdgeId| {
-        *seen.entry(e).or_insert_with(|| {
-            match convex_along(body, e, EFF_ZERO_RAD, &mut budget, cx.stop) {
-                Ok(ConvexAlong::Convex) => Some(true),
-                Ok(ConvexAlong::Concave) => Some(false),
-                _ => None,
-            }
-        })
+        *seen
+            .entry(e)
+            .or_insert_with(|| convex_along(body, e, EFF_ZERO_RAD, &mut budget, cx.stop).ok())
     };
     let total = body.faces().len();
     let mut done: BTreeSet<FaceId> = taken.clone();
@@ -273,6 +288,7 @@ fn notches(body: &Brep, taken: &BTreeSet<FaceId>, cx: &Cx<'_>) -> Vec<Feature> {
         let mut piece: BTreeSet<FaceId> = BTreeSet::from([f.id()]);
         let mut rim: BTreeSet<EdgeId> = BTreeSet::new();
         let mut stack = vec![f.id()];
+        let mut smooth = false;
         while let Some(g) = stack.pop() {
             let Some(gf) = body.face(g) else { continue };
             for u in gf.uses() {
@@ -281,7 +297,11 @@ fn notches(body: &Brep, taken: &BTreeSet<FaceId>, cx: &Cx<'_>) -> Vec<Feature> {
                     if x.face == g || piece.contains(&x.face) {
                         continue;
                     }
-                    if along(e.id()) == Some(false) {
+                    let turns = along(e.id());
+                    let tangent = turns == Some(ConvexAlong::Tangent)
+                        && (hollow_round(gf) || body.face(x.face).is_some_and(hollow_round));
+                    if tangent || turns == Some(ConvexAlong::Concave) {
+                        smooth |= tangent;
                         piece.insert(x.face);
                         stack.push(x.face);
                     } else {
@@ -300,13 +320,13 @@ fn notches(body: &Brep, taken: &BTreeSet<FaceId>, cx: &Cx<'_>) -> Vec<Feature> {
             || piece.len() >= total
             || piece.iter().any(|g| taken.contains(g))
             || rim.is_empty()
-            || !rim.iter().all(|&e| along(e) == Some(true))
+            || !rim.iter().all(|&e| along(e) == Some(ConvexAlong::Convex))
         {
             continue;
         }
         found.push(Feature {
             faces: piece.into_iter().collect(),
-            through: true,
+            through: !smooth,
         });
     }
     found
@@ -495,7 +515,7 @@ fn split(
     let a = &filled.body;
     let a_asks: Vec<(FaceId, Length)> = a
         .faces()
-        .map(scx_brep::Face::id)
+        .map(Face::id)
         .filter(|f| !opened.contains(f))
         .map(|f| (f, thickness))
         .collect();

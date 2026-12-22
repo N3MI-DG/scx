@@ -1062,13 +1062,25 @@ fn a_round_ended_notch_tangent_to_the_back_once_shelled_stays_refused() {
     );
 }
 
-/// [`round_ended_notch`] shelled closed by 2.1: the round's offset passes the back wall's, so
-/// the cavity comes apart in two, one each side of the notch.
+/// Row `PF6814`: [`round_ended_notch`] shelled closed by `t` past 2: the round's offset passes the
+/// back wall's, so the cavity comes apart in two, one each side of the notch. It is the inset
+/// square less the notch grown by `t`: a strip of half width `3 + t` up to the round's axis at
+/// `y = 33`, and the round of that radius above it, cut off by the back wall's offset.
 #[test]
-#[ignore = "PF6814: shell refuses TopologyChanges where a round-ended notch cuts the cavity in two"]
 fn a_round_ended_notch_shelled_past_the_back_leaves_two_cavities() {
-    let s = shelled(&round_ended_notch(), &[], 2.1).unwrap_or_else(|e| panic!("{e:?}"));
-    assert_eq!(class(&s), Class::Solid);
+    for t in [2.001, 2.1, 2.5] {
+        let s = shelled(&round_ended_notch(), &[], t).unwrap_or_else(|e| panic!("{t}: {e:?}"));
+        assert_eq!(class(&s), Class::Solid, "{t}");
+        let empty = s.regions().filter(|r| !r.is_solid()).count();
+        assert_eq!(empty, 3, "{t}: the outside and two cavities");
+        let (r, top) = (3.0 + t, 7.0 - t);
+        let cap = top * (r * r - top * top).sqrt() + r * r * fmath::asin(top / r);
+        let side = 40.0 - 2.0 * t;
+        let cavity = (side * side - 2.0 * r * (33.0 - t) - cap) * (10.0 - 2.0 * t);
+        let notch = (6.0 * 33.0 + 4.5 * PI) * 10.0;
+        let want = 16000.0 - notch - cavity;
+        assert!(rel(vol(&s), want) < 1e-9, "{t}: {} vs {want}", vol(&s));
+    }
 }
 
 /// A cut in a frame's coordinates: a box by its corner and size, an upright cylinder by its
