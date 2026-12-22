@@ -13,7 +13,7 @@ use scx_brep::op::PlainCx;
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, NoTrace, Outcome, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeShape, FaceId, Touch, UseGeom};
+use scx_brep::{Brep, Document, EdgeShape, FaceId, FaceSide, ShellRecord, Touch, UseGeom};
 use scx_curve::{Curve, Curve2, Line2};
 use scx_local::{LocalCause, LocalError, NetUnsupported};
 use scx_make::Bound;
@@ -555,4 +555,125 @@ fn a_face_with_a_hole_inside_its_net_is_refused() {
         ),
         "{e:?}"
     );
+}
+
+/// The bumpy top's points, 1.5 mm along x and then moved by `by`, as the homogeneous points of
+/// a rational net of weights `weight(i, j)`; the corner `(0, 0)` is `(1.5, 0, 7.1)` at weight
+/// 0.71, whose point times its weight is not 1.5 in `f64`.
+fn rational_top(by: [f64; 3], weight: impl Fn(usize, usize) -> f64) -> NurbsSurface<3> {
+    let (mut weighted, mut weights) = (Vec::new(), Vec::new());
+    for (k, p) in bumpy_top().points().points().iter().enumerate() {
+        let (p, w) = if k == 0 {
+            ([1.5, 0.0, 7.1], 0.71)
+        } else {
+            let w = weight(k / N, k % N);
+            ([(p[0] + 1.5) * w, p[1] * w, p[2] * w], w)
+        };
+        weighted.push([p[0] + by[0] * w, p[1] + by[1] * w, p[2] + by[2] * w]);
+        weights.push(w);
+    }
+    NurbsSurface::from_homogeneous(
+        knots(),
+        knots(),
+        Net::new(N, N, weighted).unwrap(),
+        Net::new(N, N, weights).unwrap(),
+    )
+    .unwrap()
+}
+
+/// The rows the hold names are the face's own control points, weights and all: on a rational
+/// sheet their homogeneous points stay bit for bit, so its border (and with
+/// [`Hold::Tangent`] its tangent plane there) is the same curve and not one rounding off.
+#[test]
+fn a_rational_sheet_keeps_its_held_rows_bit_for_bit() {
+    let unit = |_: usize, _: usize| 1.0;
+    let uneven = |i: usize, j: usize| 0.71 + 0.03 * ((2 * i + 3 * j) % 7) as f64;
+    let far = [100.3, -40.7, 3.1];
+    for net in [
+        rational_top([0.0; 3], unit),
+        rational_top(far, unit),
+        rational_top([0.0; 3], uneven),
+        rational_top(far, uneven),
+    ] {
+        let sheet = with_cx(|cx| scx_make::nurbs_sheet(net, None, cx))
+            .unwrap()
+            .body;
+        let face = faces_of(&sheet)[0];
+        let before = nurbs_of(&sheet, face);
+        let was = before.weighted_points().unwrap();
+        for (hold, held) in [(Hold::Boundary, 1), (Hold::Tangent, 2)] {
+            let opts = FairOptions::new(1.0, 10, hold, 0.8).unwrap();
+            let out = with_cx(|cx| fair_faces(&sheet, &[face], &opts, cx)).unwrap();
+            assert!(out.fairing.movement > 0.0);
+            assert_same_edges(&sheet, out.body.body());
+            let after = nurbs_of(out.body.body(), face);
+            assert_eq!(after.weights(), before.weights());
+            let now = after.weighted_points().unwrap();
+            for (i, j) in (0..N).flat_map(|i| (0..N).map(move |j| (i, j))) {
+                if i.min(j).min(N - 1 - i).min(N - 1 - j) < held {
+                    assert_eq!(now.get(i, j), was.get(i, j), "{hold:?} ({i}, {j})");
+                }
+            }
+            assert_ne!(now, was);
+        }
+    }
+}
+
+/// `solid` with the one face of `sheet` loose in the void about it, and that face's id.
+fn beside(solid: &Brep, sheet: &Brep) -> (Brep, FaceId) {
+    let void = solid.regions().find(|r| !r.is_solid()).unwrap().id();
+    let mut draft = solid.edit();
+    let shell = draft.add_shell(ShellRecord::new(void)).unwrap();
+    let vertices: Vec<_> = sheet
+        .vertices()
+        .map(|v| (v.id(), draft.add_vertex(v.record().clone()).unwrap()))
+        .collect();
+    let edges: Vec<_> = sheet
+        .edges()
+        .map(|e| {
+            let mut geom = e.geometry().clone();
+            geom.ends = geom
+                .ends
+                .map(|v| vertices.iter().find(|(old, _)| *old == v).unwrap().1);
+            (e.id(), draft.add_edge(geom).unwrap())
+        })
+        .collect();
+    let mut face = sheet.faces().next().unwrap().record().clone();
+    face.sides = [shell; 2];
+    for use_ in face.loops.iter_mut().flat_map(|l| &mut l.uses) {
+        use_.edge = edges.iter().find(|(old, _)| *old == use_.edge).unwrap().1;
+    }
+    let face = draft.add_face(face).unwrap();
+    (draft.finish(&Document::default()).unwrap().0, face)
+}
+
+/// A solid and a loose sheet in one body: the contract can't prove it and a sheet's exit would
+/// let the solid by unproved, so it is refused by name whichever part is picked.
+#[test]
+fn a_solid_with_a_loose_sheet_is_refused_whichever_is_picked() {
+    let (solid, top) = block();
+    let bumpy = cell(4, 0, N, 0.8, |_, _| 10.0);
+    let sheet = with_cx(|cx| scx_make::nurbs_sheet(bumpy, None, cx))
+        .unwrap()
+        .body;
+    let (mixed, loose) = beside(&solid, &sheet);
+    assert_eq!(mixed.faces().len(), 7);
+    let shell = |side| mixed.face(loose).unwrap().shell(side).region().is_solid();
+    assert!(!shell(FaceSide::Front) && !shell(FaceSide::Back));
+    let opts = FairOptions::new(1.0, 10, Hold::Boundary, 0.8).unwrap();
+    for picks in [vec![loose], vec![top], vec![top, loose]] {
+        let e = with_cx(|cx| fair_faces(&mixed, &picks, &opts, cx)).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Unsupported);
+        assert!(
+            matches!(
+                &e,
+                FeatureError::Op { step, cause: FairCause::Mixed(f) }
+                    if step.stage == Stage::Params && *f == loose
+            ),
+            "{e:?}"
+        );
+    }
+    // Each part alone is faired.
+    assert!(with_cx(|cx| fair_faces(&solid, &[top], &opts, cx)).is_ok());
+    assert!(with_cx(|cx| fair_faces(&sheet, &faces_of(&sheet), &opts, cx)).is_ok());
 }

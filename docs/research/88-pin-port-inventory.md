@@ -141806,6 +141806,22 @@ through `exit_since`; a sheet has no contract and is returned as the edit made i
 type is `scx_surfacing::Finished<C>` (`Solid(Featured)` or `Sheet(Done)`), which was
 `fill::Filled` (PF3221); `Filled` is now its alias. `Faired::featured` became `Faired::body`.
 
+**Held rows on a rational sheet.** The edit made every control's homogeneous point `w P`
+again from its point and weight, so a control that did not move could come back one rounding
+off (`(1.5 / 0.71) * 0.71 > 1.5`), and the held border with it, under edges recorded as
+unchanged. `NurbsSurface::with_points` now keeps the homogeneous point of every control whose
+point is the one it had and makes only the others. Every net edit goes through it
+(`with_points_moved`, `displace`, `displaced`), so `move_face_cvs`, `move_face_net` and the
+net neighbours they move keep their unmoved rows too.
+
+**A body both solid and sheet** (a solid region, and a face that does not bound it) is refused
+by name, `FairCause::Mixed`, whichever face is picked. The contract refuses the whole body for
+the loose face, and choosing the exit by the picked face would return the solid unproved. The
+pin has no such branch (read in its source, not run on such a body).
+
+**No guard.** Nothing in `fair_faces` looks for folds or self-crossing, on a solid or a sheet;
+the energy and the movement don't exclude them (module notes). The pin's does not either.
+
 **Refused by name, unchanged.** A face with a hole or a trim inside its net (PT31 decision 2),
 a face not on a NURBS surface, no face picked, a face not in the body.
 
