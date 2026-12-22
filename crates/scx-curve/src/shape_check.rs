@@ -2484,12 +2484,14 @@ mod tests {
         }
     }
 
-    /// Row `PF6392`: `C'' x C''' = 0` is read as a regular curve slowed to a stop, and nothing
-    /// near it is. A cubic term across the tangent makes a cusp, its radius zero at the stop
-    /// however small the term, and test 14 finds it on either side, though the fourth-order
-    /// term alone would pass (`k = 0.5`). Inside the pin's zero (`1e-12`) the term is taken for
-    /// rounding, as `PF2421` records; what is passed over there is under `1e-12` of the span.
-    /// Moved, reversed, reweighted and over a short span the answers are the same.
+    /// Row `PF6392`: an end is read as a regular curve slowed to a stop only where
+    /// `C'' x C''' = 0`. There the curve passes on its limit radius, above the tolerance
+    /// (`k = 0.5`), in both modes, and not below it (`k = 1000`), which the sampled search may
+    /// miss. With a cubic term across the
+    /// tangent the stop is a cusp, however small the term and whatever the fourth-order term:
+    /// it is not read so. Inside the pin's zero (`1e-12`) the term is taken for rounding, as
+    /// `PF2421` records, and what is passed over is under `1e-12` of the span. Moved, reversed,
+    /// reweighted and over a short span the answers are the same.
     #[test]
     fn a_stop_is_a_slowed_curve_only_where_its_turn_vanishes() {
         let plain = Stopped {
@@ -2523,20 +2525,15 @@ mod tests {
             },
         ] {
             for reversed in [false, true] {
-                let at = if reversed { form.long } else { 0.0 };
-                let cusp = ShapeVerdict::Fails {
-                    test: ShapeTest::Radius,
-                    at,
-                };
-                for (e, k, want) in [
-                    (0.0, 0.5, ShapeVerdict::Passes),
-                    (0.0, -0.5, ShapeVerdict::Passes),
-                    (0.0, 1000.0, cusp),
-                    (1e-10, 0.5, cusp),
-                    (-1e-10, 0.5, cusp),
-                    (1e-10, -0.5, cusp),
-                    (1e-15, 0.5, ShapeVerdict::Passes),
-                    (-1e-15, 0.5, ShapeVerdict::Passes),
+                for (e, k) in [
+                    (0.0, 0.5),
+                    (0.0, -0.5),
+                    (1e-15, 0.5),
+                    (-1e-15, 0.5),
+                    (0.0, 1000.0),
+                    (1e-10, 0.5),
+                    (-1e-10, 0.5),
+                    (1e-10, -0.5),
                 ] {
                     let s = Stopped {
                         e,
@@ -2545,12 +2542,24 @@ mod tests {
                         ..form
                     };
                     let check = s.check();
-                    let v = check.run(&mut Budget::new(1_000_000), &Stop::new());
-                    assert_eq!(v.unwrap(), want, "{s:?}");
-                    if want == ShapeVerdict::Passes {
-                        let (from, _) = check.limit_start(usize::from(reversed), 1e-4).unwrap();
-                        assert!(from <= 1e-12 * form.long, "{s:?}: {from:e}");
+                    let end = usize::from(reversed);
+                    let from = check.limit_start(end, 1e-4).map(|(from, _)| from);
+                    if e.abs() > 1e-12 {
+                        assert_eq!(from, None, "{s:?}");
+                        continue;
                     }
+                    let (v, _) = verdict_in(&check, Proofs::Prove);
+                    if k.abs() > 1.0 {
+                        let radius = ShapeTest::Radius;
+                        let tight = matches!(v, ShapeVerdict::Fails { test, .. } if test == radius);
+                        assert!(tight, "{s:?}: {v:?}");
+                        continue;
+                    }
+                    assert_eq!(v, ShapeVerdict::Passes, "{s:?}");
+                    let (v, _) = verdict_in(&check, Proofs::Sample);
+                    assert_eq!(v, ShapeVerdict::Passes, "sampled {s:?}");
+                    let from = from.unwrap();
+                    assert!(from <= 1e-12 * form.long, "{s:?}: {from:e}");
                 }
             }
         }

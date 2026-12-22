@@ -228,7 +228,7 @@ fn assert_clean(m: &Made<CircleHullFaces>) {
                     && e.fins().any(|f| f.face == *a)
                     && e.fins().any(|f| f.face == *other)
             });
-            left.push(shared.expect("a pair that shares a turning edge").id());
+            left.push(shared.unwrap().id());
         }
         let n = left.len();
         left.sort();
