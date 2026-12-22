@@ -417,11 +417,16 @@ fn corners<'a>(regions: &[Taken<'a>], budget: &mut Budget) -> Result<Vec<Corner<
             }
             None => (0.0, 0.0),
         };
-        Some(Part {
-            r: x.r,
-            cuts: window_cuts(x.r, at, reach),
-            span,
-        })
+        let mut cuts = window_cuts(x.r, at, reach);
+        // a straight round shorter than the reach: the piece takes nothing of the body past
+        // that round's other end ([`piece_stays`]), so it is bounded there
+        let other = 1 - k.min(1);
+        if let (None, Some(own), Some(back)) = (&x.r.turned, x.cuts.get(other), cuts.get_mut(other))
+            && (own.at - at).length() < reach
+        {
+            *back = *own;
+        }
+        Some(Part { r: x.r, cuts, span })
     };
     let mut out = Vec::new();
     for (i, x) in regions.iter().enumerate() {
@@ -870,6 +875,45 @@ mod tests {
             };
             assert!(is(line(false), walled, swap));
         }
+    }
+
+    /// Two straight rounds, 3.1 and 1.58 long, crossing at a skew corner whose reach (8.5) is
+    /// longer than both, and a third past their other ends: the piece is bounded by those ends,
+    /// so the third is clear, as it is of the two regions run on past the corner.
+    #[test]
+    fn a_piece_is_bounded_by_the_other_ends_of_short_rounds() {
+        let body = names();
+        let (b, r2) = (0.2573, 2.654);
+        let (sin, cos) = (fmath::sin(b), fmath::cos(b));
+        let (d2, f2) = (Vec3::new(cos, sin, 0.0), Vec3::new(-sin, cos, 0.0));
+        let (from, from2) = (ORIGIN - Vec3::Y * 3.099, ORIGIN - d2 * 1.576);
+        let down = -Vec3::Z;
+        let r = chamfer(&body, 0, [0, 1], from, Vec3::Y, [Vec3::X, down], None);
+        let o = chamfer(&body, 1, [2, 1], from2, d2, [f2 * r2, down * r2], None);
+        let start = Point3::new(-0.730_607_9, -3.283_358, -2.629_442_4);
+        let dir = unit(Vec3::new(-0.599_030_8, 0.485_383, 0.636_840_2)).unwrap();
+        let e = Vec3::new(0.797_258_4, 0.287_610_1, 0.530_716);
+        let e = unit(e - dir * e.dot(dir)).unwrap();
+        let feet = [e * 1.423, dir.cross(e) * 1.423];
+        let third = chamfer(&body, 2, [3, 4], start, dir, feet, None);
+        let cut = |normal: Vec3, x: &Round| {
+            Some(Cut {
+                crossing: Some(Crossing {
+                    with: x.edge,
+                    reach: 3.1 * r2 / cos,
+                }),
+                ..plane(ORIGIN, normal)
+            })
+        };
+        let ends = [
+            [Some(plane(from, Vec3::Y)), cut(-f2, &o)],
+            [Some(plane(from2, d2)), cut(-Vec3::X, &r)],
+            [
+                Some(plane(start, dir)),
+                Some(plane(start + dir * 4.204, -dir)),
+            ],
+        ];
+        assert!(clear(&[r, o, third], &ends));
     }
 
     /// The end cuts of the arc `r` about z on the planes at its ends whose normals (towards the
