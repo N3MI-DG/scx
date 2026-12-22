@@ -519,7 +519,7 @@ impl Build<'_> {
     }
 
     /// The first sheet vertex a draft vertex stands for.
-    fn name_vertex(&self, v: VertexId) -> (Operand, VertexId) {
+    pub(crate) fn name_vertex(&self, v: VertexId) -> (Operand, VertexId) {
         self.ix
             .items
             .iter()

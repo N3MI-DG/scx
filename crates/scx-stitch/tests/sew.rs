@@ -1260,3 +1260,152 @@ fn a_squeezed_arc_grows_the_vertex_to_its_farthest_point() {
         "{found:?}"
     );
 }
+
+/// A body of loose sheets, one piece a face and each piece's ids above the last's, sewn: every
+/// name the lineage, the report and `inputs` give of a piece's entity is the input body's
+/// entity of that piece.
+#[test]
+fn a_sewn_pieces_names_are_the_input_bodys_entities_of_that_piece() {
+    for (kind, n) in [(Kind::Torus, 3), (Kind::Holed, 2), (Kind::Cylinder, 3)] {
+        let what = format!("{kind:?} {n}");
+        let body = solid(kind, 0, n);
+        let order: Vec<usize> = (0..body.faces().count()).collect();
+        let g = loose(&body, &order);
+        let sewn =
+            with_cx(|cx| sew(&g, Want::Solid, cx)).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        assert!(sewn.pieces.len() > 2, "{what}");
+        // Each piece's faces, edges and vertices in the input body.
+        let of = |op: Operand| {
+            let faces = &sewn.pieces[usize::try_from(op.raw()).unwrap()];
+            let edges: Vec<EdgeId> = faces
+                .iter()
+                .flat_map(|&f| g.face(f).unwrap().uses().map(|u| u.record().edge))
+                .collect();
+            let vertices: Vec<_> = edges
+                .iter()
+                .flat_map(|&e| g.edge(e).unwrap().geometry().ends)
+                .collect();
+            (faces.clone(), edges, vertices)
+        };
+        let holds = |op: Operand, e: Entity| {
+            let (faces, edges, vertices) = of(op);
+            match e {
+                Entity::Face(f) => faces.contains(&f),
+                Entity::Edge(x) => edges.contains(&x),
+                Entity::Vertex(v) => vertices.contains(&v),
+                Entity::Shell(_) | Entity::Region(_) => true,
+            }
+        };
+        let c = &sewn.done.changes;
+        let origins = c
+            .faces
+            .created
+            .iter()
+            .map(|(_, o)| o)
+            .chain(c.edges.created.iter().map(|(_, o)| o))
+            .chain(c.vertices.created.iter().map(|(_, o)| o))
+            .flat_map(|o| o.iter().copied());
+        let mut named = 0;
+        for o in origins {
+            if let Origin::Operand(op, e) = o {
+                assert!(holds(op, e), "{what}: {op:?} {e:?}");
+                named += 1;
+            }
+        }
+        assert!(named > 0, "{what}");
+        for i in &sewn.report.identified {
+            for &(op, v) in &i.members {
+                assert!(holds(op, Entity::Vertex(v)), "{what}: member {op:?} {v:?}");
+            }
+        }
+        for &e in sewn.inputs.values() {
+            assert!(g.edge(e).is_some(), "{what}: input {e:?}");
+        }
+    }
+}
+
+/// A 10 mm square beside a lens of two half circles 0.05 mm across, one body of two pieces
+/// with the ids of their vertices and edges mixed: the lens's are vertices 1 and 4 and edges 2
+/// and 5 of the body, the second piece's first and second.
+fn square_and_lens() -> Brep {
+    use scx_brep::{Draft, EdgeUse, LoopRecord, RegionId, UseGeom};
+    use scx_curve::Circle;
+    use scx_num::vector2d::Point2;
+    let doc = Document::default();
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    let r = 0.025;
+    let c = Point3::new(50.0, 0.0, 0.0);
+    let mut dr = Draft::new();
+    let vs = [
+        Point3::new(0.0, 0.0, 0.0),
+        Point3::new(c.x + r, 0.0, 0.0),
+        Point3::new(10.0, 0.0, 0.0),
+        Point3::new(10.0, 10.0, 0.0),
+        Point3::new(c.x - r, 0.0, 0.0),
+        Point3::new(0.0, 10.0, 0.0),
+    ];
+    let ids = vs.map(|p| dr.add_vertex(VertexRecord::new(p)).unwrap());
+    let circle = Circle::new(
+        Frame::new(c, z, x).unwrap(),
+        Length::from_mm(r),
+        Sense::Forward,
+    )
+    .unwrap();
+    let line = |a: usize, b: usize| {
+        let curve = Curve::Line(Line::new(vs[a], vs[b] - vs[a]).unwrap());
+        (curve, Extent1d::new(0.0, 1.0).unwrap(), [ids[a], ids[b]])
+    };
+    let arc = |from: f64, a: usize, b: usize| {
+        let turn = Extent1d::new(from, from + PI).unwrap();
+        (Curve::Circle(circle), turn, [ids[a], ids[b]])
+    };
+    let edges = [
+        line(0, 2),
+        line(2, 3),
+        arc(0.0, 1, 4),
+        line(3, 5),
+        line(5, 0),
+        arc(PI, 4, 1),
+    ]
+    .map(|(curve, interval, ends)| {
+        dr.add_edge(EdgeGeom::new(EdgeShape::Curve { curve, interval }, ends))
+            .unwrap()
+    });
+    for around in [&[0, 1, 3, 4][..], &[2, 5]] {
+        let shell = dr.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+        let uses = around
+            .iter()
+            .map(|&k| EdgeUse::new(edges[k], Sense::Forward, UseGeom::Point(Point2::ORIGIN)))
+            .collect();
+        let f = dr
+            .add_face(FaceRecord::new(
+                Surface::Plane(Plane::new(Frame::new(Point3::ORIGIN, z, x).unwrap())),
+                [shell, shell],
+                vec![LoopRecord::new(uses)],
+            ))
+            .unwrap();
+        dr.write_pcurves(f, &doc).unwrap();
+    }
+    finish(dr)
+}
+
+/// A refusal on a piece after the first names the input body's vertices, and that piece: the
+/// lens's two ends lie within the gap and both its edges are short, so neither can be squeezed
+/// away. The piece numbers the two 0 and 1, which in the body are the square's first corner and
+/// one end of the lens.
+#[test]
+fn a_refusal_on_a_later_piece_names_the_input_bodys_vertices() {
+    let body = square_and_lens();
+    let e = with_cx(|cx| scx_stitch::sew_within(&body, Length::from_mm(0.1), Want::Sheets, cx))
+        .unwrap_err();
+    let StitchError::Refused(StitchRefusal::VerticesWithinCoincidence { operand, vertices }) = e
+    else {
+        panic!("{e:?}");
+    };
+    assert_eq!(operand, Operand::from_raw(1));
+    assert_eq!(
+        vertices.map(|v| body.vertex(v).unwrap().point()),
+        [Point3::new(50.025, 0.0, 0.0), Point3::new(49.975, 0.0, 0.0)]
+    );
+}
