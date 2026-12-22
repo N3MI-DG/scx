@@ -30,6 +30,10 @@ poll the supplied stop flag. Failure discards all partials.
   remains undecided even under an inactive Boolean branch. A nonzero
   reverse weight that rounds to zero during scaling on a parameter path
   is undecided because later factors could amplify the lost value.
+  For the same reason a product or quotient of nonzero values that rounds
+  to zero in the primal pass is undecided at that node, even between fixed
+  operands or on an inactive branch. Only the root is exempt, since no
+  other node uses its value. Exact zero factors are unaffected.
 - `QueryError` preserves hard failures including missing revisions, stop
   requests, defects and exhausted work.
 

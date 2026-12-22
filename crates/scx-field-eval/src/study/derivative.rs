@@ -52,6 +52,8 @@ impl Study<'_> {
     /// One primal traversal and one reverse traversal each cost one unit per
     /// tape slot. The reverse pass skips provider calls. Parameter-dependent
     /// active kinks, ambiguous branches and nonfinite results are undecided.
+    /// So is a product or quotient of nonzero values that rounds to zero
+    /// below the root, whether or not it depends on a parameter.
     pub fn parameter_gradient_at(
         &self,
         point: Point3,
@@ -78,7 +80,26 @@ impl Study<'_> {
         }
     }
 
+    // A stored zero reads as a true zero from here on: as a fixed factor it
+    // erases a slope, and in a Boolean it can pick the branch. So look at the
+    // whole tape, fixed slots included, and name the first loss. Nothing on
+    // the tape uses the root, and its adjoints read only its operands.
+    fn refuse_lost_values(&self, scratch: &mut Scratch, stop: &Stop) -> Result<(), Error> {
+        let (_, below_root) = self.plan.tape.split_last().ok_or(Error::Defect)?;
+        for (slot, (_, op, id)) in below_root.iter().enumerate() {
+            if slot % 32 == 0 {
+                stop.check().map_err(|_| Error::Cancelled)?;
+            }
+            if at(&scratch.values, slot)?.v == 0. && rounded_to_zero(op, &scratch.values)? {
+                scratch.node = Some(*id);
+                return Err(Error::Unknown);
+            }
+        }
+        Ok(())
+    }
+
     fn reverse(&self, scratch: &mut Scratch, stop: &Stop) -> Result<Vec<f64>, Error> {
+        self.refuse_lost_values(scratch, stop)?;
         let mut derivatives = vec![0.; self.parameters.len()];
         // None means the current CSG branch did not contribute. A computed
         // zero is distinct, since a singular child might need investigation.
@@ -119,6 +140,18 @@ impl Study<'_> {
         }
         Ok(derivatives)
     }
+}
+
+// Whether an instruction whose stored value is zero has a nonzero exact value.
+fn rounded_to_zero(instruction: &Instruction, values: &[Value]) -> Result<bool, Error> {
+    let Instruction::Scalar(op, Some(a), Some(b)) = *instruction else {
+        return Ok(false);
+    };
+    Ok(match op {
+        Scalar::Mul => at(values, a)?.v != 0. && at(values, b)?.v != 0.,
+        Scalar::Div => at(values, a)?.v != 0.,
+        _ => false,
+    })
 }
 
 fn accumulate(dest: &mut f64, delta: f64) -> Result<(), Error> {

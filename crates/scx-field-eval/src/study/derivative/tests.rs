@@ -281,3 +281,194 @@ fn underflowed_primal_quotient_can_hide_denominator_sensitivity() -> Result<(), 
     );
     Ok(())
 }
+
+#[test]
+fn a_lost_nonzero_product_is_undecided_even_between_fixed_operands() -> Result<(), Error> {
+    use Node::{Constant, Mul};
+    const TINY: f64 = 1e-200;
+    let undecided = |node| Ok(Answer::Undecided { node: Some(node) });
+    let fixed = |a, b| vec![Constant(a), Constant(b), Constant(1.)];
+    for (nodes, tail, answer) in [
+        // (((a a) b) b) p: the exact derivative is 1, but a a rounds to zero.
+        (
+            fixed(TINY, 1e200),
+            vec![Mul(0, 0), Mul(3, 1), Mul(4, 1), Mul(5, 2)],
+            undecided(3),
+        ),
+        // The same coefficient regrouped as (a b) (a b) stays in range.
+        (
+            fixed(TINY, 1e200),
+            vec![Mul(0, 1), Mul(3, 3), Mul(4, 2)],
+            Ok(Answer::Value((1., vec![1.]))),
+        ),
+        // ((a a) p) 1e300: the exact derivative is 1e-100.
+        (
+            fixed(TINY, 1e300),
+            vec![Mul(0, 0), Mul(3, 2), Mul(4, 1)],
+            undecided(3),
+        ),
+        // ((a b) p) 1e300: the exact derivative is 1e-150. Each product in
+        // both operand orders.
+        (
+            fixed(TINY, 1e-250),
+            vec![Mul(0, 1), Mul(3, 2), Constant(1e300), Mul(4, 5)],
+            undecided(3),
+        ),
+        (
+            fixed(TINY, 1e-250),
+            vec![Mul(1, 0), Mul(2, 3), Constant(1e300), Mul(5, 4)],
+            undecided(3),
+        ),
+        // The parameter itself is one of the two factors: (a p) 1e300.
+        (
+            vec![Constant(TINY), Constant(1e300), Constant(1e-250)],
+            vec![Mul(0, 2), Mul(3, 1)],
+            undecided(3),
+        ),
+        (
+            vec![Constant(TINY), Constant(1e300), Constant(1e-250)],
+            vec![Mul(2, 0), Mul(1, 3)],
+            undecided(3),
+        ),
+        // A factor that is exactly zero loses nothing, on either side.
+        (
+            fixed(0., TINY),
+            vec![Mul(0, 1), Mul(3, 2), Constant(1e300), Mul(4, 5)],
+            Ok(Answer::Value((0., vec![0.]))),
+        ),
+        (
+            fixed(TINY, 0.),
+            vec![Mul(0, 1), Mul(3, 2), Constant(1e300), Mul(4, 5)],
+            Ok(Answer::Value((0., vec![0.]))),
+        ),
+    ] {
+        let nodes: Vec<_> = nodes.into_iter().chain(tail).collect();
+        let root = nodes.len() as Id - 1;
+        let s = Study::new(Graph { nodes, root }, None, &[2])?;
+        assert_eq!(
+            s.parameter_gradient_at(P, &mut Budget::unlimited(), &Stop::new()),
+            answer
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_shared_lost_coefficient_is_named_before_the_tie_it_causes() -> Result<(), Error> {
+    use Node::{Add, Constant, Mul, Union};
+    for join in [Add(4, 5), Union(4, 5)] {
+        // m = a a feeds both m p and m q. With both rounded to zero the
+        // union also looks tied, though p and q differ.
+        let graph = Graph {
+            nodes: vec![
+                Constant(1e-200),
+                Constant(1.),
+                Constant(2.),
+                Mul(0, 0),
+                Mul(3, 1),
+                Mul(3, 2),
+                join,
+            ],
+            root: 6,
+        };
+        let s = Study::new(graph, None, &[1, 2])?;
+        assert_eq!(
+            s.parameter_gradient_at(P, &mut Budget::unlimited(), &Stop::new()),
+            Ok(Answer::Undecided { node: Some(3) })
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_lost_fixed_quotient_is_undecided() -> Result<(), Error> {
+    use Node::{Constant, Div, Mul};
+    // ((a / b) b) p with a = 1e-200, b = 1e200: the exact derivative is a.
+    for (a, answer) in [
+        (1e-200, Ok(Answer::Undecided { node: Some(3) })),
+        (0., Ok(Answer::Value((0., vec![0.])))),
+    ] {
+        let graph = Graph {
+            nodes: vec![
+                Constant(a),
+                Constant(1e200),
+                Constant(1.),
+                Div(0, 1),
+                Mul(3, 1),
+                Mul(4, 2),
+            ],
+            root: 5,
+        };
+        let s = Study::new(graph, None, &[2])?;
+        assert_eq!(
+            s.parameter_gradient_at(P, &mut Budget::unlimited(), &Stop::new()),
+            answer
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_lost_product_keeps_provider_calls_charges_and_hard_failures() -> Result<(), Error> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Asset {
+        calls: AtomicUsize,
+        cancels: bool,
+    }
+    impl Provider for Asset {
+        fn resolve(&self, _: u64, _: u64) -> Result<&dyn Field, Error> {
+            Ok(self)
+        }
+    }
+    impl Field for Asset {
+        fn sample(&self, _: Vec3) -> Result<f64, Error> {
+            Err(Error::Defect)
+        }
+        fn sample_with(&self, _: Vec3, budget: &mut Budget, stop: &Stop) -> Result<f64, Error> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            if self.cancels {
+                stop.set();
+            }
+            scx_field::charge(budget, &Stop::new(), 5)?;
+            Ok(2.)
+        }
+    }
+    // The lost product comes before the provider call on the tape.
+    let graph = Graph {
+        nodes: vec![
+            Node::Constant(1e-200),
+            Node::Constant(1.),
+            Node::Mul(0, 0),
+            Node::Mul(2, 1),
+            Node::External { id: 1, revision: 1 },
+            Node::Add(3, 4),
+        ],
+        root: 5,
+    };
+    let failed = |node, cause| Err(QueryError { node, cause });
+    // Six slots in each pass and five units in the provider.
+    for (limit, cancels, answer) in [
+        (17, false, Ok(Answer::Undecided { node: Some(2) })),
+        (16, false, failed(None, Error::Limit)),
+        (17, true, failed(Some(5), Error::Cancelled)),
+    ] {
+        let asset = Asset {
+            calls: AtomicUsize::new(0),
+            cancels,
+        };
+        let s = Study::new(graph.clone(), Some(&asset), &[1])?;
+        let mut budget = Budget::new(limit);
+        assert_eq!(
+            s.parameter_gradient_at(P, &mut budget, &Stop::new()),
+            answer
+        );
+        assert_eq!(asset.calls.load(Ordering::Relaxed), 1);
+        assert_eq!(budget.used(), if cancels { 11 } else { 17 });
+    }
+    let s = Study::new(graph, None, &[1])?;
+    assert_eq!(
+        s.parameter_gradient_at(P, &mut Budget::unlimited(), &Stop::new()),
+        failed(Some(4), Error::Missing)
+    );
+    Ok(())
+}
