@@ -13,6 +13,7 @@ mod edge_twins;
 mod faces_cross;
 mod faces_cross_far_end;
 mod faces_cross_folded_net;
+mod faces_cross_net_cut;
 mod faces_cross_nurbs;
 mod faces_cross_periods;
 mod faces_cross_shared;
