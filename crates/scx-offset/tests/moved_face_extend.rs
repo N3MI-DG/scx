@@ -335,3 +335,104 @@ fn a_moved_wall_whose_continuation_is_cut_short_is_refused() {
     };
     assert!(causes.iter().any(continued), "{causes:?}");
 }
+
+/// The body of [`body`] without its bore, its wall two half turns, each on the whole turn's net
+/// or on its own half of it, that net swapped or not.
+fn two_halves(swapped: bool, whole: bool) -> (Brep, Vec<FaceId>) {
+    let (made, wall) = body();
+    let Surface::Procedural(turned) = made.face(wall).unwrap().surface() else {
+        panic!("the arc's wall is a revolution")
+    };
+    let n = if swapped {
+        turned.net().swapped()
+    } else {
+        turned.net().clone()
+    };
+    let d = n.domain();
+    let sheet = |s: &Surface, bound: &Bound| {
+        scx_make::face(s, bound, &mut PlainCx::new().cx(&doc()))
+            .unwrap()
+            .body
+    };
+    let mut parts: Vec<Brep> = [(0.0, 0.5), (0.5, 1.0)]
+        .iter()
+        .map(|&(a, b)| {
+            let of = if swapped {
+                Extent2d::from_bounds(d.x_min(), a, d.x_max(), b)
+            } else {
+                Extent2d::from_bounds(a, d.y_min(), b, d.y_max())
+            }
+            .unwrap();
+            let on = if whole {
+                n.clone()
+            } else {
+                n.restrict(&of).unwrap()
+            };
+            sheet(&Surface::Nurbs(Arc::new(on)), &Bound::Box(of))
+        })
+        .collect();
+    for y in [0.0, 4.0] {
+        let plane = Frame::new(
+            Point3::new(0.0, y, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let (a, b) = (p(2.0, 0.0), p(-2.0, 0.0));
+        let segs = vec![
+            Segment::arc(p(0.0, 0.0), a, b, Sense::Forward),
+            Segment::arc(p(0.0, 0.0), b, a, Sense::Forward),
+        ];
+        let region = Region::new(segs, vec![], doc().resolution()).unwrap();
+        parts.push(sheet(
+            &Surface::Plane(Plane::new(plane)),
+            &Bound::Region(region),
+        ));
+    }
+    let refs: Vec<&Brep> = parts.iter().collect();
+    let b = with_cx(|cx| scx_stitch::stitch(&refs, scx_stitch::Want::Solid, cx))
+        .unwrap()
+        .done
+        .body;
+    let walls = b
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Nurbs(_)))
+        .map(scx_brep::Face::id)
+        .collect();
+    (b, walls)
+}
+
+/// Row PF7043: a wall cut into two half turns, both moved by one distance, builds as the whole
+/// wall does: the two offsets are one surface along the meridians they share, so those go to the
+/// offset's meridians there, not to a section of the two, which touch. In and out, each half on
+/// the whole net or on its own, turning along either parameter (every distance on one form, the
+/// farthest two on the others).
+#[test]
+fn a_revolved_wall_of_two_half_turns_moves_as_the_whole_wall() {
+    for (swapped, whole) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (b, walls) = two_halves(swapped, whole);
+        assert_eq!(walls.len(), 2);
+        // no bore: `exact_volume` leaves out its 4 pi
+        let exact = |d: f64| exact_volume(d) + 4.0 * PI;
+        assert!((vol(&b) - exact(0.0)).abs() < 1e-8);
+        let moves: &[f64] = if swapped || whole {
+            &[-0.50, 0.50]
+        } else {
+            &[-0.50, -0.25, -0.01, 0.25, 0.50]
+        };
+        for &d in moves {
+            let what = format!("swapped {swapped} whole {whole} d {d}");
+            let by: Vec<_> = walls.iter().map(|&w| (w, Length::from_mm(d))).collect();
+            let done = with_cx(|cx| offset_faces(&b, &by, Join::Extend, cx))
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            let r = with_cx(|cx| scx_check::check(&done.body, cx, Scope::Full).unwrap());
+            assert!(r.is_clean() && r.class == Class::Solid, "{what}: {r:?}");
+            assert_eq!(done.body.faces().len(), 4, "{what}");
+            let (got, want) = (vol(&done.body), exact(d));
+            assert!(
+                (got - want).abs() < 1.2e-4,
+                "{what}: volume {got} vs {want}"
+            );
+        }
+    }
+}

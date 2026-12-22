@@ -148171,3 +148171,18 @@ face a net 689 M and 800 M (+16%); a block and a cavity of nets, no change.
   `cap_on_end_face.rs`, unchanged. Lab point `tower_9_wing_10_in`.
 - Result: 33 faces, 3790.123894 in both modes, clean under Prove; summed outside the kernel from the recorded faces and edges, the same.
 - sampled: none new. retries: none. slow-downs: none. pin-shape: none. solidcore bugs: none new; the pin refuses.
+
+## PF7043 as built (12-23): a revolved wall in pieces moves as the whole wall
+
+- A revolved wall written as nets, cut into two along its turn and both pieces moved by one distance, was refused at every
+  distance (`Section { Singular, DegenerateForm }` at the edge the pieces share). The pin builds it. The two offsets are one
+  surface along that meridian: they touch and have no section, and nothing carried a spline meridian of a net to its image.
+- `moved_meridian` (scx-offset `smooth.rs`), the pin's tangent sector (`EdgeuseOffset`): the image is a moved net's own row at
+  that turn. The offset of a net read as a revolution is on the same `uv` within a bound, over its continuation too, and
+  `Meet::Revolved` says so of its net (`same_uv`); the join carries that with the fit's basis, and drops it from a net moved
+  again. Both of the edge's faces need such a net, and both pcurves a line at exactly one turn. So at every parameter each net's
+  point on its pcurve is the offset of the edge's, and the edge is given only where one curve is both.
+- That is proved, not sampled: each net's row is tried on both nets, over all the two rows share, by `pcurve_edge_gap`, whose
+  bound holds between any two samples and counts the row's own rounding and its knots'. Within the zone the edge is given with that
+  bound recorded (`Claim::CurveOnSurfaces`), deferred where a fit is; else it is left to the section.
+- sampled: none new; a deferred meridian fit (`Owed::FitWithin`) makes the record deferred, and Prove takes none. retries: none.

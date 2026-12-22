@@ -63,7 +63,8 @@ use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Vec2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Aim, Surface, UvMap, curve_surface_gap, pcurve_edge_gap};
 
 use crate::error::OffsetError;
@@ -396,6 +397,15 @@ pub(crate) fn moved_edges(
                     .or_else(|| {
                         wa.as_ref()
                             .and_then(|w| moved_arc(curve, *interval, inner, w, tol))
+                    })
+                    // A meridian two pieces of one revolution share (row `PF7043`).
+                    .or_else(|| {
+                        wa.as_ref()
+                            .and_then(|w| moved_meridian((curve, *interval), pa, (oa, sa), inner, w, tol))
+                    })
+                    .or_else(|| {
+                        wb.as_ref()
+                            .and_then(|w| moved_meridian((curve, *interval), pb, (ob, sb), inner, w, tol))
                     })
                     .filter(|c| on(c, sa, budget) && on(c, sb, budget))
             } else if let (Some(wa), Some(wb)) = (&wa, &wb) {
@@ -877,6 +887,87 @@ fn moved_arc(
         .then_some(Curve::Circle(image))
 }
 
+/// The spline `curve` over `interval`, a meridian of the revolution `old` under its face's curve
+/// `p`, moved by `w` onto the net `new`: that net's own row at the same turn, over all of the
+/// meridian it holds, on `curve`'s parameter (row `PF7043`). The offset of a revolution is the
+/// revolution of its offset meridian on the same `uv` (`scx_surface::offset_revolved`), so two
+/// pieces of one revolution moved alike are one surface there: they touch along the edge and have
+/// no section, and the pin carries it (`EdgeuseOffset`, a tangent sector).
+///
+/// `p` is a line along the meridians, its turn exactly one value, so between any two samples too
+/// the edge is the old surface at that turn and `v(t)`, its moved point the exact offset there,
+/// and the row the net's point at the same `uv`: they part by no more than the offset's own
+/// proved bound and the edge's accuracy. The points at `ts` only tell that the net given is that
+/// offset (a face may be handed another surface). This is on `old`'s face alone: that the row
+/// lies on the edge's other face too the caller asks at its samples, as of every tangent edge.
+/// `None` where `old` is no revolution, `p` is no
+/// such line, or a point of the row at `ts` is farther than `tol` from the moved one.
+fn moved_meridian(
+    (curve, interval): (&Curve, Extent1d),
+    p: &Curve2,
+    (old, new): (&Surface, &Surface),
+    ts: &[f64],
+    w: &dyn Fn(f64) -> Option<Vec3>,
+    tol: f64,
+) -> Option<Curve> {
+    let Surface::Nurbs(n) = new else {
+        return None;
+    };
+    let turning = if let Surface::Nurbs(o) = old {
+        scx_surface::net_revolution(o)?.turn
+    } else {
+        scx_surface::revolution_axis(old)?;
+        ParamAxis::U
+    };
+    let Curve2::Line(line) = p else {
+        return None;
+    };
+    let across = match turning {
+        ParamAxis::U => line.direction().x,
+        ParamAxis::V => line.direction().y,
+    };
+    if across != 0.0 {
+        return None;
+    }
+    // a point of `p` as (its turn, its place along the meridian)
+    let at = |t: f64| {
+        let q = p.point(t);
+        match turning {
+            ParamAxis::U => (q.x, q.y),
+            ParamAxis::V => (q.y, q.x),
+        }
+    };
+    let row = n.iso(turning, at(*ts.first()?).0).ok()?;
+    // the edge's parameter `t` along the row: `v = from + rate (t - t0)`
+    let (t0, t1) = (interval.min(), interval.max());
+    let from = at(t0).1;
+    let rate = (at(t1).1 - from) / (t1 - t0);
+    if !rate.is_finite() || rate == 0.0 {
+        return None;
+    }
+    let row = if rate < 0.0 { row.reversed() } else { row };
+    let start = if rate < 0.0 { -from } else { from };
+    let row = if rate == 1.0 && from == t0 {
+        row
+    } else {
+        let knots = row
+            .knots()
+            .iter()
+            .map(|k| t0 + (k - start) / rate.abs())
+            .collect();
+        NurbsCurve::new(
+            KnotVector::new(row.degree(), knots).ok()?,
+            row.points().to_vec(),
+            row.weights().map(<[f64]>::to_vec),
+        )
+        .ok()?
+    };
+    let row = Curve::Nurbs(Arc::new(row));
+    ts.iter()
+        .all(|&t| w(t).is_some_and(|w| row.point(t).distance(curve.point(t) + w) <= tol))
+        .then_some(row)
+}
+
 /// Whether a face of `body` has a pole at `v`.
 fn at_pole(body: &Brep, v: VertexId) -> bool {
     body.vertex(v).is_some_and(|v| {
@@ -995,4 +1086,77 @@ fn put(ends: &mut BTreeMap<VertexId, Point3>, v: VertexId, p: Point3, tol: f64) 
     }
     ends.insert(v, p);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use scx_num::vector2d::Point2;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+
+    /// The cylinder of radius `r` about z from `z = 0` to 3 as a net, its turn along `u` over
+    /// `[0, 1]`, its height along `v`.
+    fn tube(r: f64) -> Surface {
+        let ring = [
+            (1.0, 0.0),
+            (1.0, 1.0),
+            (0.0, 1.0),
+            (-1.0, 1.0),
+            (-1.0, 0.0),
+            (-1.0, -1.0),
+            (0.0, -1.0),
+            (1.0, -1.0),
+            (1.0, 0.0),
+        ];
+        let (mut points, mut weights) = (Vec::new(), Vec::new());
+        for (i, (x, y)) in ring.iter().enumerate() {
+            for z in [0.0, 3.0] {
+                points.push([r * x, r * y, z]);
+                weights.push(if i % 2 == 0 { 1.0 } else { 0.5_f64.sqrt() });
+            }
+        }
+        let turn = vec![
+            0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+        ];
+        let net = NurbsSurface::new(
+            KnotVector::new(2, turn).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 3.0, 3.0]).unwrap(),
+            Net::new(9, 2, points).unwrap(),
+            Some(Net::new(9, 2, weights).unwrap()),
+        )
+        .unwrap();
+        Surface::Nurbs(Arc::new(net))
+    }
+
+    /// The image is on the edge's own parameter whichever way and however fast the edge runs
+    /// along the meridian; a pcurve that turns, however little, has none, and neither has a
+    /// net that is not the offset.
+    #[test]
+    fn a_meridians_image_runs_as_its_edge_does() {
+        let (old, new) = (tube(2.0), tube(2.5));
+        // the meridian at a quarter turn, `x = 0`, and its move
+        let w = |_: f64| Some(Vec3::new(0.0, 0.5, 0.0));
+        let over = Extent1d::new(0.25, 1.25).unwrap();
+        let ts = samples(over);
+        for (from, rate) in [(0.0, 1.0), (0.5, 1.5), (3.0, -1.0), (2.75, -2.0)] {
+            let edge = Curve::Line(
+                Line::new(Point3::new(0.0, 2.0, from), Vec3::new(0.0, 0.0, rate)).unwrap(),
+            );
+            let along = |turn: f64| {
+                Curve2::Line(Line2::new(Point2::new(0.25, from), Vec2::new(turn, rate)).unwrap())
+            };
+            let image = |p: &Curve2, new: &Surface| {
+                moved_meridian((&edge, over), p, (&old, new), &ts, &w, 1e-9)
+            };
+            let got = image(&along(0.0), &new).unwrap();
+            for t in [0.25, 0.3, 0.77, 1.25] {
+                let want = Point3::new(0.0, 2.5, from + rate * t);
+                assert!(got.point(t).distance(want) < 1e-12, "{from} {rate} at {t}");
+            }
+            assert!(image(&along(1e-12), &new).is_none(), "{from} {rate}");
+            assert!(image(&along(0.0), &tube(2.4)).is_none(), "{from} {rate}");
+        }
+    }
 }
