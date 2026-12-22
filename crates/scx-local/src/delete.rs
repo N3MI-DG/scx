@@ -130,6 +130,7 @@ mod flat;
 mod held;
 mod lens;
 mod mouths;
+mod pierced;
 mod prism;
 mod rebuild;
 mod rejoin;
@@ -497,7 +498,8 @@ pub(crate) fn delete_once(
 /// [`delete_faces`] with each face of `reach` grown at most that far (`PT39`, the pin's
 /// support extension distance): a ring's supports along their meridians from their rims
 /// ([`crate::reach`]'s module docs). A face not in `reach` grows without bound, and one the
-/// closure does not grow meets any reach.
+/// closure does not grow meets any reach: a face that only covers a loop it loses (a bore's rim
+/// on a block's top) keeps its outline.
 ///
 /// The reach holds for every point the face gains, not only its new edges: farther than that from
 /// the face's old edges, nothing is added. Where neighbours become one face, the old edges are
@@ -3507,6 +3509,10 @@ fn close(
     if cycles.len() > 1
         && let Some(reach) = rebuild::close(work, faces, cycles, limits, plan)?
     {
+        return Ok(reach);
+    }
+    // Whole hole loops and a hole pierced through between them ([`pierced`]).
+    if let Some(reach) = pierced::close(work, faces, cycles, reach, plan)? {
         return Ok(reach);
     }
     let [c] = cycles else {

@@ -625,6 +625,25 @@ mod tests {
         read(&mut work, top)
     }
 
+    /// Whether a cell in the middle of face `top` is read as gained, the face being its own old one.
+    fn read_middle(work: &mut Work<'_, '_>, top: FaceId) -> Result<bool, LocalError> {
+        let face = work.body.face(top).unwrap();
+        let (from, filled) = (BTreeSet::from([top]), BTreeSet::new());
+        let old = face_curves(work.body, top).unwrap();
+        let against = Against {
+            image: top,
+            surface: face.surface(),
+            from: &from,
+            filled: &filled,
+            old: &old,
+            outline: outline(work.body, &from, &filled).unwrap(),
+            cap: 0.1,
+        };
+        let m = face.uv_box().unwrap().mid();
+        let uv = Extent2d::from_bounds(m.x - 0.1, m.y - 0.1, m.x + 0.1, m.y + 0.1).unwrap();
+        cell(work, &against, uv, |_| true).map(|c| c.is_some())
+    }
+
     fn ran_out<T>(out: &Result<T, LocalError>, limit: u64) -> bool {
         matches!(
             out,
@@ -636,27 +655,26 @@ mod tests {
     /// old face, which it is, nor one gained.
     #[test]
     fn a_query_that_runs_out_is_never_a_cell_read() {
-        let read = |limit| {
-            over_a_top(limit, |work, top| {
-                let face = work.body.face(top).unwrap();
-                let (from, filled) = (BTreeSet::from([top]), BTreeSet::new());
-                let old = face_curves(work.body, top).unwrap();
-                let against = Against {
-                    image: top,
-                    surface: face.surface(),
-                    from: &from,
-                    filled: &filled,
-                    old: &old,
-                    outline: outline(work.body, &from, &filled).unwrap(),
-                    cap: 0.1,
-                };
-                let m = face.uv_box().unwrap().mid();
-                let uv = Extent2d::from_bounds(m.x - 0.1, m.y - 0.1, m.x + 0.1, m.y + 0.1).unwrap();
-                cell(work, &against, uv, |_| true).map(|c| c.is_some())
-            })
-        };
+        let read = |limit| over_a_top(limit, read_middle);
         assert!(matches!(read(u64::MAX), Ok(false)));
         assert!(ran_out(&read(0), 0));
+    }
+
+    /// A stop set while a cell is read ends the search there, in its query and in the halving of the
+    /// boundary, with budget left.
+    #[test]
+    fn a_stop_set_in_the_search_ends_it() {
+        over_a_top(u64::MAX, |work, top| {
+            let old = face_curves(work.body, top).unwrap();
+            let near = Extent3d::from_bounds(-1.0, -1.0, 9.0, 1.0, 1.0, 11.0).unwrap();
+            assert!(matches!(meets(work, &old, &near, 1e-3), Ok(true)));
+            let spent = work.budget.used();
+            work.stop.set();
+            let out = meets(work, &old, &near, 1e-3);
+            assert!(matches!(out, Err(LocalError::Stopped)));
+            assert_eq!(work.budget.used(), spent);
+            assert!(matches!(read_middle(work, top), Err(LocalError::Stopped)));
+        });
     }
 
     /// Halving a stretch of the boundary down is work, and stops when it runs out.
