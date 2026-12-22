@@ -87,6 +87,9 @@ fn in_line(points: &[[f64; 3]], end: usize) -> bool {
 /// point of the curve did at its parameter (the weights are positive and kept); 0 where nothing
 /// changed. An end whose image cannot be put on a line (its third point rounds to the end's)
 /// is left as the map rounded it.
+// perf: an exact test at each end of every NURBS edge of degree 3 up, and the points put back
+// where it holds: a turned oloid 3.671M -> 3.751M instructions (+2.2%), its image turned again
+// 3.667M -> 3.766M (+2.7%) (row PF6632).
 pub(crate) fn restore(source: &NurbsCurve<3>, image: &mut [[f64; 3]], a: &Affine) -> f64 {
     // a quadratic's stop is two points that are one, and so are their images
     if source.degree() < 3 {

@@ -144898,3 +144898,30 @@ every face its NURBS image, geometry promotion disabled. scx refused `RibNeedsGe
 - **Resting ends:** a rim's contact stands still where the ruling is tangent to its circle, and its edge has zero speed there. A small slope instead makes the panel's corner a `FlatCorner` finding as soon as it passes the section tolerance (measured). The first four control points inward are stored on one line exactly, with weight 1: the end twice, then whole multiples of one step on a power-of-two grid that holds every coordinate, so `C'' x C'''` is zero in the stored numbers and in their floating-point derivatives. Rounded control points gave a real cusp of `5e-15` to `3e-12` of `|D2| |D3|` in exact arithmetic (3 to 56 spans), which the shape check found. What the four points move is bounded and counted in `HullFit::within`. No threshold of the shape check changed; its sampled arm (PF4439) now passes what the certified arm proves clear beside a slowed end (PF2421), where the sampled search found the rounding of its own reading. **Open:** a later turn or move of the body rounds the points again, and the check then finds `CurveShape` Radius at the resting ends (measured on the rims: turned, all four; moved, two).
 - **STEP:** the reader took a rational spline that is a circle for the circle (PF1123); a spline that stops at an end now stays the spline, since the circle's angle has no smooth pcurve on a face written on the spline's parameter.
 - **sampled:** none. **retries:** none (spans are halved by their own proved bound). **slow-downs:** none, a new op; the whole check of the oloid took 16 s to 28 s in Sample on a loaded machine.
+
+## PF6632 as built (2026-12-22): a transform keeps an edge's resting end
+
+- **Before:** a map rounds each control point on its own, which takes a resting end's four points off their line. The end was
+  then a cusp in the stored numbers, and a turned, moved or scaled oloid had 2 or 4 false `CurveShape` Radius findings.
+- **Now** (`scx-curve/src/straight_stop.rs`): where the source is a straight stop exactly (`stops_straight`), the image's four
+  points are put on one line, all on one power-of-two grid. How far any point moved goes into the kept certificates of the
+  edge, its uses and its end vertices. Any other curve keeps the map's own image.
+- Not covered: PF2421's three rib ends, which are not exact stops as built, so a map still breaks two of them.
+- sampled: none. retries: none. slow-downs: a turned oloid +2.2% instructions, its image turned again +2.7%.
+
+## PF6634 as built (2026-12-22): sampling reads a straight stop's limit radius
+
+- At an exact straight stop the Sample arm of the radius test reads the limit radius at the end itself, so a stop whose limit is
+  under the tolerance fails (it passed before, on main too, for a quartic stop of bend 200 and 1000).
+- sampled: the existing site (`Owed::SampledCurveMinimum`). retries: none. slow-downs: not measured.
+
+## PF6654 as built (2026-12-22): proving does not pass an end that only rounds to a stop
+
+- **Before:** `limit_start` (PF2421) began a little way in and proved nothing of the piece before it, so Prove passed a quadratic
+  far from the origin whose radius at the turn is under the tolerance.
+- **Now:** an exact stop is proved from the end itself, or fails; an end that only rounds to one is Undecided there. A tight turn
+  further in still fails.
+- **What changes:** PF2421's three rib edges go from Passes to Undecided under Prove; Sample is unchanged. In exact arithmetic on
+  the stored numbers two of the three do fall under the tolerance beside the end (5.8e-6 against 7.0e-5, and to nothing on the
+  chamfer's line against 4.3e-5), so the pass was wrong of them; the third is still falling at 1e-17.
+- sampled: none. retries: none. slow-downs: not measured.
