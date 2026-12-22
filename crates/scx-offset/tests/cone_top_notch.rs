@@ -88,7 +88,10 @@ fn a_cone_top_raised_to_its_notchs_end_is_refused_with_the_limit() {
             };
             assert!((largest.mm() - 4.0).abs() < 1e-9, "{largest:?}");
             // the limit itself is refused, so the text does not offer it
-            let limit = format!("it can only move less than {} mm", largest.mm());
+            let limit = format!(
+                "a move of less than {} mm stays short of that",
+                largest.mm()
+            );
             assert!(e.to_string().ends_with(&limit), "{e}");
         }
     }

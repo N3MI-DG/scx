@@ -1031,7 +1031,7 @@ impl fmt::Display for OffsetError {
             ),
             Self::PastSide { largest, .. } => write!(
                 f,
-                "a face moves past where its neighbouring face ends: it can only move less than {} mm",
+                "a face moves past where its neighbouring face ends: a move of less than {} mm stays short of that",
                 largest.mm()
             ),
             Self::MissesWall { clear, .. } => write!(
