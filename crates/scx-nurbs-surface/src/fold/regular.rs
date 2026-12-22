@@ -70,12 +70,15 @@ pub const MAX_REGULARITY_PATCHES: usize = 20_000;
 
 /// The most halvings of one Bezier patch before a piece still not certified ends the test,
 /// [`Regularity::NotCertified`]: the 52 that take a patch's parameters to single steps, and the
-/// pin's `MAX_COLLAPSED_SPLITS` (32) past them. A form's bound is that of the whole patch however
-/// often it is split, about `2^-53` of its largest coefficient or more, while a piece's
-/// coefficients close on one value by half at each halving: after this many no further split
-/// changes what they decide. Beside a point where the normal vanishes no piece is certified, and
-/// the search went on halving until its budget was spent (the pin's #35632; it goes on past such
-/// a piece to look for a fold, which this test does not name).
+/// pin's `MAX_COLLAPSED_SPLITS` (32) past them. **A limit on the work, not a proof**: a piece
+/// still undecided there is given up, though a later halving might have certified it, so a
+/// surface that was [`Regularity::Regular`] before the limit may be
+/// [`Regularity::NotCertified`] with it, in the offset's search too. A form's bound is that of
+/// the whole patch however often it is split, about `2^-53` of its largest coefficient or more,
+/// while a piece's coefficients close on one value by about half at each halving, so little is
+/// left to gain. Beside a point where the normal vanishes no piece is certified, and the search
+/// went on halving until its budget was spent (the pin's #35632; it goes on past such a piece to
+/// look for a fold, which this test does not name).
 const MAX_HALVINGS: u32 = 52 + 32;
 
 /// The answer of [`NurbsSurface::certify_regular`].
@@ -83,8 +86,8 @@ const MAX_HALVINGS: u32 = 52 + 32;
 pub enum Regularity {
     /// The normal vanishes nowhere on the surface.
     Regular,
-    /// Not proved within [`MAX_REGULARITY_PATCHES`] patches, or a patch's forms are not
-    /// finite.
+    /// Not proved within [`MAX_REGULARITY_PATCHES`] patches and 84 halvings of a patch, or a
+    /// patch's forms are not finite.
     NotCertified,
 }
 
