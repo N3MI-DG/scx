@@ -143957,3 +143957,16 @@ to a polynomial net under a certified bound; what the pin does beyond that is no
   row of weights 1.
 - sampled: none. retries: none. slow-downs: a rational refit whose whole-patch bound is above the tolerance now costs the
   quarterings, where it was refused before.
+
+## PF6754 as built (2026-12-22): a rational curve's bound reads the curve that is stored
+
+`scx_nurbs::deviation` rebuilt a rational curve's homogeneous points as `w (P - o)`, from points rounded at the curve's
+place; the evaluator reads the stored `H`. A segment weighted 1.3 at `y = 3 2^26` is `1.146e-8` off its own points and was
+bounded by far less. The rows are now `H - w o` by error-free transforms, their error counted (the pin's
+`moved_homogeneous` reads `X - c W` too). The curves are first scaled by the exact power of two that brings the largest
+weight near 1: with every weight `2^-530`, two segments `2^-20` apart had lost their gap below the floating range. Weights with
+no exact scaling are `WeightsLost`. `distance`, `distance_by_span`, `distance_within` and `interpolation_bound` share it;
+polynomial curves are read as before.
+
+- Tests: `deviation/tests.rs`, both cases, the same from homogeneous points, and a frame past the floating range.
+- sampled: none. retries: none.
