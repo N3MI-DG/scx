@@ -143036,3 +143036,5 @@ twelve seam placings at four overlaps from 1e-5 to 1.5e-5, 176 of 288 operations
 - sampled: none. retries: none. slow-downs: a plate with 64 holes against 64 pins, instructions of the operation alone:
   where each hole's seam lies on a pin's wall +1.8% united (357.6M for 351.4M; the pin 3,714M) and +1.2% cut
   (450.9M for 445.5M; the pin 3,759M). The other four pairs moved less than two runs of main differ (up to 2.8%).
+  `Report::work` counts one unit per pair of cylinder faces asked, and the faces and closed forms read where walls are
+  near: `s7-meet-equal-crossed-cylinders` 29 to 32, its baseline row moved with it.
