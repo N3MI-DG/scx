@@ -9673,12 +9673,10 @@ fn saddle_first(
     // decides, never one tried after the other refused
     let saddle = match corner::saddle::saddle(body, plan, asks, opts, budget, cx.stop)? {
         Some(saddle) => saddle,
-        None => {
-            match corner::saddle::rolled(body, plan, asks, opts, cx.promotes(), budget, cx.stop)? {
-                Some(rolled) => rolled,
-                None => return Ok(None),
-            }
-        }
+        None => match corner::saddle::rolled(body, plan, asks, opts, budget, cx.stop)? {
+            Some(rolled) => rolled,
+            None => return Ok(None),
+        },
     };
     // the asks split by edge: the odd edges first, each part keeping its ask's size and section
     let part = |odd: bool| -> (Vec<BlendAsk>, Vec<usize>) {
@@ -9776,13 +9774,11 @@ fn saddle_first(
             // ellipse's arc, at `corner::saddle::leaning_setbacks`); the corner was taken
             // only where both pair edges outrun that setback (and every other corner's on them)
             // by ten tolerances, so each keeps a piece ending on the arc. A convex round ending
-            // on a concave chain (`corner::saddle::rolled`, row PF6218) is a line between two
-            // faces each proved a plane over the whole face (`flat::proved_plane`, a plane or a
-            // NURBS image within the resolution), its round leaving each side along a line at
-            // R cot(phi / 2) off it, and was taken only where each pair edge's run (on through
-            // vertices where only a seam parts it, row PF6274) has its far end past every such
-            // line on it by ten tolerances, so each run keeps a piece ending on the arc on the
-            // curved floor as well.
+            // on a concave chain (`corner::saddle::rolled`, row PF6218) was taken only where the
+            // round's ball, rolled between the two sides, touches each side short of the far end
+            // of its pair edge's run (on through vertices where only a seam parts it, row PF6274),
+            // every such contact on the run and ten tolerances together (`contact_along`), so
+            // each run keeps a piece ending on the arc on the curved floor as well.
             // A miss is scx's own defect, hence `Full`, not a room refusal.
             // Two indices, never mixed: `build` is the second-pass ask the arc is rounded in
             // (the one holding the run's first surviving piece, which the arc meets), `asked`

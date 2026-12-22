@@ -46,6 +46,10 @@ this audit is the measurement Brett asked for.
 | interference's undecided path | scx-boolean interference.rs `interference` -> `decide` -> `shared` -> `intersection_has_material` -> `build` | the caller's `Cx::promotes` reaches the build, so the PF4669 pass is skipped there too (it can spend the budget, fail or replace geometry); the proof mode stays `Proofs::Prove` |
 | on-edge strip end reading (PF4669 match) | scx-blend on_edge.rs `cut_strip` (`analytic_reading`, :1575 at 8a3e276fce; match :1700-1709) | no reading: the cuts' Booleans keep the end's net, so the strip's faces are found on the end's own surface (the end-incidence test on the original surface is kept) |
 
+The rolled corner's selector (scx-blend corner/saddle.rs `rolled`, row PF6218) is not in this table: since
+row PF6609 it reads the ball's contacts from the sides' points and normals (`contact_along`), so it recognizes
+nothing and answers alike with the flag on or off.
+
 The default reaches every site as before. The audit below is not complete: sites in it still
 marked (a) and not in this table may promote with the flag on.
 

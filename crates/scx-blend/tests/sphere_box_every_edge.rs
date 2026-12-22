@@ -27,7 +27,7 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, InsertError, PlanError, Size, TraceError, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
@@ -36,7 +36,6 @@ use scx_make::{block, sphere};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
-use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -421,8 +420,8 @@ fn a_junction_of_two_radii_answers_alike_in_either_order() {
 /// and one vertex more (58, 32 against 57, 31: at the turn the seam's foot is a vertex the
 /// rounds have anyway; off it, a vertex of its own parting one rail). The pin refuses it
 /// (`TooLarge`, bug:pin-sphere-box-mixed-corner-not-rolled). The NURBS twin is not yet built
-/// there (the second pass's rib on the rational sphere, `RibNeedsGeneral`; promotion disabled,
-/// the one pass, row `PF6099`).
+/// there (the second pass's rib on the rational sphere, `RibNeedsGeneral`, with promotion or
+/// without, row `PF6099`).
 #[test]
 fn a_short_seam_link_inside_the_setback_rolls_as_at_the_turn() {
     let placed = |turn: f64| Placed {
@@ -608,54 +607,63 @@ fn an_oblong_box_s_seam_inside_the_setback_rolls_to_the_truth() {
     }
 }
 
-/// Brett's point's NURBS twin rounded with geometry promotion disabled (row `PF6194`): no
-/// NURBS edge reads as a line nor NURBS face as a plane, so the corners stay on the one pass.
-/// The one pass is not the truth on the twin (row `PF6099`, open): at turn 0 it builds
-/// 4302.153948, 0.0999 (2.3e-5 of it) over the truth, and at 45 degrees it refuses: a rail of
-/// the junction runs on tangent to the upright round's edge (`ContinuesTangentially`; since row
-/// `PF6352` the seam at the corner is no edge of it). Recorded so a fix of `PF6099` shows here.
+/// The NURBS twins rounded with geometry promotion disabled (row `PF6609`), under both proofs
+/// against the analytic bodies' truths: Brett's 6 mm box at turn 0 and with the sphere's seam
+/// through an upright edge, and the 10 mm box rounded 3, its top edges with the rest and left
+/// sharp. The corner's route is read from the sides' points and normals, so no NURBS edge or
+/// face has to read as a line or a plane. Until then the twins kept the one pass, whose corner
+/// patches are tangent to their neighbours but no rounds of the asked radius: 4302.071379
+/// (Prove, clean) and 4302.153948 (Sample) at turn 0, both refused at 45 degrees, and 1.45
+/// and 1.86 over the 10 mm box's truths. Sample's bodies are Full-clean. The check finds nothing
+/// wrong with Prove's, and leaves pairs of faces about the corners undecided (row `PF6275`).
 #[test]
-fn the_twin_with_promotion_disabled_keeps_the_one_pass() {
-    for turn in [0.0, std::f64::consts::FRAC_PI_4] {
-        let b = Placed {
-            w: 6.0,
-            d: 6.0,
-            rise: 3.0,
-            sink: 1.0,
-            turn,
-        };
-        let body = scx_bodyq::nurbs_twin(&joined(&b, Proofs::Sample), &[])
-            .unwrap()
-            .body;
-        let asks = [BlendAsk {
-            edges: edges(&body, &b, true),
-            size: Size::Radius(mm(1.0)),
-            section: Section::Circle,
-        }];
-        let got = with_cx_on(Proofs::Sample, false, |cx| {
-            blend_with(&body, &asks, &BlendOptions::default(), cx).map(|o| o.done.body)
-        });
-        if turn == 0.0 {
-            let out = got.unwrap_or_else(|e| panic!("turn 0 refused: {e}"));
-            let found = with_cx_on(Proofs::Sample, false, |cx| {
+fn the_twins_with_promotion_disabled_round_to_the_truth() {
+    let small = |turn: f64| Placed {
+        w: 6.0,
+        d: 6.0,
+        rise: 3.0,
+        sink: 1.0,
+        turn,
+    };
+    let big = || Placed {
+        w: 10.0,
+        d: 10.0,
+        rise: 5.0,
+        sink: 2.0,
+        turn: 0.0,
+    };
+    for (b, r, top, truth, area) in [
+        (small(0.0), 1.0, true, TRUTH_6, 80.0),
+        (small(std::f64::consts::FRAC_PI_4), 1.0, true, TRUTH_6, 80.0),
+        (big(), 3.0, true, 4_675.087_043_517_72, 300.0),
+        (big(), 3.0, false, 4_734.264_041_870_8, 300.0),
+    ] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let what = format!("w {} turned {} top {top} {proofs:?}", b.w, b.turn);
+            let body = scx_bodyq::nurbs_twin(&joined(&b, proofs), &[])
+                .unwrap()
+                .body;
+            let asks = [BlendAsk {
+                edges: edges(&body, &b, top),
+                size: Size::Radius(mm(r)),
+                section: Section::Circle,
+            }];
+            let out = with_cx_on(proofs, false, |cx| {
+                blend_with(&body, &asks, &BlendOptions::default(), cx)
+                    .unwrap_or_else(|e| panic!("{what}: {e}"))
+                    .done
+                    .body
+            });
+            let found = with_cx_on(proofs, false, |cx| {
                 scx_check::check(&out, cx, Scope::Full).unwrap()
             });
-            assert!(
-                found.list.is_empty() && found.undecided.is_empty(),
-                "{found:?}"
-            );
-            near(vol(&out), TRUTH_6, 1e-4, "turn 0, promotion disabled");
-        } else {
-            let Err(
-                e @ InsertError::Plan(PlanError::Trace {
-                    cause: TraceError::ContinuesTangentially { .. },
-                    ..
-                }),
-            ) = &got
-            else {
-                panic!("turn 45 not the one pass's refusal: {got:?}");
-            };
-            assert_ne!(e.kind(), ErrorKind::Defect, "{e:?}");
+            assert!(found.list.is_empty(), "{what}: {found:?}");
+            if matches!(proofs, Proofs::Sample) {
+                assert!(found.undecided.is_empty(), "{what}: {found:?}");
+            }
+            let v = vol(&out);
+            same_solid(v, truth, area);
+            near(v, truth, NET, &what);
         }
     }
 }

@@ -43,19 +43,17 @@
 //! Decided from the plan and the body before anything is built. Work: one pass over the plan's
 //! corners, three directions and two lengths each.
 
-use scx_brep::{Brep, EdgeId, FaceId, VertexId};
-use scx_curve::Curve;
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 
 use super::{away, ball_round, plane_round, size_of};
-use crate::flat::Halt;
 use crate::plan::{Bend, Plan};
 use crate::{BlendAsk, CornerKind, InsertError};
 use scx_num::budget::Stopped;
-use scx_num::units::Accuracy;
 use scx_nurbs::Approach;
 use scx_surface::SurfaceError;
 
@@ -109,10 +107,9 @@ pub(crate) struct Saddle {
 /// The convex rounds first where a convex round ends on a chain of concave ones (row
 /// `PF6218`): a corner of three asked edges, each a ball's circular round, one convex (`odd`)
 /// and two concave of one radius (the pair; the convex radius may differ), its other edges at
-/// the vertex only seams (both sides one face). The convex edge is a line between two flat faces
-/// (the sides, each proved a plane over its face: a plane or a NURBS image within the
-/// resolution of one), each holding one pair edge; the pair's shared face (the floor) bends both ways
-/// at the vertex, read from its own geometry, so a face and its NURBS image are one answer.
+/// the vertex only seams (both sides one face), each side of the convex edge holding one pair
+/// edge; the pair's shared face (the floor) bends both ways at the vertex, read from its own
+/// geometry, so a face and its NURBS image are one answer.
 /// The convex round runs between the sides, so once it is built the floor meets it along an
 /// arc tangent to both pair edges' pieces, and the concave ball rolls on along that arc round
 /// the convex round: every edge rounded at its asked radius, the closing of the opened body
@@ -123,10 +120,18 @@ pub(crate) struct Saddle {
 /// a cylinder, either's NURBS image) the pin's one pass stays: on a plane it is the ball's
 /// own sweep (row `PF2308`); on a cylinder the two differ and are judged under row `PF6243`.
 ///
-/// Room: the convex round leaves each side along a line parallel to the convex edge, at its
-/// setback `R cot(phi / 2)` (`phi` the sides' wedge, read from the pair edges' far ends off
-/// the convex edge's line); each pair edge must reach past every such line on it (the corners
-/// at both its ends) by ten tolerances, so the first pass leaves it a piece ending on the arc.
+/// Room: the convex round's ball touches each side along its contact trace, and the trace
+/// crosses the side's pair edge where the ball of radius `R` touching the side there touches
+/// the other side too ([`contact_along`]): on two flat sides at `R cot(phi / 2)` off a
+/// straight convex edge (`phi` the sides' wedge). Each pair edge must reach past the
+/// contacts of the corners at both its ends by ten tolerances, so the first pass leaves it a
+/// piece ending on the arc.
+///
+/// The contact is read from the sides' points and normals alone, so a face and its NURBS image
+/// answer alike and nothing is recognized as a line or a plane: geometry promotion disabled
+/// (row `PF6194`) changes nothing here (row `PF6609`: until then a net's corner kept the one
+/// pass, whose tangent patch is no round of the asked radius on such a floor).
+///
 /// A pair edge is read with the edges it runs on into through vertices where only a seam
 /// parts its smooth curve ([`pair_run`]: never across a turn or the plan's chain break; row
 /// `PF6274`: the sphere's seam ending on the junction a hair off the seam corner's turn leaves
@@ -137,10 +142,8 @@ pub(crate) struct Saddle {
 /// Taken only where every Mixed corner of the plan is one, so each pass's corners are of one
 /// convexity; the first pass is every convex asked edge. A corner whose style is the
 /// setback's ([`crate::CornerChoice::Setback`]) is none. `None` where no corner is one or
-/// another Mixed corner is not. With geometry promotion disabled (`promotes` false, row
-/// `PF6194`) the convex edge must be a stored line and the sides stored planes: no NURBS edge
-/// or side is recognized, and such a corner keeps the one pass. Work: topology, and one foot
-/// of each corner's vertex on its floor (a NURBS floor's certified search).
+/// another Mixed corner is not. Work: topology, one foot of each corner's vertex on its floor,
+/// and the contacts' feet on the sides ([`contact_along`]).
 ///
 /// # Errors
 ///
@@ -152,7 +155,6 @@ pub(crate) fn rolled(
     plan: &Plan,
     asks: &[BlendAsk],
     opts: &crate::BlendOptions,
-    promotes: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Saddle>, InsertError> {
@@ -168,8 +170,9 @@ pub(crate) fn rolled(
             .map_or_else(Vec::new, |x| x.fins().map(|f| f.face).collect())
     };
     let same = |a: f64, b: f64| (a - b).abs() <= SAME_R * a.max(b).max(1.0);
-    // each corner, its setback and its pair edges' spans off its convex edge's line
-    let mut found: Vec<(SaddleCorner, f64, [f64; 2])> = Vec::new();
+    // each corner, how far along each pair edge's run its convex round reaches, and the runs'
+    // lengths
+    let mut found: Vec<(SaddleCorner, [Reach; 2])> = Vec::new();
     for c in plan.corners() {
         if !matches!(
             c.kind(),
@@ -227,79 +230,32 @@ pub(crate) fn rolled(
         if !bends_both_ways(k, r, tol) {
             return Ok(None);
         }
-        // the sides' wedge and each pair edge's span, off the convex edge's line
-        // with geometry promotion disabled (row PF6194) only a stored line is a line: a NURBS
-        // edge is not read as one, and the corner stays on the one pass
-        if !promotes
-            && !body.edge(odd).is_some_and(|x| {
-                matches!(
-                    x.shape(),
-                    scx_brep::EdgeShape::Curve {
-                        curve: Curve::Line(_),
-                        ..
-                    }
-                )
-            })
-        {
-            return Ok(None);
-        }
-        let Ok((dir, _)) = away(body, odd, v) else {
-            return Ok(None);
-        };
         // each pair edge run on through the vertices where only a seam parts it, to the
         // run's far end (row PF6274)
-        let (Some((run_a, end_a)), Some((run_b, end_b))) = (
+        let (Some(run_a), Some(run_b)) = (
             pair_run(body, plan, asks, v, a, r)?,
             pair_run(body, plan, asks, v, b, r)?,
         ) else {
             return Ok(None);
         };
-        let off = |end: Point3| -> Vec3 {
-            let w = end - at;
-            w - dir * w.dot(dir)
+        // each pair edge's side of the convex edge
+        let side = |fs: &[FaceId]| -> Option<FaceId> {
+            let mut on = fs.iter().copied().filter(|f| fo.contains(f));
+            let first = on.next()?;
+            on.next().is_none().then_some(first)
         };
-        let (ua, ub) = (off(end_a), off(end_b));
-        // each side a plane over its whole face, read from its geometry: a plane, or a NURBS
-        // surface proved within the resolution of one (`flat::proved_plane`), so the convex
-        // round leaves it along a line at the setback off the convex edge's line
-        for e in [a, b] {
-            let side: Vec<FaceId> = faces_of(e).into_iter().filter(|f| fo.contains(f)).collect();
-            let &[side] = side.as_slice() else {
-                return Ok(None);
-            };
-            // with promotion disabled only a stored plane is a plane (no NURBS side is
-            // recognized), and the corner stays on the one pass
-            if !promotes
-                && !body
-                    .face(side)
-                    .is_some_and(|f| matches!(f.surface(), scx_surface::Surface::Plane(_)))
-            {
-                return Ok(None);
-            }
-            let Some(acc) = Accuracy::new(body.resolution().approx()) else {
-                return Ok(None);
-            };
-            match crate::flat::proved_plane(body, side, acc, budget, stop) {
-                Ok(Some(_)) => {}
-                Ok(None) => return Ok(None),
-                Err(Halt::Exhausted(x)) => return Err(x.into()),
-                Err(Halt::Stopped) => return Err(Stopped.into()),
-            }
-        }
-        let (la, lb) = (ua.length(), ub.length());
-        if !(la > 0.0 && lb > 0.0) {
+        let (Some(sa), Some(sb)) = (side(&fa), side(&fb)) else {
+            return Ok(None);
+        };
+        if sa == sb {
             return Ok(None);
         }
-        // the half wedge from the sides' angle: cos phi = ua . ub
-        let cos_phi = (ua.dot(ub) / (la * lb)).clamp(-1.0, 1.0);
-        let (sin_h, cos_h) = (
-            ((1.0 - cos_phi) / 2.0).sqrt(),
-            ((1.0 + cos_phi) / 2.0).sqrt(),
-        );
-        if !(sin_h > HALF_WEDGE && cos_h > HALF_WEDGE) {
+        let mut reach = |run: &[EdgeId], own: FaceId, other: FaceId| {
+            contact_along(body, run, v, [own, other], big_r, budget, stop)
+        };
+        let (Some(ra), Some(rb)) = (reach(&run_a, sa, sb)?, reach(&run_b, sb, sa)?) else {
             return Ok(None);
-        }
-        let setback = big_r * cos_h / sin_h;
+        };
         found.push((
             SaddleCorner {
                 vertex: v,
@@ -308,22 +264,22 @@ pub(crate) fn rolled(
                 runs: [run_a, run_b],
                 radius: r,
             },
-            setback,
-            [la, lb],
+            [ra, rb],
         ));
     }
     if found.is_empty() {
         return Ok(None);
     }
-    // room along each pair edge's run for every corner's setback on it, summed
-    for (c, _, spans) in &found {
-        for (run, span) in c.runs.iter().zip(spans) {
-            let reach: f64 = found
+    // room along each pair edge's run for every corner's contact on it, summed
+    for (c, reaches) in &found {
+        for (run, reach) in c.runs.iter().zip(reaches) {
+            let taken: f64 = found
                 .iter()
-                .filter(|(x, _, _)| x.runs.iter().any(|y| y.iter().any(|e| run.contains(e))))
-                .map(|(_, setback, _)| setback)
+                .flat_map(|(x, rs)| x.runs.iter().zip(rs))
+                .filter(|(y, _)| y.iter().any(|e| run.contains(e)))
+                .map(|(_, r)| r.contact)
                 .sum();
-            if !(reach + ROOM * tol < *span) {
+            if !(taken + ROOM * tol < reach.length) {
                 return Ok(None);
             }
         }
@@ -336,7 +292,7 @@ pub(crate) fn rolled(
         .collect();
     Ok(Some(Saddle {
         first,
-        corners: found.into_iter().map(|(c, _, _)| c).collect(),
+        corners: found.into_iter().map(|(c, _)| c).collect(),
     }))
 }
 
@@ -345,8 +301,7 @@ pub(crate) fn rolled(
 /// ([`crate::chain::seam_continuation`]: a seam's vertex, or a bare vertex a turned seam left,
 /// the next edge between the same two faces running on without a turn), into an edge the
 /// plan holds in the same chain (never across the plan's chain break), asked as a ball's
-/// circular round of the pair radius `r`. The run, `first` first, and its far end's point;
-/// `None` where the run comes back to `v` or onto itself (a closed curve: no far end).
+/// circular round of the pair radius `r`. The run, `first` first; `None` where the run comes back to `v` or onto itself (a closed curve: no far end).
 ///
 /// # Errors
 ///
@@ -359,7 +314,7 @@ fn pair_run(
     v: VertexId,
     first: EdgeId,
     r: f64,
-) -> Result<Option<(Vec<EdgeId>, Point3)>, InsertError> {
+) -> Result<Option<Vec<EdgeId>>, InsertError> {
     let same = |a: f64, b: f64| (a - b).abs() <= SAME_R * a.max(b).max(1.0);
     let chain_of = |e: EdgeId| {
         plan.chains()
@@ -390,8 +345,152 @@ fn pair_run(
                 run.push(n);
                 (from, cur) = (o, n);
             }
-            None => return Ok(body.vertex(o).map(|x| (run, x.point()))),
+            None => return Ok(Some(run)),
         }
+    }
+}
+
+/// The stations each edge of a pair run is read at for the first contact ([`contact_along`]).
+const STATIONS: u32 = 8;
+
+/// The halvings that place the contact between two stations: an eighth of an edge over 2^20,
+/// under the resolution on any edge shorter than 80 mm and within ten tolerances (the room
+/// asked, [`ROOM`]) on one shorter than 800 m.
+const HALVINGS: u32 = 20;
+
+/// How far along a pair edge's run a corner's convex round reaches ([`contact_along`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Reach {
+    /// From the corner's vertex to the round's contact, along the run's chords.
+    contact: f64,
+    /// The run's length, along the same chords.
+    length: f64,
+}
+
+/// Where the contact trace of a ball of radius `r`, rolling inside the material between a
+/// convex edge's two sides `[own, other]`, crosses the pair edge run `run` from the corner at
+/// `v`, on the side `own`: the first point `p` of the run whose ball, centred `r` under `own`
+/// at `p`, touches `other` (its centre at depth `r` under `other` at the centre's foot). At
+/// `v` the depth is `r` times the cosine between the sides' normals, short of `r`; it grows
+/// along the run. `None` where the ball does not touch `other` within the run, the wedge is too
+/// thin or too flat to read ([`HALF_WEDGE`]), or a side has no normal at a foot.
+///
+/// The faces are read by their points and normals only, whatever they are stored as. The
+/// first crossing is read at [`STATIONS`] an edge: a choice of route, not a bound on the
+/// result. Work: two feet a station (searches on a NURBS side) up to the contact.
+///
+/// # Errors
+///
+/// A spent budget or a stop; [`InsertError::Full`] where a foot's search fails inside (scx's
+/// own defect).
+fn contact_along(
+    body: &Brep,
+    run: &[EdgeId],
+    v: VertexId,
+    [own, other]: [FaceId; 2],
+    r: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Reach>, InsertError> {
+    let Some(at) = body.vertex(v).map(scx_brep::Vertex::point) else {
+        return Ok(None);
+    };
+    let (Some((_, n_own)), Some((_, n_other))) = (
+        outward_foot(body, own, at, budget, stop)?,
+        outward_foot(body, other, at, budget, stop)?,
+    ) else {
+        return Ok(None);
+    };
+    // the half wedge from the sides' normals: their angle is what the wedge lacks of a half turn
+    let cos_phi = (-n_own.dot(n_other)).clamp(-1.0, 1.0);
+    let (sin_h, cos_h) = (
+        ((1.0 - cos_phi) / 2.0).sqrt(),
+        ((1.0 + cos_phi) / 2.0).sqrt(),
+    );
+    if !(sin_h > HALF_WEDGE && cos_h > HALF_WEDGE) {
+        return Ok(None);
+    }
+    // whether the ball at `p` has reached the other side
+    let mut touched = |p: Point3| -> Result<Option<bool>, InsertError> {
+        let Some((_, n)) = outward_foot(body, own, p, budget, stop)? else {
+            return Ok(None);
+        };
+        let c = p - n * r;
+        Ok(outward_foot(body, other, c, budget, stop)?.map(|(foot, n)| (foot - c).dot(n) >= r))
+    };
+    let (mut length, mut contact) = (0.0, None);
+    let (mut from, mut last) = (v, at);
+    for &e in run {
+        let Some(edge) = body.edge(e) else {
+            return Ok(None);
+        };
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return Ok(None);
+        };
+        let [start, end] = edge.ends();
+        let along = start == from;
+        let point = |t: f64| curve.point(interval.evaluate(if along { t } else { 1.0 - t }));
+        let mut before = 0.0;
+        for i in 1..=STATIONS {
+            let t = f64::from(i) / f64::from(STATIONS);
+            let p = point(t);
+            if contact.is_none() {
+                let Some(there) = touched(p)? else {
+                    return Ok(None);
+                };
+                if there {
+                    let (mut lo, mut hi) = (before, t);
+                    for _ in 0..HALVINGS {
+                        let mid = 0.5 * (lo + hi);
+                        match touched(point(mid))? {
+                            Some(true) => hi = mid,
+                            Some(false) => lo = mid,
+                            None => return Ok(None),
+                        }
+                    }
+                    contact = Some(length + (point(hi) - last).length());
+                }
+            }
+            length += (p - last).length();
+            (before, last) = (t, p);
+        }
+        from = if along { end } else { start };
+    }
+    Ok(contact.map(|contact| Reach { contact, length }))
+}
+
+/// `p`'s foot on the face `f`'s surface and the unit normal there, out of the material; `None`
+/// where the surface has no normal at the foot or the face is no boundary of the material.
+fn outward_foot(
+    body: &Brep,
+    f: FaceId,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Point3, Vec3)>, InsertError> {
+    let Some(face) = body.face(f) else {
+        return Ok(None);
+    };
+    let s = face.surface();
+    let uv = foot_on(s, p, budget, stop)?;
+    let n = s
+        .normal(uv, [Approach::Above; 2])
+        .and_then(|n| crate::chain::outward(body, f, n.as_vec()));
+    Ok(n.map(|n| (s.point(uv), n)))
+}
+
+/// The parameters of `p`'s foot on `surface`.
+fn foot_on(
+    surface: &scx_surface::Surface,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Point2, InsertError> {
+    match surface.invert(p, None, None, budget, stop) {
+        Ok(uv) => Ok(uv.into_foot().at),
+        Err(SurfaceError::Exhausted(x)) => Err(x.into()),
+        Err(SurfaceError::Stopped) => Err(Stopped.into()),
+        Err(_) => Err(InsertError::Full),
     }
 }
 
@@ -403,12 +502,7 @@ fn bends(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<[f64; 2]>, InsertError> {
-    let uv = match surface.invert(p, None, None, budget, stop) {
-        Ok(uv) => uv.into_foot().at,
-        Err(SurfaceError::Exhausted(x)) => return Err(x.into()),
-        Err(SurfaceError::Stopped) => return Err(Stopped.into()),
-        Err(_) => return Err(InsertError::Full),
-    };
+    let uv = foot_on(surface, p, budget, stop)?;
     Ok(surface.principal_curvatures(uv, [Approach::Above; 2]))
 }
 
@@ -1237,7 +1331,7 @@ mod tests {
                 &Stop::new(),
             )
             .unwrap();
-            let (run, end) = pair_run(&slab, &plan, &asked, start, e1, 1.0)
+            let run = pair_run(&slab, &plan, &asked, start, e1, 1.0)
                 .unwrap()
                 .unwrap();
             let (want, far) = if on {
@@ -1246,7 +1340,12 @@ mod tests {
                 (vec![e1], Point3::new(10.0, 0.0, 5.0))
             };
             assert_eq!(run, want, "d {d}");
-            assert!((end - far).length() < 1e-9, "d {d}: {end:?}");
+            // the run's last edge ends at the run's far end
+            let last = slab.edge(*run.last().unwrap()).unwrap();
+            let gap = last
+                .ends()
+                .map(|v| (slab.vertex(v).unwrap().point() - far).length());
+            assert!(gap[0].min(gap[1]) < 1e-9, "d {d}: {gap:?}");
         }
     }
 
@@ -1310,6 +1409,56 @@ mod tests {
                     assert_eq!(bends_both_ways(k, 1.0, 1e-6), both, "{s:?} at {p:?}: {k:?}");
                 }
             }
+        }
+    }
+
+    /// Row `PF6609`: on a block's square wedge the ball of radius `r` reaches `r` along each
+    /// pair edge (`R cot(phi / 2)`), read alike off the block and its NURBS image, and not at
+    /// all where the edge is shorter than the radius.
+    #[test]
+    fn a_ball_s_contact_is_read_alike_off_a_face_and_its_nurbs_image() {
+        let block = block(4.0, 3.0, 2.0);
+        let net = scx_bodyq::nurbs_twin(&block, &[]).unwrap().body;
+        for body in [&block, &net] {
+            let mut read = 0;
+            for e in body.edges() {
+                let fs: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+                let [a, b] = e.ends();
+                let long =
+                    (body.vertex(a).unwrap().point() - body.vertex(b).unwrap().point()).length();
+                for v in [a, b] {
+                    // the third face at the vertex, and either face of the edge
+                    let third = body
+                        .edges()
+                        .filter(|x| x.id() != e.id() && x.ends().contains(&v))
+                        .flat_map(|x| x.fins().map(|f| f.face).collect::<Vec<_>>())
+                        .find(|f| !fs.contains(f))
+                        .unwrap();
+                    for (&own, r) in fs.iter().zip([0.5, 2.5]) {
+                        let got = contact_along(
+                            body,
+                            &[e.id()],
+                            v,
+                            [own, third],
+                            r,
+                            &mut Budget::unlimited(),
+                            &Stop::new(),
+                        )
+                        .unwrap();
+                        match got {
+                            Some(x) => assert!(
+                                r <= long
+                                    && (x.contact - r).abs() < 1e-5
+                                    && (x.length - long).abs() < 1e-9,
+                                "{x:?} for {r} on {long}"
+                            ),
+                            None => assert!(r > long, "no contact for {r} on {long}"),
+                        }
+                        read += 1;
+                    }
+                }
+            }
+            assert_eq!(read, 48);
         }
     }
 }

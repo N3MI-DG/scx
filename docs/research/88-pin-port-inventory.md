@@ -142325,3 +142325,25 @@ SolidCraft's five `cad_geom` modules at 54472e42f5 onto scx types.
   walk); `loop_flatten`: io `dxf3d.rs`; `rolling_circle`: feature-cam `check_roller_clearance` (a `RollingError` there
   must refuse the cam); `circle_points`: doc `drawing/centre_circle.rs`; `cylinder`: doc `drawing/dimension.rs`,
   `joints_face.rs`, engine `cmd/parts.rs`, kernel-solidcore `topo.rs`, feature-plastic `emboss.rs`.
+
+## PF6609 as built (12-22): the rolled corner on NURBS faces without promotion
+
+- Case: case-lab `sphere_box`, `w 6, d 6, edges all`, the NURBS twin with geometry promotion disabled. Truth
+  4302.054064896564. Before: Prove 4302.071379183, Full-clean; Sample 4302.153948002; at 45 degrees both refused.
+- Face by face against the analytic body, only the corners differed. At each of the four: the corner face (area 2.4322)
+  2.4216 under Prove and 2.5650 under Sample; the upright round beside it (3.2352) 3.2137 and 3.0632; and the sphere,
+  0.1245 too large in all. Every other face has the analytic area to 1e-4.
+- Cause: `corner::saddle::rolled` picks the two passes (the convex rounds, then the ball rolled round them). It
+  asked for a stored line and stored planes where promotion is disabled, so the twin kept the concave N x N corner in one
+  pass. That face is a Coons patch tangent to its neighbours, not a round of the asked radius on a floor bending both ways.
+- Why Prove called it clean: the patch's proof is its tangency along its sides, and the check's is that the body is a
+  solid. Both hold. Nothing states that a corner patch is the ball's surface, so nothing contradicted it.
+- Fix: the room test reads where the convex round's ball touches each side, from the sides' points and normals
+  (`contact_along`), in place of `R cot(phi / 2)` off a recognized line and planes. One reading for every kind of face.
+- After (figures from the two passes): Sample 4302.054053269, Full-clean; Prove 4302.054061996, no finding, 8 pairs undecided
+  (row PF6275). At 45 degrees 4302.054053267 and 4302.054062661. The 10 mm box 4675.087030317 and 4734.264028670 (Sample).
+- Left on the one pass: unequal pair radii, a corner asked as a setback, and pair edges with no room past the contacts.
+- tests: `sphere_box_every_edge.rs` `the_twins_with_promotion_disabled_round_to_the_truth`; `saddle.rs`
+  `a_ball_s_contact_is_read_alike_off_a_face_and_its_nurbs_image`. sampled: no new site; the first contact is looked for at
+  eight stations an edge, a choice of route and not a bound. retries: none. slow-downs: up to two foot searches a
+  station and a halving for each pair edge, on every such corner; not measured.
