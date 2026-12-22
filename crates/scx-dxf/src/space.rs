@@ -2,7 +2,7 @@
 // Ported from SolidCraft's `cad_geom::placement3` at the pin 784a872481 (PF5077, research 107 S11).
 //! Placing the points of a DXF read as lines in space: the object coordinate system an entity is
 //! drawn in ([`object_frame`]), its arcs as three points in the world ([`arc_pieces`],
-//! [`bulge_middle`]), and the drawing's turn, scale and move ([`WirePlacement`]).
+//! [`circle_pieces`], [`bulge_middle`]), and the drawing's turn, scale and move ([`WirePlacement`]).
 //!
 //! An arc of a 3-D sketch is held by three points. Whether three points are one, and the box it
 //! fills, is [`arc_from_3_points`](scx_planar::wire3d::arc_from_3_points) and
@@ -18,9 +18,8 @@ use scx_planar::wire3d::MEET;
 /// 0 to 360 leaves (the pin's allowance).
 const WHOLE_TURN: f64 = 1e-9;
 
-/// An `ARC` this short (degrees) is a whole turn too: 360 rounded up. It is 1e-13 of one turn (the
-/// pin's 2-D reader's allowance), however many turns the angles hold. No sketch holds an arc so
-/// short: on the largest radius it takes, 1e9, the ends are 6e-10 apart, one point ([`MEET`]).
+/// An `ARC` this far past a whole turn (degrees), or less, is one too: 360 rounded up. It is 1e-13 of
+/// one turn (the pin's 2-D reader's allowance), however many turns the angles hold.
 const TURN_ROUNDING: f64 = 360.0 * 1e-13;
 
 /// The longest arc (degrees) held by one triple of points. The ends of a longer one are so close
@@ -48,49 +47,111 @@ pub fn object_frame(extrusion: Vec3) -> Option<Frame> {
     Frame::new(Point3::ORIGIN, *z, up.cross(*z))
 }
 
+/// Why [`arc_pieces`] draws nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoArc {
+    /// A value is not finite, the radius is not above 0, or a point is out of an `f64`'s range.
+    BadValue,
+    /// The arc has no length: its two angles are equal, or so near each other that its ends are
+    /// one point. The caller names the entity as skipped, as the 2-D reader does.
+    Degenerate,
+}
+
 /// Where an `ARC`'s angles (degrees) start, within a turn of 0, and how far it runs
-/// counter-clockwise from there: above 0, and 360 exactly for a whole turn. The angles are
+/// counter-clockwise from there: 0 for equal angles, 360 exactly for a whole turn. The angles are
 /// directions: each is brought within a turn by itself, exactly, so any number of turns more or
-/// less changes nothing. A whole turn is equal directions, or ones a writer's rounding of a turn
-/// leaves: within 1e-9 short of it ([`WHOLE_TURN`]), or 3.6e-11 past it ([`TURN_ROUNDING`]).
+/// less changes nothing, but where the two directions all but agree. Then the angles as written
+/// tell a whole turn from an arc of almost no length:
+/// - up to 1e-9 short of a turn ([`WHOLE_TURN`]) is a whole turn;
+/// - up to 3.6e-11 past one ([`TURN_ROUNDING`]) is a whole turn where the angles are written a turn
+///   or more apart (0 to 360, or to 360 rounded up; 360 to 0), and as short as it reads where they
+///   are written side by side (0 to 1e-11).
 pub(crate) fn start_and_sweep([from, to]: [f64; 2]) -> (f64, f64) {
     let start = from % 360.0;
     let sweep = (to % 360.0 - start).rem_euclid(360.0);
-    let open = sweep > TURN_ROUNDING && sweep < 360.0 - WHOLE_TURN;
-    (start, if open { sweep } else { 360.0 })
+    // Directions this close are written next to a whole number of turns apart: 0, or 1 and more.
+    let turned = sweep <= TURN_ROUNDING && (to - from).abs() > 180.0;
+    let whole = turned || sweep >= 360.0 - WHOLE_TURN;
+    (start, if whole { 360.0 } else { sweep })
 }
 
-/// An `ARC` as arcs held by three points (start, middle, end) in the world. `centre` is in the
-/// entity's object coordinate system `frame` (its z the elevation); the arc runs counter-clockwise
-/// there from `degrees[0]` to `degrees[1]`, each read modulo 360. Equal angles are a whole turn, so
-/// a `CIRCLE` is `[0.0, 0.0]`.
-///
-/// One arc, or two halves for one longer than 359.9 degrees: three points of which two all but
-/// meet do not hold a circle. The pieces are one entity, for the caller to keep as one. The
-/// halves meet exactly, and at both ends for a whole turn: equal angles, or ones
-/// within 1e-9 degrees short of a turn or 3.6e-11 past it, or an arc over a half turn whose ends a
-/// sketch takes as one point ([`MEET`]).
+/// A circle of an entity: its centre in the object coordinate system `frame`.
+struct Round<'a> {
+    centre: Point3,
+    radius: f64,
+    frame: &'a Frame,
+}
+
+impl<'a> Round<'a> {
+    fn new(centre: Point3, radius: f64, frame: &'a Frame) -> Option<Self> {
+        (centre.is_finite() && radius.is_finite() && radius > 0.0).then_some(Self {
+            centre,
+            radius,
+            frame,
+        })
+    }
+
+    /// The point at `degrees`, in the world. `None` out of an `f64`'s range.
+    fn at(&self, degrees: f64) -> Option<Point3> {
+        let (sin, cos) = fmath::sincosd(degrees);
+        let (c, r) = (self.centre, self.radius);
+        let local = Point3::new(c.x + r * cos, c.y + r * sin, c.z);
+        Some(self.frame.to_world(local)).filter(|p| p.is_finite())
+    }
+
+    /// The arc of `sweep` degrees from `start`, the point at `from`, to `end`, in two halves.
+    fn halves(&self, from: f64, sweep: f64, [start, end]: [Point3; 2]) -> Option<[[Point3; 3]; 2]> {
+        let half = self.at(from + sweep * 0.5)?;
+        Some([
+            [start, self.at(from + sweep * 0.25)?, half],
+            [half, self.at(from + sweep * 0.75)?, end],
+        ])
+    }
+}
+
+/// A `CIRCLE` as two half arcs that meet exactly at both ends, each held by three points (start,
+/// middle, end) in the world. `centre` is in the entity's object coordinate system `frame` (its z
+/// the elevation). The two are one entity, for the caller to keep as one.
 ///
 /// `None` when a value is not finite, `radius` is not above 0, or a point is out of an `f64`'s
 /// range.
 #[must_use]
+pub fn circle_pieces(centre: Point3, radius: f64, frame: &Frame) -> Option<[[Point3; 3]; 2]> {
+    let round = Round::new(centre, radius, frame)?;
+    let start = round.at(0.0)?;
+    round.halves(0.0, 360.0, [start, start])
+}
+
+/// An `ARC` as arcs held by three points (start, middle, end) in the world. `centre` is in the
+/// entity's object coordinate system `frame` (its z the elevation); the arc runs counter-clockwise
+/// there from `degrees[0]` to `degrees[1]`, each read modulo 360. A `CIRCLE` is [`circle_pieces`].
+///
+/// One arc, or two halves for one longer than 359.9 degrees: three points of which two all but
+/// meet do not hold a circle. The pieces are one entity, for the caller to keep as one. The
+/// halves meet exactly, and at both ends for a whole turn: angles a turn or more apart in one
+/// direction (0 to 360, 360 to 0), or within a writer's rounding of that (1e-9 degrees short of a
+/// turn, 3.6e-11 past it), or an arc over a half turn whose ends a sketch takes as one point
+/// ([`MEET`]). An arc of almost no length keeps its three points while its ends differ.
+///
+/// # Errors
+/// [`NoArc::BadValue`] for a value or a point it cannot place, [`NoArc::Degenerate`] for an arc of
+/// no length, equal angles among them.
 pub fn arc_pieces(
     centre: Point3,
     radius: f64,
     degrees: [f64; 2],
     frame: &Frame,
-) -> Option<Vec<[Point3; 3]>> {
-    let [from, to] = degrees;
-    if !(centre.is_finite() && radius > 0.0 && from.is_finite() && to.is_finite()) {
-        return None;
+) -> Result<Vec<[Point3; 3]>, NoArc> {
+    let round = Round::new(centre, radius, frame).ok_or(NoArc::BadValue)?;
+    if !degrees.iter().all(|d| d.is_finite()) {
+        return Err(NoArc::BadValue);
     }
-    let at = |deg: f64| {
-        let (sin, cos) = fmath::sincosd(deg);
-        let local = Point3::new(centre.x + radius * cos, centre.y + radius * sin, centre.z);
-        Some(frame.to_world(local)).filter(|p| p.is_finite())
-    };
+    let at = |deg: f64| round.at(deg).ok_or(NoArc::BadValue);
     let (from, sweep) = start_and_sweep(degrees);
-    let (start, end) = (at(from)?, at(to % 360.0)?);
+    let (start, end) = (at(from)?, at(degrees[1] % 360.0)?);
+    if sweep <= 180.0 && start == end {
+        return Err(NoArc::Degenerate);
+    }
     // The ends of an arc over a half turn that a sketch takes as one point close it.
     let meet = sweep > 180.0 && start.distance_squared(end) < MEET * MEET;
     let (sweep, end) = if meet || sweep >= 360.0 {
@@ -98,15 +159,11 @@ pub fn arc_pieces(
     } else {
         (sweep, end)
     };
-    let half = at(from + sweep * 0.5)?;
-    Some(if sweep > ONE_ARC {
-        vec![
-            [start, at(from + sweep * 0.25)?, half],
-            [half, at(from + sweep * 0.75)?, end],
-        ]
-    } else {
-        vec![[start, half, end]]
-    })
+    if sweep > ONE_ARC {
+        let halves = round.halves(from, sweep, [start, end]);
+        return Ok(halves.ok_or(NoArc::BadValue)?.to_vec());
+    }
+    Ok(vec![[start, at(from + sweep * 0.5)?, end]])
 }
 
 /// The point halfway along the arc of a polyline's segment from `from` to `to` with a bulge, in

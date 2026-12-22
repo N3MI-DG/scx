@@ -14,7 +14,7 @@
     clippy::indexing_slicing
 )]
 
-use scx_dxf::{WirePlacement, arc_pieces, bulge_middle, object_frame};
+use scx_dxf::{NoArc, WirePlacement, arc_pieces, bulge_middle, circle_pieces, object_frame};
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
 use scx_num::vector2d::{Point2, Vec2};
@@ -151,12 +151,10 @@ fn a_nearly_straight_run_is_not_an_arc_and_a_full_turn_is_two_halves() {
     let of = |bulge| [a, bulge_middle(a, b, bulge, &UP).unwrap(), b];
     assert!(!is_arc(of(1e-8)));
     assert!(is_arc(of(0.5)));
-    // 0 to 360, equal angles and a CIRCLE (0, 0) are all full turns; 0 to 359 is one arc.
+    // 0 to 360 is a full turn, however it is written; 0 to 359 is one arc.
     let c = p3(1.0, 2.0, 3.0);
     for turn in [
         [0.0, 360.0],
-        [30.0, 30.0],
-        [0.0, 0.0],
         [30.0, 390.0],
         [-90.0, 270.0],
         [0.1, 0.1 - 1e-12],
@@ -180,6 +178,69 @@ fn a_nearly_straight_run_is_not_an_arc_and_a_full_turn_is_two_halves() {
         near3(whole.max(), p3(6.0, 7.0, 3.0), 1e-12);
     }
     assert_eq!(arc_pieces(c, 5.0, [0.0, 359.0], &UP).unwrap().len(), 1);
+}
+
+/// A `CIRCLE` says it is one: it asks nothing of angles.
+#[test]
+fn a_circle_is_two_halves_that_close() {
+    let c = p3(1.0, 2.0, 3.0);
+    let halves = circle_pieces(c, 5.0, &UP).unwrap();
+    assert_eq!(
+        halves,
+        [
+            [p3(6.0, 2.0, 3.0), p3(1.0, 7.0, 3.0), p3(-4.0, 2.0, 3.0)],
+            [p3(-4.0, 2.0, 3.0), p3(1.0, -3.0, 3.0), p3(6.0, 2.0, 3.0)],
+        ]
+    );
+    assert_eq!(arc_pieces(c, 5.0, [0.0, 360.0], &UP).unwrap(), halves);
+    for (centre, radius) in [
+        (p3(f64::NAN, 2.0, 3.0), 5.0),
+        (c, f64::NAN),
+        (c, f64::INFINITY),
+        (c, 0.0),
+        (c, -5.0),
+        (p3(f64::MAX, 0.0, 0.0), f64::MAX),
+    ] {
+        assert_eq!(
+            circle_pieces(centre, radius, &UP),
+            None,
+            "{centre:?} {radius}"
+        );
+    }
+}
+
+/// Equal angles say nothing of a turn: a writer may have dropped one, or a trim have left no arc.
+/// Nothing is drawn, and the caller can name the entity.
+#[test]
+fn an_arc_of_equal_angles_has_no_length() {
+    let c = p3(1.0, 2.0, 3.0);
+    for angle in [0.0, 30.0, -90.0, 360.0, 390.0, f64::MAX] {
+        let got = arc_pieces(c, 5.0, [angle, angle], &UP);
+        assert_eq!(got, Err(NoArc::Degenerate), "{angle}");
+    }
+    assert_eq!(arc_pieces(c, 5.0, [0.0, -0.0], &UP), Err(NoArc::Degenerate));
+}
+
+/// Angles 1e-11 degrees apart are an arc that short, not the turn that 0 to 360 rounded up is,
+/// though both end in one direction to a ten-billionth.
+#[test]
+fn a_tiny_arc_is_not_a_whole_turn() {
+    for (from, to) in [(0.0, 1e-11), (-5e-12, 5e-12), (0.0, 3.5e-11)] {
+        let pieces = arc_pieces(Point3::ORIGIN, 5.0, [from, to], &UP).unwrap();
+        let [[a, m, b]] = pieces[..] else {
+            panic!("{from} to {to}: {pieces:?}")
+        };
+        let length = 5.0 * f64::to_radians(to - from);
+        assert!((a.distance(b) - length).abs() < 1e-15, "{from} to {to}");
+        assert!(
+            (a.distance(m) - length * 0.5).abs() < 1e-15,
+            "{from} to {to}"
+        );
+    }
+    // Too short for its place: 1.7e-13 of arc where an f64 steps by 1.2e-7.
+    let far = p3(1e9, 1e9, 0.0);
+    let got = arc_pieces(far, 1.0, [30.0, 30.000_000_000_01], &UP);
+    assert_eq!(got, Err(NoArc::Degenerate));
 }
 
 /// An arc short of a whole turn by 1e-8 degrees on a radius of 1: its ends are 1.7e-10 apart, one
@@ -284,28 +345,36 @@ fn an_arc_s_far_angles_keep_their_ends_and_sweep() {
         assert_eq!(pieces.len(), if sweep > 359.9 { 2 } else { 1 }, "{turns:?}");
     }
     // A turn and a writer's rounding, after any number of turns, is still a whole turn.
-    for turns in [[max, max], [30.0, 750.0], [200.0, 560.000_000_000_000_1]] {
+    for turns in [
+        [0.0, 360_000_000_000_000.0],
+        [30.0, 750.0],
+        [200.0, 560.000_000_000_000_1],
+    ] {
         let pieces = arc_pieces(c, radius, turns, &UP).unwrap();
         assert_eq!(pieces[1][2], pieces[0][0], "{turns:?}");
     }
 }
 
 #[test]
-fn an_arc_of_a_bad_number_is_none() {
+fn an_arc_of_a_bad_number_is_refused() {
+    let bad_value = Err(NoArc::BadValue);
     let c = p3(1.0, 2.0, 3.0);
     for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        assert_eq!(arc_pieces(c, bad, [0.0, 90.0], &UP), None);
-        assert_eq!(arc_pieces(c, 1.0, [bad, 90.0], &UP), None);
-        assert_eq!(arc_pieces(c, 1.0, [0.0, bad], &UP), None);
-        assert_eq!(arc_pieces(p3(1.0, 2.0, bad), 1.0, [0.0, 90.0], &UP), None);
+        assert_eq!(arc_pieces(c, bad, [0.0, 90.0], &UP), bad_value);
+        assert_eq!(arc_pieces(c, 1.0, [bad, 90.0], &UP), bad_value);
+        assert_eq!(arc_pieces(c, 1.0, [0.0, bad], &UP), bad_value);
+        assert_eq!(
+            arc_pieces(p3(1.0, 2.0, bad), 1.0, [0.0, 90.0], &UP),
+            bad_value
+        );
     }
     for radius in [0.0, -0.0, -1.0] {
-        assert_eq!(arc_pieces(c, radius, [0.0, 90.0], &UP), None);
+        assert_eq!(arc_pieces(c, radius, [0.0, 90.0], &UP), bad_value);
     }
     // A point past an f64: the start, or a point only the middle of the arc reaches.
     let far = p3(f64::MAX, 0.0, 0.0);
-    assert_eq!(arc_pieces(far, f64::MAX, [0.0, 90.0], &UP), None);
-    assert_eq!(arc_pieces(far, f64::MAX, [270.0, 90.0], &UP), None);
+    assert_eq!(arc_pieces(far, f64::MAX, [0.0, 90.0], &UP), bad_value);
+    assert_eq!(arc_pieces(far, f64::MAX, [270.0, 90.0], &UP), bad_value);
 }
 
 #[test]

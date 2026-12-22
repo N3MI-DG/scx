@@ -142199,17 +142199,22 @@ read as lines in space. No solidcore or new external dependency; trigonometry by
 
 - `scx_dxf::object_frame`: the arbitrary axis algorithm as a `Frame`, made once an entity. The pin works
   the axes out again for every point. `None` for no direction; the caller names its default.
-- `scx_dxf::arc_pieces`: an `ARC` or `CIRCLE` as three-point arcs, by degree trigonometry, so quarter
+- `scx_dxf::{arc_pieces, circle_pieces}`: an `ARC` or `CIRCLE` as three-point arcs, by degree trigonometry, so quarter
   turns are exact and the halves of a circle meet exactly. Angles are read modulo 360, and ends a sketch
   takes as one point are a whole turn (docs/12 `dxf-arc-angles-not-modulo-a-turn`,
-  `dxf-nearly-whole-arc-lost`). A value that is not finite gives `None`.
+  `dxf-nearly-whole-arc-lost`). A value that is not finite is `NoArc::BadValue`.
   An arc over 359.9 degrees is two halves too: three points whose ends all but meet do not hold its
   centre (docs/12 `dxf-nearly-whole-arc-off-its-centre`). The limit is an angle, so a drawing gives the
   same pieces wherever it lies. A bulge that nearly closes keeps the ends the file gives: the file itself
   holds its centre no better.
   Whole turns are told by `start_and_sweep`, from the two directions, each brought within a turn by itself:
-  equal ones, 1e-9 degrees short of a turn or less, or 3.6e-11 past it or less (360 rounded up). A short arc
-  across 0 stays one. The allowance is of one turn, however many the angles hold.
+  1e-9 degrees short of a turn or less, or 3.6e-11 past it or less (360 rounded up). The allowance is of one
+  turn, however many the angles hold. A short arc across 0 stays one. Where the directions are that close, the
+  angles as written decide: a turn or more apart (0 to 360, 360 to 0) they are a whole turn; side by side
+  (0 to 1e-11) they are an arc that short.
+  Equal angles have no length, `NoArc::Degenerate`, for the caller to name in its report; so has an arc whose
+  ends round to one point. The pin draws a circle for equal angles here and none in its 2-D reader; which is
+  meant is an open question (12-22). A `CIRCLE` has its own entry, so it never depends on the answer.
 - `scx_dxf::bulge_middle`: the chord's length cancels, so there is no root and no shortest chord.
 - `scx_dxf::WirePlacement`: pivot, turn, scale, move. The turn is in degrees (the caller has them), exact
   at a quarter turn. Each point is measured from the pivot first, as in the pin.
