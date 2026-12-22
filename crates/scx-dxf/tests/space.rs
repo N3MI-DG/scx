@@ -22,6 +22,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::wire3d::{MEET, arc_from_3_points};
 
 const UP: Frame = Frame::WORLD;
+/// `f64::MAX` modulo 360.
+const MAX_PAST_TURNS: f64 = 128.0;
 
 fn p3(x: f64, y: f64, z: f64) -> Point3 {
     Point3::new(x, y, z)
@@ -247,8 +249,45 @@ fn an_arc_s_angles_are_read_modulo_a_turn() {
     assert_eq!(got.len(), 1);
     near3(got[0][0], p3(1.0, 7.0, 3.0), 0.0);
     near3(got[0][2], p3(-4.0, 2.0, 3.0), 0.0);
-    // Never a sum past an f64: both angles are reduced first.
-    assert!(arc_pieces(c, 5.0, [-f64::MAX, f64::MAX], &UP).is_some());
+}
+
+/// However many turns the angles hold, each is a direction by itself: 360000000000030 is 30
+/// exactly. The largest f64 is 128 past a whole number of turns.
+#[test]
+fn an_arc_s_far_angles_keep_their_ends_and_sweep() {
+    let (c, radius, max) = (p3(1.0, 2.0, 3.0), 5.0, f64::MAX);
+    assert_eq!(max % 360.0, MAX_PAST_TURNS);
+    for (turns, start, sweep) in [
+        ([0.0, 360_000_000_000_030.0], 0.0, 30.0),
+        ([360_000_000_000_030.0, 0.0], 30.0, 330.0),
+        ([0.0, 360_000_000_000.015_625], 0.0, 0.015_625),
+        ([360_000_000_000.015_625, 0.0], 0.015_625, 359.984_375),
+        ([-max, max], -MAX_PAST_TURNS, 2.0 * MAX_PAST_TURNS),
+        ([max, -max], MAX_PAST_TURNS, 360.0 - 2.0 * MAX_PAST_TURNS),
+        ([0.0, max], 0.0, MAX_PAST_TURNS),
+    ] {
+        let at = |deg: f64| {
+            let (sin, cos) = deg.to_radians().sin_cos();
+            p3(c.x + radius * cos, c.y + radius * sin, c.z)
+        };
+        let pieces = arc_pieces(c, radius, turns, &UP).unwrap();
+        let (first, last) = (pieces[0], pieces[pieces.len() - 1]);
+        near3(first[0], at(start), 1e-13);
+        near3(last[2], at(start + sweep), 1e-13);
+        // The middle tells the arc from the rest of its circle.
+        let middle = if pieces.len() == 1 {
+            first[1]
+        } else {
+            first[2]
+        };
+        near3(middle, at(start + sweep * 0.5), 1e-13);
+        assert_eq!(pieces.len(), if sweep > 359.9 { 2 } else { 1 }, "{turns:?}");
+    }
+    // A turn and a writer's rounding, after any number of turns, is still a whole turn.
+    for turns in [[max, max], [30.0, 750.0], [200.0, 560.000_000_000_000_1]] {
+        let pieces = arc_pieces(c, radius, turns, &UP).unwrap();
+        assert_eq!(pieces[1][2], pieces[0][0], "{turns:?}");
+    }
 }
 
 #[test]

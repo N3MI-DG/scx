@@ -18,10 +18,10 @@ use scx_planar::wire3d::MEET;
 /// 0 to 360 leaves (the pin's allowance).
 const WHOLE_TURN: f64 = 1e-9;
 
-/// Two angles this near a whole number of turns apart, as a part of their difference, are that
-/// many: 360 rounded, up or down (the pin's 2-D reader's allowance). Small enough that a short
-/// arc across 0, from 359.9999999999 to 0.0000000001, stays one.
-const TURN_ROUNDING: f64 = 1e-13;
+/// An `ARC` this short (degrees) is a whole turn too: 360 rounded up. It is 1e-13 of one turn (the
+/// pin's 2-D reader's allowance), however many turns the angles hold. No sketch holds an arc so
+/// short: on the largest radius it takes, 1e9, the ends are 6e-10 apart, one point ([`MEET`]).
+const TURN_ROUNDING: f64 = 360.0 * 1e-13;
 
 /// The longest arc (degrees) held by one triple of points. The ends of a longer one are so close
 /// that their rounding turns the chord between them, and with it the circle through the three
@@ -50,16 +50,14 @@ pub fn object_frame(extrusion: Vec3) -> Option<Frame> {
 
 /// Where an `ARC`'s angles (degrees) start, within a turn of 0, and how far it runs
 /// counter-clockwise from there: above 0, and 360 exactly for a whole turn. The angles are
-/// directions, so whole turns more or less change nothing; equal ones are a whole turn.
+/// directions: each is brought within a turn by itself, exactly, so any number of turns more or
+/// less changes nothing. A whole turn is equal directions, or ones a writer's rounding of a turn
+/// leaves: within 1e-9 short of it ([`WHOLE_TURN`]), or 3.6e-11 past it ([`TURN_ROUNDING`]).
 pub(crate) fn start_and_sweep([from, to]: [f64; 2]) -> (f64, f64) {
-    let apart = to - from;
-    let turns = (apart / 360.0).round();
-    let turned = turns != 0.0 && (apart - 360.0 * turns).abs() <= TURN_ROUNDING * apart.abs();
-    // `%` is exact, so only the difference of the two angles is rounded.
     let start = from % 360.0;
     let sweep = (to % 360.0 - start).rem_euclid(360.0);
-    let whole = turned || sweep == 0.0 || sweep >= 360.0 - WHOLE_TURN;
-    (start, if whole { 360.0 } else { sweep })
+    let open = sweep > TURN_ROUNDING && sweep < 360.0 - WHOLE_TURN;
+    (start, if open { sweep } else { 360.0 })
 }
 
 /// An `ARC` as arcs held by three points (start, middle, end) in the world. `centre` is in the
@@ -68,9 +66,10 @@ pub(crate) fn start_and_sweep([from, to]: [f64; 2]) -> (f64, f64) {
 /// a `CIRCLE` is `[0.0, 0.0]`.
 ///
 /// One arc, or two halves for one longer than 359.9 degrees: three points of which two all but
-/// meet do not hold a circle. The halves meet exactly, and at both ends for a whole turn. An arc
-/// within 1e-9 degrees of a whole turn, or one over a half turn whose ends a sketch takes as one
-/// point ([`MEET`]), is a whole turn.
+/// meet do not hold a circle. The pieces are one entity, for the caller to keep as one. The
+/// halves meet exactly, and at both ends for a whole turn: equal angles, or ones
+/// within 1e-9 degrees short of a turn or 3.6e-11 past it, or an arc over a half turn whose ends a
+/// sketch takes as one point ([`MEET`]).
 ///
 /// `None` when a value is not finite, `radius` is not above 0, or a point is out of an `f64`'s
 /// range.
