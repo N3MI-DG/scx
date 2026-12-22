@@ -145978,11 +145978,14 @@ goes on refusing there.
   numbers: `seam_corner_tests` asks both, with the faces numbered either way. No body was seen to go wrong by it: a
   tilted cylinder whose seam touches a wedge's rim (`seam_on_rim`) is the closed form's in every operation and order
   with one face named too.
-- Counted once: the same crossing is also found against each of the rim's faces, a touch each, and each recorded the
-  same sliver. The removal is now one per edge and end vertex, at the farthest crossing: such slivers lie one in the
+- Counted once: stage 2 can find the same crossing more than once (three contacts in `seam_on_rim`, each read on the
+  rim), a touch each, and each touch recorded the same sliver. The removal is now one per edge and end vertex, at the farthest crossing: such slivers lie one in the
   other along the edge from that end.
 - perf: the edges' angle is read before any foot, so edges that cross at an open angle charge nothing more.
-- Open, not this row's: at 1.42 in Sample the body is built (69018.243130 cut under Prove, 69018.243044 under Sample, truth
-  69018.243199) with this rule or without it, and the Full check cannot decide it (`SsiRefused`, `Unresolved`, two
-  face pairs), so the test asserts 1.41 only.
+- Open, not this row's (PF6901): at 1.42 in Sample the body is built (69018.243130 cut under Prove, 69018.243044 under
+  Sample, truth 69018.243199) with this rule or without it, and the Full check cannot decide it (`SsiRefused`,
+  `Unresolved`, two face pairs), so the test asserts 1.41 only. Of the sizes tried past s* (1.412942), 1.413, 1.414,
+  1.415, 1.418, 1.42, 1.422, 1.425, 1.43 and 1.44 are undecided and 1.46 and 1.48 clean. Both pairs are the torus and a bevel, which share
+  the bevel's closed rail (a whole turn, 62.83 mm, and a piece of 0.124 mm). At 1.413 the check also finds a pcurve
+  1.35e-5 off its edge, 1e-5 allowed.
 - sampled: none new. retries: none. Pin: `is_same_edge_face_crossing` proves a piece in the band the same way (#17595).
