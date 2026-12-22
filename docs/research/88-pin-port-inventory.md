@@ -145869,6 +145869,12 @@ unplaced.
   units in the last place and within the zone in space, by the largest first partial (`edge::station_slack`,
   `guided::chart_slack`, each axis its own), so on a chart or an edge far from its origin only equal ones are. No
   sample or point already there moves. A path runs through any point on it but for that rounding.
+  How far a point is from a path, a step or a crossing is measured from the piece's own end, with that measure's rounding
+  allowed for, never from the chart's origin: over `[2^37, 2^37 + 1]` on both axes both residuals rounded to 0 there, and a
+  guide starting 1.4e-5 mm beside another was joined to it. Where the chart's roundings are longer than the zone, a step
+  or crossing that rounds further than the slack off its place (`Walk::bent`), and a point the triangulation's own plane
+  puts on or over a path it is beside (`Walk::coarse`), cannot be told from a junction: `GuideArrangement`. The
+  guided cases below cost 2 to 6% fewer instructions than before this, the piece's test being split for the scans.
   A face's points are filed by cell; every scan is charged and asks the stop; pieces over each other are split once.
   A chart may be far narrower along one axis than the other: a piece's steps are counted at a pace near one unit, not
   over `[0, 1]`, where `Line2` refuses a velocity under 1e-12 (`v` over 2^-37); and which of two points is nearer, and
