@@ -1045,7 +1045,7 @@ fn law_steps(body: &Brep, edges: &[EdgeId], start: [f64; 3]) -> Option<Vec<(Edge
 /// Every corner where three or more of `edges` meet, set `d` back along each of them there
 /// (PF6565; the pin takes the corner's vertex and one distance).
 fn set_back(body: &Brep, edges: &[EdgeId], d: f64) -> Vec<SetBack> {
-    let ends = |e: EdgeId| body.edge(e).map(|e| e.ends());
+    let ends = |e: EdgeId| body.edge(e).map(scx_brep::Edge::ends);
     let met = |v: VertexId| {
         let at = |e: &&EdgeId| ends(**e).is_some_and(|x| x.contains(&v));
         edges.iter().filter(at).count()
