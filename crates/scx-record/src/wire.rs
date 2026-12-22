@@ -21,6 +21,10 @@ use crate::tag::{SlotKind, Tag};
 /// field reads; the one field whose old bytes mean different things by version, a led
 /// support's (row PF6768), asks the source ([`Source::version`]).
 ///
+/// The reader takes every version from 1 to this one, so a number is taken only by a layout
+/// that lands on main, in the order they land and with none skipped: a skipped one would be
+/// read as the layout before it.
+///
 /// - 1: the first format.
 /// - 2: adds the screw sweep's surface kind (pin #23522, #23561). A version 1 record is
 ///   read unchanged: version 2 only adds a tag, so the layout is the same.

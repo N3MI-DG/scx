@@ -159,7 +159,8 @@ fn no_record<S: Sink>(w: &S, record: &'static str) -> WriteError {
 /// and within the approximation tolerance of the model read into ([`Source::resolution`]),
 /// whichever is the smaller ([`StandIn::proved`]), and refused with the cause where it is not
 /// ([`ReadCause::StandIn`]). A record of before format version 25 has none, and its supports
-/// stand for nothing.
+/// stand for nothing: one of these tags in it is no tag of that version
+/// ([`ReadCause::BadTag`]), whoever wrote it.
 impl Record for Support {
     fn put<S: Sink>(&self, w: &mut S) -> Result<(), WriteError> {
         self.surface().put(w)?;
@@ -189,7 +190,8 @@ impl Record for Support {
     fn take<R: Source>(r: &mut R) -> Result<Self, ReadError> {
         let surface = Surface::take(r)?;
         let at = r.at();
-        let (side, led, standing) = match r.tag()? {
+        let tag: SideTag = r.tag()?;
+        let (side, led, standing) = match tag {
             SideTag::Front => (Side::Front, false, false),
             SideTag::Back => (Side::Back, false, false),
             SideTag::FrontLed => return take_one_lead(r, surface, Side::Front, at),
@@ -201,6 +203,15 @@ impl Record for Support {
             SideTag::FrontLeadsStanding => (Side::Front, true, true),
             SideTag::BackLeadsStanding => (Side::Back, true, true),
         };
+        if standing && r.version().is_some_and(|v| v < STANDING_SINCE) {
+            return Err(ReadError::new(
+                at,
+                ReadCause::BadTag {
+                    record: SideTag::RECORD,
+                    found: tag.code(),
+                },
+            ));
+        }
         let rail = Curve2::take(r)?;
         let support = if standing {
             let claim = take_stand_in(r, &surface)?;
@@ -253,6 +264,9 @@ fn take_one_lead<R: Source>(
     }
     Ok(Support::new(Arc::new(surface), side, rail).led_by(lead))
 }
+
+/// The first format version with a support that stands for an analytic surface (row `PF6347`).
+const STANDING_SINCE: u16 = 25;
 
 /// What a support stands for: the analytic surface, the uv box it was proved over and the
 /// accuracy it was proved within.

@@ -2026,6 +2026,56 @@ fn a_led_support_standing_for_a_quadric_keeps_both() {
     }
 }
 
+/// Rows `PF6347`, `PF6768`: who wrote a record decides nothing of what this version writes, and
+/// nothing of this version is read in an older one. A blend with a support standing for a
+/// quadric, led or not, and one with plain leads, behind this version's header, read back the
+/// same with the writer stated and not. The standing one behind an older header is refused at
+/// its tag either way, as the reader of that version refused it. The one-lead spelling of
+/// versions 21 to 23 is refused in every version since, the writer stated.
+#[test]
+fn the_writer_decides_nothing_of_a_record_written_now() {
+    let headed_now = |blend: &Blend, v: u16| {
+        let mut b = b"SCXB".to_vec();
+        b.extend(v.to_le_bytes());
+        b.extend(bin(blend));
+        (b, format!("SCXB {v} {}", txt(blend)))
+    };
+    let leads = held_past_both_ends().supports()[0].leads().to_vec();
+    let mut standing = Vec::new();
+    for (_, rim) in quadric_rims(true) {
+        let [top, wall] = rim.supports().clone();
+        let led = wall.led_by_all(leads.clone());
+        let led = Blend::new([top, led], rim.spine().clone(), rim.size(), rim.section());
+        standing.extend([rim, led.unwrap()]);
+    }
+    let now = scx_record::FORMAT_VERSION;
+    for blend in standing.iter().chain([&held_past_both_ends()]) {
+        let record = headed_now(blend, now);
+        for back in headed(&record).into_iter().chain(from_main(&record)) {
+            assert_eq!(&back.unwrap(), blend);
+        }
+    }
+    for blend in &standing {
+        let [top, wall] = blend.supports();
+        let tag = 6 + bin(top).len() + bin(wall.surface()).len();
+        for v in 1..25 {
+            let record = headed_now(blend, v);
+            for [b, t] in [headed(&record), from_main(&record)] {
+                let (b, t) = (b.unwrap_err(), t.unwrap_err());
+                assert!(matches!(b.cause, ReadCause::BadTag { .. }), "{v} {b:?}");
+                assert!(matches!(t.cause, ReadCause::BadTag { .. }), "{v} {t:?}");
+                assert_eq!(b.at, tag, "{v}");
+            }
+        }
+    }
+    for v in 24..=now {
+        for e in from_main(&old_blend(&held(Some(true)), v)) {
+            let e = e.unwrap_err();
+            assert!(matches!(e.cause, ReadCause::FirstLeadOnly), "{v} {e:?}");
+        }
+    }
+}
+
 /// The record of a support standing for a surface, in its parts: the fields before the claim,
 /// the claimed surface, the scope and the accuracy.
 struct Claimed {

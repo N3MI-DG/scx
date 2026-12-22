@@ -144960,6 +144960,9 @@ one (found by PF6336's audit).
   multiple, its ends rounded outward (`StandIn::holds`): in doubt it is not in the scope, and a claim grown to such a
   box is proved over what lies on both sides of the cut. A curved rail's extent is grown by more than it can miss
   (`a_rail_is_off_a_claim_s_scope_where_rounding_may_put_it_there`, through the use, the writer and both readers).
+- **Beside PF6768's writer** (12-22). `WrittenBy` decides the one-lead support of version 23 alone. A standing tag in a
+  record that names a version before 25 is refused at the tag, as the readers of those versions refused it
+  (`the_writer_decides_nothing_of_a_record_written_now`).
   Many spheres written as NURBS have such rows, their weighted points being rounded products.
 - `recognize`'s other callers take a surface with such a row as they did: `rounded_pole` says so, and owes no tag yet.
 - **A closed net's cut.** The copy a box starts on is read from an enclosed quotient, its low end: `1` is not ten times
