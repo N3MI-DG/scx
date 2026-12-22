@@ -191,8 +191,9 @@ struct Walk<'a, T: Track> {
 
 /// One step of a [`Walk`].
 enum Step {
-    /// A piece settled, or too short to halve (`Verdict::Open`), with its ends and length.
-    Piece(Verdict, [Station; 2], [Reading; 2], f64),
+    /// A piece settled, or too short to halve ([`Verdict::Open`]): its ends, whether the
+    /// first one's foot is square, and its length.
+    Piece(Verdict, [Station; 2], bool, f64),
     /// Given up at this point: a side with no normal, or too many pieces.
     Lost(Point3),
     /// The run's end.
@@ -280,7 +281,7 @@ impl<'a, T: Track> Walk<'a, T> {
             return Ok(Step::Piece(
                 verdict,
                 [station(ends[0], &x), station(ends[1], &y)],
-                [x, y],
+                x.square,
                 travel.map_or(0.0, |t| t.edge),
             ));
         }
@@ -308,7 +309,7 @@ pub(super) fn first<T: Track>(
     let mut open: Option<(Station, f64)> = None;
     let mut here = start;
     loop {
-        let (verdict, [a, b], [x, _], length) = match walk.next(here, budget, stop)? {
+        let (verdict, [a, b], square, length) = match walk.next(here, budget, stop)? {
             Step::Piece(v, s, x, l) => (v, s, x, l),
             Step::Lost(p) => return Ok(Contact::Unresolved(p)),
             // a contact at the run's very end leaves nothing of it
@@ -320,7 +321,7 @@ pub(super) fn first<T: Track>(
             // it came within the resolution of touching and went back
             (Verdict::Short, Some((s, _))) => return Ok(Contact::Unresolved(s.point)),
             (Verdict::Past, _) => {
-                return Ok(if x.square {
+                return Ok(if square {
                     Contact::At {
                         before: open.map_or(a, |(s, _)| s),
                         past: a,
@@ -575,10 +576,10 @@ mod tests {
     const TOL: f64 = 1e-5;
 
     /// A pair edge `curve` on the flat side `y = 0` (the material above it), against the flat
-    /// side `x = wall` square to it, so the ball's distance is the curve's own from the wall.
+    /// side `x = side` square to it, so the ball's distance is the curve's own from the wall.
     struct Wall {
         curve: Curve,
-        wall: f64,
+        side: f64,
         r: f64,
         along: bool,
         read: usize,
@@ -624,10 +625,10 @@ mod tests {
             let point = self.curve.point(self.t(place.at));
             Ok(Some(Reading {
                 point,
-                distance: (point.x - self.wall).abs(),
+                distance: (point.x - self.side).abs(),
                 under: true,
                 square: true,
-                foot: Point3::new(self.wall, self.r, point.z),
+                foot: Point3::new(self.side, self.r, point.z),
                 rate: 1.0,
                 scale: point.to_vec().length(),
             }))
@@ -690,7 +691,7 @@ mod tests {
                 }
                 let mut wall = Wall {
                     curve: curve.clone(),
-                    wall: 0.0,
+                    side: 0.0,
                     r: 1.0,
                     along,
                     read: 0,
@@ -717,7 +718,7 @@ mod tests {
         let got = |x: &dyn Fn(f64) -> f64| {
             let mut wall = Wall {
                 curve: spline(x),
-                wall: 0.0,
+                side: 0.0,
                 r: 1.0,
                 along: true,
                 read: 0,
@@ -746,9 +747,9 @@ mod tests {
                 let knots = [vec![0.0; power + 1], vec![1.0; power + 1]].concat();
                 let knots = KnotVector::new(power, knots).unwrap();
                 let curve = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
-                let end = |wall: f64, along: bool| Wall {
+                let end = |side: f64, along: bool| Wall {
                     curve: curve.clone(),
-                    wall,
+                    side,
                     r: 1.0,
                     along,
                     read: 0,
@@ -822,7 +823,7 @@ mod tests {
             let mut track = Leap {
                 on: Wall {
                     curve: spline(|t| 2.0 * t),
-                    wall: 0.0,
+                    side: 0.0,
                     r: 1.0,
                     along: true,
                     read: 0,
