@@ -144782,6 +144782,12 @@ Slow-downs: none.
   right to 3e-6 mm3. (An earlier note here had the body moved 7 mm down build: that post was also taller.) Both are pinned
   (`mixed_corner_alone.rs`), the refusal by the edge the caller picked: the second pass's trace refusals named an edge and an ask of its
   own, which the caller does not have (`TraceError::on`).
+- Two edges joined on one curve (`scx_brep`'s `run_on`): the second piece's end was moved by the difference between the two pieces' records of
+  their joint, a rounding, and could land one rounding past the curve's last knot, where the draft is no body. The half disc's net under
+  `Prove` was refused so once main joined that rail (`made_merge::across_shared_nets`). Pieces with no whole turn between them now end at the
+  second's own end.
+- PF7008: a 10 x 12 x 20 post's foot and four uprights in one blend, stored planes and net, both proofs, promotion on and off: 10782.390296
+  at radius 1.5 and 10728.653362 at 3, the closed form (`an_oblong_post_s_whole_blend_is_the_rolling_ball_s`).
 - Cost, 1e9 instructions, the blend alone, release (the pin's probe is release too, fixes on, pin 54472e42f5). "Pin twice" is
   the pin asked for the uprights and then for the junction: the ball's solid. Its one call builds that solid only on the square plate
   (leaning, 8497.354154 for 8497.354192).
