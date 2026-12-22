@@ -58,6 +58,7 @@ use scx_surface::blend::Section;
 use crate::corner::curved::{CurvedCorner, FaceShape, curved_setbacks, general};
 use crate::corner::{BlendOptions, EdgeSetback, SetBack, SetbackError, ask_of, closed_setbacks};
 
+pub(crate) mod flat_on;
 pub(crate) mod piece;
 pub(crate) mod spring_on;
 
