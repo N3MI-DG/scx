@@ -83,6 +83,7 @@ use crate::geom::{
     EdgeFoot, Operands, Side, accuracy_near, edge_foot, face_foot, recorded, surface_foot,
 };
 use crate::imprint::unbounded;
+use crate::own_crossing::OwnCrossings;
 use crate::points::{Point, VertexTouch};
 use crate::pole_join;
 use crate::reading::{Answer, Touching};
@@ -516,6 +517,8 @@ struct Index {
     /// Stage 2's seams on neither wall ([`crate::contact::Apart`]), by seam and wall, with the
     /// distance each was decided at.
     apart: BTreeMap<(Side, EdgeId, FaceId), f64>,
+    /// The seams apart from the other side's walls, as stage 2 decided them (PF6253).
+    crossings: OwnCrossings,
 }
 
 impl Index {
@@ -643,6 +646,7 @@ impl Index {
                 .iter()
                 .map(|a| ((a.side, a.edge, a.face), a.reach))
                 .collect(),
+            crossings: touched.apart().clone(),
         };
         // The faces each vertex and edge bounds, among the touched.
         for (side, (of_vertex, of_edge)) in Side::BOTH.into_iter().zip(&mut ix.bounds) {
@@ -1278,9 +1282,14 @@ fn judge(
             // its far end, placed against the faces, decides it (no cut lies inside it). An
             // end at a point the merge holds on the edge is on it, with no foot to take.
             // Where that end is itself on a boundary, see `across`.
-            let mut off = false;
+            // PF6253: a slice of a wall that crosses the wall `nearest` bounds does not run along
+            // it: no cut lies inside the piece, so the uv of its middle decides it (`across`).
+            let mut off = walls_cross(ops, ix, faces, from, side, nearest);
             let one_point = matches!(ends, [Some(p), Some(q)] if core::ptr::eq(p, q));
             for (end, at) in [t.min(), t.max()].into_iter().zip(ends) {
+                if off {
+                    break;
+                }
                 if at.is_some_and(|q| held_on(ops, q, side, nearest)) {
                     continue;
                 }
@@ -1326,7 +1335,7 @@ fn judge(
             // run along it (the pin's `curve_piece_runs_along_edge`, `PF1109`), whatever another
             // edge holds; `across` decides it.
             let (side, nearest) = if off {
-                match across(ops, ix, faces, curve, t, ends, acc, budget, stop)? {
+                match across(ops, ix, faces, curve, t, ends, (acc, from), budget, stop)? {
                     Verdict::Along(s, e) => (s, e),
                     v => return Ok(v),
                 }
@@ -2571,6 +2580,37 @@ fn held_on(ops: Operands<'_>, q: &Point, side: Side, e: EdgeId) -> bool {
     })
 }
 
+/// Whether a piece on `faces` (a section, or a stretch of the edge `from` names) lies on a wall
+/// of the other side than `side`'s that crosses a wall `side`'s edge `e` bounds in two lines
+/// (PF6253, [`OwnCrossings`]): the piece and `e` are then slices of the two walls, which meet on those
+/// lines and run along each other nowhere, however near they stand.
+fn walls_cross(
+    ops: Operands<'_>,
+    ix: &Index,
+    faces: &[Of<'_>],
+    from: Option<Source<'_>>,
+    side: Side,
+    e: EdgeId,
+) -> bool {
+    let Some(rim) = ops.of(side).edge(e) else {
+        return false;
+    };
+    let other = side.other();
+    let own = match from {
+        Some(Source::Edge(s, x)) if s == other => ops.of(s).edge(x),
+        _ => None,
+    };
+    let sheets = faces
+        .iter()
+        .filter(|o| o.side == other)
+        .map(|o| o.face.id())
+        .chain(own.iter().flat_map(|x| x.fins()).map(|fin| fin.face));
+    sheets.into_iter().any(|f| {
+        rim.fins()
+            .any(|fin| ix.crossings.lines(other, f, fin.face).is_some())
+    })
+}
+
 /// The distance from `p` to the nearer end of the edge `ed` where that is within `reach`:
 /// the foot there is outside the edge's interval, the end vertex's own coincidence, so
 /// [`edge_foot`] does not give it; `p` is on the edge all the same. `None` for a collapsed
@@ -2762,7 +2802,7 @@ fn across(
     curve: &Curve,
     t: Extent1d,
     ends: [Option<&Point>; 2],
-    acc: Option<Accuracy>,
+    (acc, from): (Option<Accuracy>, Option<Source<'_>>),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Verdict, BooleanError> {
@@ -2770,13 +2810,16 @@ fn across(
     // (each end at its merged point where it has one, as `judge` reads it)
     let [p, q] = [(t.min(), ends[0]), (t.max(), ends[1])]
         .map(|(end, at)| at.map_or_else(|| curve.point(end), |m| m.at));
-    for (from, to, at) in [(p, q, ends[1]), (q, p, ends[0])] {
+    for (start, to, at) in [(p, q, ends[1]), (q, p, ends[0])] {
         for of in faces {
-            let place = place(ops, ix, *of, from, acc, Want::All, budget, stop)?;
+            let place = place(ops, ix, *of, start, acc, Want::All, budget, stop)?;
             let Place::Boundary(edges) = place else {
                 continue;
             };
             for (e, _) in edges {
+                if walls_cross(ops, ix, faces, from, of.side, e) {
+                    continue;
+                }
                 if at.is_some_and(|m| held_on(ops, m, of.side, e))
                     || on_rim(ops, ix, of.side, e, to, acc, budget, stop)?
                 {
@@ -6973,7 +7016,10 @@ fn pairs<'o>(
             .coincident
             .into_iter()
             .filter(|o| match o {
-                SharedRegion::Polygon(o) => o.has_width(sa, reach),
+                // PF6253: the whole ends of two walls that cross share the end of their lens.
+                SharedRegion::Polygon(o) => {
+                    o.has_width(sa, reach) || ix.crossings.share_an_end(fa, fb)
+                }
                 SharedRegion::InBothFaces(_) => true,
             })
             .collect();
@@ -13798,6 +13844,7 @@ mod place_tests {
 
     use super::{EdgeArcs, Index, Of, Place, Want, on_face, place};
     use crate::geom::{Operands, Side};
+    use crate::own_crossing::OwnCrossings;
 
     /// The unit block with its top written as its NURBS image, and the top's id; the top edge
     /// on y = 1 carries a record of `rim` mm where given.
@@ -13857,6 +13904,7 @@ mod place_tests {
             arcs: EdgeArcs::default(),
             lain: BTreeMap::new(),
             apart: BTreeMap::new(),
+            crossings: OwnCrossings::default(),
         }
     }
 
