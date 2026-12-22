@@ -10217,6 +10217,8 @@ enum VaseFault {
     Sense,
     /// The bound of the flat at angle 0, its orientation the other way.
     Flat,
+    /// The bounds of both flats, their orientations the other way.
+    Flats,
     /// Every face's bound, its orientation the other way.
     Loops,
 }
@@ -10243,6 +10245,8 @@ enum VaseWall {
     /// The same profile, the turned face as a rational spline surface: its start line half way
     /// round the turn the vase leaves out.
     Net,
+    /// The net turned the other way about, its natural normal inward.
+    NetBack,
     /// A ball of radius 10, its poles at the profile's ends.
     Ball,
 }
@@ -10252,7 +10256,7 @@ impl VaseWall {
     /// `r^2 dz`, for the spline 2700 / 7 and for the ball `2 / 3 r^3`.
     fn per_radian(self) -> f64 {
         match self {
-            Self::Turned | Self::Net => 2700.0 / 7.0,
+            Self::Turned | Self::Net | Self::NetBack => 2700.0 / 7.0,
             Self::Ball => 2000.0 / 3.0,
         }
     }
@@ -10267,7 +10271,7 @@ impl VaseWall {
         w.circle([0.0; 3], [sin, -cos, 0.0], [0.0, 0.0, -1.0], 10.0)
     }
 
-    /// The surface, its natural normal outward; `first` is the profile at angle 0.
+    /// The surface, its natural normal outward but for `NetBack`'s; `first` is the profile at angle 0.
     fn surface(self, w: &mut W, first: u64, width: f64) -> u64 {
         match self {
             Self::Turned => {
@@ -10279,7 +10283,7 @@ impl VaseWall {
                 let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
                 w.add(format!("SPHERICAL_SURFACE('',#{a},10.)"))
             }
-            Self::Net => {
+            Self::Net | Self::NetBack => {
                 let start = 0.5 * (width + TAU);
                 let c = real(core::f64::consts::FRAC_1_SQRT_2);
                 let (mut rows, mut weights) = (Vec::new(), Vec::new());
@@ -10298,6 +10302,9 @@ impl VaseWall {
                     rows.push(format!("({})", list(&row)));
                     let x = if corner { c.as_str() } else { "1." };
                     weights.push(format!("({x},{x},{x},{x})"));
+                }
+                if self == Self::NetBack {
+                    rows.reverse();
                 }
                 w.add(format!(
                     "(BOUNDED_SURFACE()B_SPLINE_SURFACE(2,3,({}),.UNSPECIFIED.,.T.,.F.,.F.)\
@@ -10337,7 +10344,8 @@ fn vase_on(w: &mut W, wall: VaseWall, width: f64, fault: VaseFault) -> Vec<u64> 
         true,
         !matches!(fault, VaseFault::Loop | VaseFault::Loops),
     );
-    let curved = w.face(&[bound], surface, fault != VaseFault::Sense);
+    let outward = wall != VaseWall::NetBack;
+    let curved = w.face(&[bound], surface, outward == (fault != VaseFault::Sense));
     let (sin, cos) = fmath::sin_cos(width);
     let flat = |w: &mut W, normal: V, x: V, uses: [(u64, bool); 2], right: bool| {
         let plane = w.plane([0.0; 3], normal, x);
@@ -10350,14 +10358,14 @@ fn vase_on(w: &mut W, wall: VaseWall, width: f64, fault: VaseFault) -> Vec<u64> 
         [0.0, -1.0, 0.0],
         x,
         [(first_edge, true), (axis_edge, false)],
-        !matches!(fault, VaseFault::Flat | VaseFault::Loops),
+        !matches!(fault, VaseFault::Flat | VaseFault::Flats | VaseFault::Loops),
     );
     let end = flat(
         w,
         [-sin, cos, 0.0],
         [cos, sin, 0.0],
         [(axis_edge, true), (last_edge, false)],
-        fault != VaseFault::Loops,
+        !matches!(fault, VaseFault::Flats | VaseFault::Loops),
     );
     vec![curved, start, end]
 }
@@ -10390,8 +10398,27 @@ fn full_clean(s: &Built) {
 fn turned(s: &Built) -> usize {
     s.notes
         .iter()
-        .filter(|n| matches!(n, Note::TurnedFace { .. } | Note::TurnedShell { .. }))
+        .filter(|n| {
+            matches!(
+                n,
+                Note::TurnedFace { .. }
+                    | Note::TurnedShell { .. }
+                    | Note::NarrowerLune { turned: true, .. }
+            )
+        })
         .count()
+}
+
+/// How the curved face of a vase was settled between its poles: noted as the narrower of two
+/// readings, and whether that turned it.
+fn narrower(s: &Built) -> Option<bool> {
+    let mut said = s.notes.iter().filter_map(|n| match n {
+        Note::NarrowerLune { turned, .. } => Some(*turned),
+        _ => None,
+    });
+    let first = said.next();
+    assert!(said.next().is_none(), "{:?}", s.notes);
+    first
 }
 
 /// #34147 (#33963): a spline that touches the axis at both ends, turned by more than half a
@@ -10424,7 +10451,7 @@ fn a_half_vase_between_two_poles_checks_clean() {
 /// The half vase `width` wide on `wall` with `fault` reads as `want` radians of it, with no
 /// finding and, where `turns`, its curved face or its shell noted as turned over.
 #[track_caller]
-fn reads_as(wall: VaseWall, width: f64, fault: VaseFault, want: f64, turns: bool) {
+fn reads_as(wall: VaseWall, width: f64, fault: VaseFault, want: f64, turns: bool) -> Built {
     let case = format!("{wall:?} {width} {fault:?}");
     let s = vase_built_on(wall, width, fault).unwrap_or_else(|e| panic!("{case}: {e}"));
     let volume = wall.per_radian() * want;
@@ -10435,9 +10462,15 @@ fn reads_as(wall: VaseWall, width: f64, fault: VaseFault, want: f64, turns: bool
     );
     assert!(s.findings.list.is_empty(), "{case}: {:?}", s.findings.list);
     assert_eq!(turned(&s) > 0, turns, "{case}: {:?}", s.notes);
+    s
 }
 
-const VASE_WALLS: [VaseWall; 3] = [VaseWall::Turned, VaseWall::Net, VaseWall::Ball];
+const VASE_WALLS: [VaseWall; 4] = [
+    VaseWall::Turned,
+    VaseWall::Net,
+    VaseWall::NetBack,
+    VaseWall::Ball,
+];
 
 /// #34147: the narrow half vase whose curved face has its loop, or its `same_sense`, written
 /// the wrong way round is still the narrow half vase, its curved face turned over (the pin's
@@ -10447,9 +10480,12 @@ const VASE_WALLS: [VaseWall; 3] = [VaseWall::Turned, VaseWall::Net, VaseWall::Ba
 fn a_narrow_face_between_two_poles_written_the_wrong_way_round_is_still_turned_over() {
     for wall in VASE_WALLS {
         for width in [0.2, 1.2, 3.0] {
-            for fault in [VaseFault::Loop, VaseFault::Sense] {
-                reads_as(wall, width, fault, width, true);
-            }
+            // the bound: the flats show it, and that one face is all that is turned
+            let s = reads_as(wall, width, VaseFault::Loop, width, true);
+            assert_eq!((turned(&s), narrower(&s)), (1, None), "{:?}", s.notes);
+            // `same_sense`: as good a file of the rest of the turn, inside out
+            let s = reads_as(wall, width, VaseFault::Sense, width, true);
+            assert_eq!((turned(&s), narrower(&s)), (1, Some(true)), "{:?}", s.notes);
         }
     }
 }
@@ -10461,7 +10497,8 @@ fn a_narrow_face_between_two_poles_written_the_wrong_way_round_is_still_turned_o
 fn a_wide_face_between_two_poles_with_its_loop_the_wrong_way_round_stays_wide() {
     for wall in VASE_WALLS {
         for width in [PI + 1e-3, 4.7, 6.2] {
-            reads_as(wall, width, VaseFault::Loop, width, true);
+            let s = reads_as(wall, width, VaseFault::Loop, width, true);
+            assert_eq!((turned(&s), narrower(&s)), (1, None), "{:?}", s.notes);
         }
     }
 }
@@ -10471,7 +10508,8 @@ fn a_wide_face_between_two_poles_with_its_loop_the_wrong_way_round_stays_wide() 
 fn a_right_face_between_two_poles_keeps_its_width_on_every_wall() {
     for wall in VASE_WALLS {
         for width in [0.2, 1.2, 3.0, PI, 3.2, 4.7, 6.2] {
-            reads_as(wall, width, VaseFault::None, width, false);
+            let s = reads_as(wall, width, VaseFault::None, width, false);
+            assert_eq!(narrower(&s), None, "{:?}", s.notes);
         }
     }
 }
@@ -10482,7 +10520,8 @@ fn a_right_face_between_two_poles_keeps_its_width_on_every_wall() {
 fn flats_whose_own_loops_are_wrong_settle_no_face_between_two_poles() {
     for wall in VASE_WALLS {
         for width in [1.2, 3.0] {
-            reads_as(wall, width, VaseFault::Loops, width, true);
+            let s = reads_as(wall, width, VaseFault::Loops, width, true);
+            assert_eq!(narrower(&s), Some(true), "{:?}", s.notes);
         }
     }
 }
@@ -10496,39 +10535,148 @@ fn flats_whose_own_loops_are_wrong_settle_no_face_between_two_poles() {
 fn a_wide_half_vase_that_is_a_narrow_one_inside_out_is_read_narrow() {
     for wall in VASE_WALLS {
         for fault in [VaseFault::Sense, VaseFault::Loops] {
-            reads_as(wall, 4.7, fault, TAU - 4.7, true);
+            // the curved face stays as written: the note says that it is one of two readings
+            let s = reads_as(wall, 4.7, fault, TAU - 4.7, true);
+            assert_eq!(narrower(&s), Some(false), "{:?}", s.notes);
         }
     }
 }
 
+/// A block 40 wide about the origin with [`vase_on`] as its void, the void's shell `reversed`
+/// by its `ORIENTED_CLOSED_SHELL` or not, built; and its volume where the vase is `want` wide.
+fn vase_void(
+    wall: VaseWall,
+    width: f64,
+    fault: VaseFault,
+    reversed: bool,
+    want: f64,
+) -> (Built, f64) {
+    let mut w = W::default();
+    let none = &mut |_: &mut W, _: f64| Vec::new();
+    let outer = box_faces(&mut w, [-20.0; 3], [20.0; 3], BoxStyle::default(), none);
+    let outer = closed_shell(&mut w, &outer);
+    let inner = vase_on(&mut w, wall, width, fault);
+    let inner = closed_shell(&mut w, &inner);
+    let void = w.add(format!(
+        "ORIENTED_CLOSED_SHELL('',*,#{inner},{})",
+        b(!reversed)
+    ));
+    let solid = w.add(format!("BREP_WITH_VOIDS('',#{outer},(#{void}))"));
+    let s = try_built(&w.file(&[solid]))
+        .unwrap_or_else(|e| panic!("{wall:?} {width} {fault:?} {reversed}: {e}"));
+    (s, 64_000.0 - wall.per_radian() * want)
+}
+
 /// Row PF6038: a half vase as a void of a block, its shell written facing out of the vase (and
 /// so into the material, which its reversing `ORIENTED_CLOSED_SHELL` puts right) or, unreversed,
-/// the wrong way for a void, is the block less the vase at any width.
+/// the wrong way for a void, is the block less the vase at any width. So it is with both flats'
+/// bounds the wrong way round: they are wrong by themselves and say nothing of the curved face.
 #[test]
-fn a_right_half_vase_shaped_void_keeps_its_width() {
+fn a_half_vase_shaped_void_keeps_its_width_whatever_its_flats_bounds() {
     for wall in VASE_WALLS {
         for width in [1.2, 4.7] {
             for reversed in [true, false] {
-                let mut w = W::default();
-                let none = &mut |_: &mut W, _: f64| Vec::new();
-                let outer = box_faces(&mut w, [-20.0; 3], [20.0; 3], BoxStyle::default(), none);
-                let outer = closed_shell(&mut w, &outer);
-                let inner = vase_on(&mut w, wall, width, VaseFault::None);
-                let inner = closed_shell(&mut w, &inner);
-                let void = w.add(format!(
-                    "ORIENTED_CLOSED_SHELL('',*,#{inner},{})",
-                    b(!reversed)
-                ));
-                let solid = w.add(format!("BREP_WITH_VOIDS('',#{outer},(#{void}))"));
-                let case = format!("{wall:?} {width} {reversed}");
-                let s = try_built(&w.file(&[solid])).unwrap_or_else(|e| panic!("{case}: {e}"));
-                let want = 64_000.0 - wall.per_radian() * width;
+                for fault in [VaseFault::None, VaseFault::Flat, VaseFault::Flats] {
+                    let (s, want) = vase_void(wall, width, fault, reversed, width);
+                    let case = format!("{wall:?} {width} {reversed} {fault:?}");
+                    assert!(
+                        (vol(&s) - want).abs() < 1e-8 * want,
+                        "{case}: {} for {want}",
+                        vol(&s)
+                    );
+                    assert_eq!(narrower(&s), None, "{case}: {:?}", s.notes);
+                }
+            }
+        }
+    }
+}
+
+/// Row PF6038: a void's flats show no side, so one whose curved face alone has its bound the
+/// wrong way round, or whose every bound is, is taken as the narrower of the two it can be, and
+/// noted so, whether that turns the face over or not.
+#[test]
+fn a_contradictory_half_vase_shaped_void_is_the_narrower_and_says_so() {
+    for wall in VASE_WALLS {
+        for (width, narrow, turns) in [(1.2, 1.2, true), (4.7, TAU - 4.7, false)] {
+            for fault in [VaseFault::Loop, VaseFault::Loops] {
+                let (s, want) = vase_void(wall, width, fault, true, narrow);
+                let case = format!("{wall:?} {width} {fault:?}");
                 assert!(
                     (vol(&s) - want).abs() < 1e-8 * want,
                     "{case}: {} for {want}",
                     vol(&s)
                 );
+                assert_eq!(narrower(&s), Some(turns), "{case}: {:?}", s.notes);
             }
+        }
+    }
+}
+
+/// Faces of [`vase_on`] as an open sheet, built: the curved face, the flat at angle 0 and, where
+/// `both`, the other flat.
+fn vase_sheet(wall: VaseWall, width: f64, fault: VaseFault, both: bool) -> Built {
+    let mut w = W::default();
+    let faces = vase_on(&mut w, wall, width, fault);
+    let faces = &faces[..if both { 3 } else { 2 }];
+    let open = w.add(format!("OPEN_SHELL('',({}))", list(faces)));
+    let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{open}))"));
+    try_built(&w.file(&[model])).unwrap_or_else(|e| panic!("{wall:?} {width} {fault:?}: {e}"))
+}
+
+/// How wide the curved face of a [`vase_sheet`] on the ball reads: its area is `2 r^2` a radian,
+/// and a flat is half a disk.
+fn ball_sheet_width(s: &Built, flats: f64) -> f64 {
+    (sheet_area(s) - flats * 50.0 * PI) / 200.0
+}
+
+/// Row PF6038: an open sheet of a ball's lune and the flats beside it, a flat's bound written the
+/// wrong way round. That flat contradicts its own plane, so it alone is turned, and the lune
+/// stays as wide as it is written. So too with both flats, which close the shell.
+#[test]
+fn a_flat_wrong_by_itself_turns_no_lune_of_a_sheet() {
+    for width in [1.2, 4.7] {
+        for (fault, both, turns) in [
+            (VaseFault::None, false, 0),
+            (VaseFault::Flat, false, 1),
+            (VaseFault::Flat, true, 1),
+            (VaseFault::Flats, true, 2),
+        ] {
+            let s = vase_sheet(VaseWall::Ball, width, fault, both);
+            let got = ball_sheet_width(&s, if both { 2.0 } else { 1.0 });
+            let case = format!("{width} {fault:?} {both}");
+            assert!((got - width).abs() < 1e-7, "{case}: {got}");
+            assert_eq!(turned(&s), turns, "{case}: {:?}", s.notes);
+            assert_eq!(narrower(&s), None, "{case}: {:?}", s.notes);
+        }
+    }
+}
+
+/// Row PF6038: an open sheet whose lune alone has its bound the wrong way round: a right flat
+/// contradicts it and shows no side, so the narrower is taken, and noted so even where that is
+/// the face as written. With the other flat the `OPEN_SHELL` closes and is read as the solid it
+/// bounds: there the flats show the side, and the bound is put right at either width.
+#[test]
+fn a_lune_of_a_sheet_against_a_right_flat_is_the_narrower_and_says_so() {
+    for (width, want, turns) in [(1.2, 1.2, true), (4.7, TAU - 4.7, false)] {
+        let s = vase_sheet(VaseWall::Ball, width, VaseFault::Loop, false);
+        let got = ball_sheet_width(&s, 1.0);
+        assert!((got - want).abs() < 1e-7, "{width}: {got}");
+        assert_eq!(narrower(&s), Some(turns), "{width}: {:?}", s.notes);
+        let s = vase_sheet(VaseWall::Ball, width, VaseFault::Loop, true);
+        let got = ball_sheet_width(&s, 2.0);
+        assert!((got - width).abs() < 1e-7, "{width} closed: {got}");
+        assert_eq!((turned(&s), narrower(&s)), (1, None), "{:?}", s.notes);
+    }
+}
+
+/// Row PF6038: a solid whose two flats alone are written the wrong way round by their bounds
+/// keeps the width of its curved face.
+#[test]
+fn a_half_vase_whose_flats_are_both_wrong_by_their_bounds_keeps_its_width() {
+    for wall in VASE_WALLS {
+        for width in [1.2, 4.7] {
+            let s = reads_as(wall, width, VaseFault::Flats, width, true);
+            assert_eq!(narrower(&s), None, "{:?}", s.notes);
         }
     }
 }
