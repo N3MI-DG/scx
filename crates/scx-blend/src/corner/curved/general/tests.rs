@@ -210,6 +210,46 @@ fn a_station_does_not_follow_the_parameters_speed() {
     }
 }
 
+/// An edge hardly moving in its parameter at one end, and curved there (t2 review 1222bS):
+/// `(1e-5 t + t^2, 1e-3 t^2)` over the unit parameter. The offset's rate at the slow end is
+/// past `1e7`, which says nothing of where a target lies. One 0.1 ahead of the end's plane has
+/// its station 0.103 along, where `(T - C) . C'` falls through zero (at `t = 0.3209308975`,
+/// bisected apart, the lengths by Simpson's rule), from either end; one 0.1 behind that plane
+/// is off the edge; and one the plane itself holds, its offset growing from there, has another
+/// station 0.003 along, so from the slow end neither is taken.
+#[test]
+fn a_station_inside_an_edge_is_not_its_end() {
+    let bent = NurbsCurve::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        vec![[0.0, 0.0, 0.0], [5e-6, 0.0, 0.0], [1.000_01, 1e-3, 0.0]],
+        None,
+    )
+    .unwrap();
+    let curve = Curve::from(bent);
+    let t = tol();
+    let (ahead, back) = (
+        round(curve.clone(), [0.0, 1.0], true),
+        round(curve, [0.0, 1.0], false),
+    );
+    let over = |x: f64, y: f64| Point3::new(x, y, 0.0);
+    let near = |got: Along, want: f64| matches!(got, Along::At(d) if (d - want).abs() <= t);
+    let got = [
+        ahead.station(over(0.1, 3.0), t),
+        back.station(over(0.1, 3.0), t),
+        ahead.station(over(-0.1, -3.0), t),
+        back.station(over(-0.1, -3.0), t),
+        ahead.station(over(0.0, 3.0), t),
+        back.station(over(0.0, 3.0), t),
+    ];
+    let holds = near(got[0], 0.102_999_901_763)
+        && near(got[1], 0.897_010_598_232)
+        && got[2] == Along::Behind
+        && got[3] == Along::PastEnd
+        && got[4] == Along::Unresolved
+        && near(got[5], 0.997_010_775_368);
+    assert!(holds, "{got:?}");
+}
+
 /// A far-centred arc passing beside the coordinates' origin is read from its centre: its points'
 /// rounding is the centre's and the radius's, however small their own coordinates. At a radius
 /// of `1e9` that is within the resolution and the station is found; at `1e11` it is past it,
@@ -269,6 +309,38 @@ fn a_station_at_a_knot_reads_the_side_walked() {
     let over_second = Point3::new(3.0, 0.0, 0.0);
     let got = at(&round(curve, [0.0, 2.0], false), over_second);
     assert!((got - 1.0).abs() <= 2e-3 * t, "{got}");
+}
+
+/// The same bend, the target slightly to one side of the first leg's end (t2 review 1222bS).
+/// Past it the offset jumps at the bend from ahead of one leg's plane to behind the other's,
+/// and no plane square to the edge holds the target: opposite signs there are no station,
+/// however near. Short of it the first leg's own plane does.
+#[test]
+fn an_offset_that_jumps_at_a_bend_is_no_station() {
+    let bend = NurbsCurve::new(
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap(),
+        vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]],
+        None,
+    )
+    .unwrap();
+    let curve = Curve::from(bend);
+    let t = tol();
+    let (ahead, back) = (
+        round(curve.clone(), [0.0, 2.0], true),
+        round(curve, [0.0, 2.0], false),
+    );
+    for off in [1e-9, 1e-7, 1e-3] {
+        let past = Point3::new(1.0 + off, -2.0, 0.0);
+        let got = [ahead.station(past, t), back.station(past, t)];
+        assert_eq!(got, [Along::Unresolved; 2], "past by {off}");
+        let short = Point3::new(1.0 - off, -2.0, 0.0);
+        let (a, b) = (at(&ahead, short), at(&back, short));
+        assert!((a - (1.0 - off)).abs() <= 2e-3 * t, "short by {off}: {a}");
+        assert!(
+            (b - (1.0 + off)).abs() <= 2e-3 * t,
+            "short by {off}, back: {b}"
+        );
+    }
 }
 
 /// The sheet over the polyline `run` in `z = 0`, drawn up `z` by 1, its normal out of the
