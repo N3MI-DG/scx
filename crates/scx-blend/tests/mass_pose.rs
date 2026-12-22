@@ -22,12 +22,13 @@ use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, UseGeom};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
+use scx_num::cert::{Basis, Proofs};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::SurfaceKind;
 use scx_surface::blend::Section;
 
 fn mm(x: f64) -> Length {
@@ -251,6 +252,60 @@ fn an_exact_body_s_volume_states_no_gap() {
     for (what, b) in [("flat disc", b), ("tee", tee())] {
         let most = held(&b, what);
         assert!(most <= 1e-8, "{what} states {most:e}");
+    }
+}
+
+/// Each of the tee round's rails, on its own support: the use says itself how far it stands
+/// off, no other use or the edge speaking for it, and the figure is an estimate under Sample
+/// and a proof under Prove (row PF6788).
+#[test]
+fn the_tee_round_s_rails_record_their_gaps_on_their_own_supports() {
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let b = tee_round(proofs);
+        // a proved net is the finer: 1e-10 off, where rounding is under 1e-13
+        let shows = if matches!(proofs, Proofs::Prove) {
+            1e-11
+        } else {
+            1e-8
+        };
+        let mut rails = 0;
+        for e in b.edges() {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                continue;
+            };
+            let on = |u: &scx_brep::Use<'_>| SurfaceKind::of(u.face().surface());
+            if !e.uses().any(|u| on(&u) == SurfaceKind::Procedural) {
+                continue;
+            }
+            for u in e.uses().filter(|u| on(u) == SurfaceKind::Cylinder) {
+                let UseGeom::Pcurve { curve: pc, .. } = u.geom() else {
+                    panic!("{proofs:?}: {:?} has no pcurve", e.id());
+                };
+                let surface = u.face().surface();
+                let far = (0..=997_u32)
+                    .map(|i| interval.min() + interval.length() * f64::from(i) / 997.0)
+                    .map(|t| (surface.point(pc.point(t)) - curve.point(t)).length())
+                    .fold(0.0, f64::max);
+                let rec = u.bound().unwrap();
+                let what = format!("{proofs:?}: {:?} on {:?}", e.id(), u.face().id());
+                assert!(
+                    far > shows,
+                    "{what} stands {far:e} off, which tests nothing"
+                );
+                assert!(
+                    far <= rec.acc.length().mm(),
+                    "{what} stands {far:e} off, {rec:?}"
+                );
+                let certified = matches!(rec.basis, Basis::Certified(_));
+                assert_eq!(
+                    certified,
+                    matches!(proofs, Proofs::Prove),
+                    "{what}: {rec:?}"
+                );
+                rails += 1;
+            }
+        }
+        assert_eq!(rails, 4, "{proofs:?}");
     }
 }
 

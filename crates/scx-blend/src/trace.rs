@@ -390,6 +390,13 @@ impl Run {
         self.swapped
     }
 
+    /// The run as if its supports stood off their faces by `swapped` ([`Run::swapped`]).
+    #[cfg(test)]
+    pub(crate) const fn with_swapped(mut self, swapped: [Option<f64>; 2]) -> Self {
+        self.swapped = swapped;
+        self
+    }
+
     /// Per support, whether it is its face's own NURBS surface continued past the face's
     /// domain by the ruled tangent extension (row `PF1955`, the pin's G1R): the face's
     /// parameters are the support's, and the face's old boundary is a knot line of the
