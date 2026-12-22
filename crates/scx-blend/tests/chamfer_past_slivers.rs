@@ -99,7 +99,7 @@ fn a_window_chamfer_over_the_wall_s_top_takes_the_wedge_between_the_sides() {
 fn zz_probe() {
     for m in [0.2, 0.0, -0.2] {
         for cut_at in [CORNER_CUT_AT, WALL] {
-            for d in [2.8, 2.99, 3.0, 3.2, 4.0, 5.0, 8.0, 14.0] {
+            for d in [2.8_f64, 2.99, 3.0, 3.2, 4.0, 5.0, 8.0, 14.0] {
                 let b = wall_with_window(m, cut_at);
                 let e = [edge_at(&b, [0.0, 0.0, CEILING])];
                 // the wedge x + (z - 45) < d between the sides' planes, within the wall
