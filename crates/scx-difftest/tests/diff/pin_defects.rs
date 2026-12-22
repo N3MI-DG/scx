@@ -2488,6 +2488,7 @@ pub fn gu_intersect_two_planes() -> PinDefect<(V, V, V, V), TwoPlanes> {
             let c_len = len3(c);
             let parallel_band = (c_len - NO_LENGTH).abs() <= 1e-6 * NO_LENGTH;
             let ok_in = finite(&a) && finite(&b);
+            let past = !ok_in || products_overflow(&[a, b], &[]);
             if c_len < NO_LENGTH || parallel_band {
                 let sz = 1e-12 * (1.0 + biggest(&a).max(biggest(&b)));
                 let dh = half_gap(b, a);
@@ -2500,7 +2501,10 @@ pub fn gu_intersect_two_planes() -> PinDefect<(V, V, V, V), TwoPlanes> {
                     "Parallel"
                 };
                 match x {
-                    Some((label, _)) if *label == want => return Ok(()),
+                    Some((label, _)) if *label == want && past => return Ok(()),
+                    Some((label, _)) if *label == want => {
+                        return Err(format!("the pin disagrees on {want} planes in range"));
+                    }
                     Some((label, _)) if (near(d1) || near(d2)) && *label != "Line" => return Ok(()),
                     None if !ok_in => return Ok(()),
                     Some(("Line", _)) if parallel_band => {}
@@ -2510,10 +2514,15 @@ pub fn gu_intersect_two_planes() -> PinDefect<(V, V, V, V), TwoPlanes> {
             let Some(u) = dir3(c) else {
                 return Err(format!("the planes cross, not {x:?}"));
             };
+            if !past && c_len >= 1e-5 {
+                return Err(format!(
+                    "the pin disagrees on a line in range, sine {c_len:e}"
+                ));
+            }
             let mid = add3(half(a), half(b));
             let planes = [(a, m), (b, n), (mid, u)];
             let truth = gu_three_planes_truth(planes);
-            let may = !ok_in || truth.is_none() || products_overflow(&[a, b], &[]);
+            let may = past || truth.is_none();
             judge(x, may, truth, |(label, v), &(_, det)| {
                 if *label != "Line" || v.len() != 6 {
                     return Err(format!("the planes cross along a line, not {label}"));
