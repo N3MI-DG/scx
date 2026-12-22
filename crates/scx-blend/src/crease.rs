@@ -200,6 +200,7 @@ use crate::flat::{Flats, line_of};
 use crate::overflow::past_cap;
 use crate::region_writer::RegionError;
 use crate::room::{touched, went_to};
+use crate::swath::{Rim, Swath, Trace};
 use crate::trace::in_cusp;
 use crate::{
     Bend, BlendAsk, CornerKind, EndKind, InsertError, MadeFace, MadeFill, Overflow, Plan,
@@ -7687,6 +7688,60 @@ impl Continued {
         most <= -tol
     }
 
+    /// The wall's outward direction at `p` on it, in a plane square to its axis.
+    fn outward_at(&self, p: Point3) -> Vec3 {
+        match *self {
+            Self::Plane { normal, .. } => normal,
+            Self::Cone {
+                origin,
+                axis,
+                inside,
+                ..
+            } => {
+                let w = p - origin;
+                let out = w - axis * w.dot(axis);
+                let out = unit(out).unwrap_or(out);
+                if inside { out } else { -out }
+            }
+        }
+    }
+
+    /// The line or circle the wall cuts the plane of `swath` in (square to the axis, through
+    /// `on`), run along the edge `e` of the two; `None` where the wall is that plane, or the
+    /// edge is a point.
+    fn trace(
+        &self,
+        e: scx_brep::Edge<'_>,
+        swath: &Swath,
+        on: Point3,
+        across: Vec3,
+    ) -> Option<Trace> {
+        let (a, b) = (e.start().point(), e.end().point());
+        match *self {
+            Self::Plane { normal, .. } => {
+                if normal.cross(across).length() <= crate::fill_past_rim::SQUARE {
+                    return None;
+                }
+                swath.line(a, b)
+            }
+            Self::Cone {
+                origin,
+                axis,
+                radius,
+                tan,
+                ..
+            } => {
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    return None;
+                };
+                let h = (on - origin).dot(axis);
+                let mid = curve.point(0.5 * (interval.min() + interval.max()));
+                let closed = e.start().id() == e.end().id();
+                Some(swath.circle((origin + axis * h, radius + tan * h), [a, mid, b], closed))
+            }
+        }
+    }
+
     /// Whether the wall stands square to a face square to `axis`: a plane holding `axis`, a
     /// cylinder or cone about a line along it.
     fn square(&self, axis: Vec3) -> bool {
@@ -7699,16 +7754,21 @@ impl Continued {
 
 /// The walls that trim a concave turned round whose rail runs off its face (row PF2225, the
 /// pin's `concave_blend_walls_past`, #28050): on each of the round's faces that is a plane
-/// square to the axis, every other face across one of its edges whose surface, continued
-/// ([`Continued`]), the rail's circle reaches past. Each such wall is a plane square to the
-/// face or a cylinder about a line along the axis (row PF3042, the pin's #31695: a boss's
-/// foot running out over a round disc's rim) or a cone about one (row PF4580, the pin's
-/// #32764: the disc's wall leaning), the edge's circle lies wholly behind it (so the rim is
-/// convex and the round stands on the face where it starts), and the round is the whole ring
-/// less what lies past the walls, continued up into the void. As in the pin, the other
-/// foot may meet a wall continued (a cone leaning in over the face reaches the boss above
-/// it): what lies past the wall is taken off there too. `None` (refused as before) where a wall the rail reaches is not so, or no wall
-/// is reached.
+/// square to the axis, the other face across each edge the round reaches there. Reached is read
+/// from the edge itself, not from its neighbour's surface continued: some of the edge lies in
+/// the part of the face between the round's edge and its rail ([`Swath`]), whether the rail
+/// crosses it or passes wholly beyond it. A roof strip whose plane, continued, cuts the rail far
+/// from the strip ends nothing (row PF6346).
+///
+/// Each such wall is a plane square to the face or a cylinder about a line along the axis (row
+/// PF3042, the pin's #31695: a boss's foot running out over a round disc's rim) or a cone about
+/// one (row PF4580, the pin's #32764: the disc's wall leaning), the edge's circle lies wholly
+/// behind it (so the rim is convex and the round stands on the face where it starts), and what
+/// the wall, continued, cuts off the round lies past a real rim all along ([`rim_ends`]). The
+/// round is then the whole ring less what lies past the walls, continued up into the void. As
+/// in the pin, the other foot may meet a wall continued (a cone leaning in over the face reaches
+/// the boss above it): what lies past the wall is taken off there too. `None` (refused as
+/// before) where an edge reached is not so, or a neighbour is not read.
 ///
 /// The pin decides per rail end where its trace leaves the face, and tries the trimmed
 /// round first, then (on any failure) the untrimmed one; here the walls are read from the
@@ -7720,8 +7780,8 @@ fn fill_walls(body: &Brep, r: &Round, tol: f64) -> Option<Vec<FillWall>> {
         let c = t.centre + t.axis * (q - t.centre).dot(t.axis);
         (c, (q - c).length())
     };
-    // an arc's rail and edge are read between the arc's ends only (row PF6346): the rail's
-    // arc, and the edge's, turned through the sweep from the edge's start
+    // an arc's edge is read between the arc's ends only (row PF6346): turned through the sweep
+    // from its start
     let behind = |w: &Continued, q: Point3| {
         if t.whole {
             let (c, rho) = circle(q);
@@ -7740,6 +7800,13 @@ fn fill_walls(body: &Brep, r: &Round, tol: f64) -> Option<Vec<FillWall>> {
             continue;
         }
         let rail = r.start + r.feet.get(k).copied()?;
+        let swath = Swath::new(
+            circle(rail).0,
+            t.axis,
+            (r.start, rail),
+            (!t.whole).then_some(t.sweep),
+            tol,
+        )?;
         for u in face.uses() {
             let e = u.record().edge;
             if e == r.edge {
@@ -7757,26 +7824,74 @@ fn fill_walls(body: &Brep, r: &Round, tol: f64) -> Option<Vec<FillWall>> {
                 continue;
             }
             for g in edge.fins().map(|x| x.face) {
-                if g == *f || walls.iter().any(|w| w.face == g) {
+                if g == *f {
                     continue;
                 }
                 // a plane, or a cylinder or cone along the axis (the pin's #31695, #32764);
-                // any other face across: the rail must stay clear of its edge (not read)
-                let wall = Continued::of(body, g, t.axis);
-                if wall.is_some_and(|w| behind(&w, rail)) {
-                    continue;
-                }
-                let wall = wall?;
+                // any other face across is not read
+                let wall = Continued::of(body, g, t.axis)?;
+                let trace = wall.trace(edge, &swath, r.start, t.axis)?;
+                let met = match swath.met(&trace) {
+                    Rim::Clear => continue,
+                    Rim::Met(m) => m,
+                    Rim::Apart => return None,
+                };
                 if !wall.square(t.axis) || !behind(&wall, r.start) {
                     return None;
                 }
-                walls.push(FillWall { wall, face: g });
+                for (end, past) in met.past.into_iter().enumerate() {
+                    let Some(past) = past else { continue };
+                    let v = if end == 0 { edge.start() } else { edge.end() };
+                    let leaving = swath.leaving(&trace, end);
+                    if !rim_ends(body, *f, e, v.id(), (leaving, past), t.axis, tol)? {
+                        return None;
+                    }
+                }
+                if walls.iter().all(|w| w.face != g) {
+                    walls.push(FillWall { wall, face: g });
+                }
             }
         }
     }
     // an arc whose rail stays on its face between its ends has no wall: its region is turned
     // as any other's, beside a round of the plan that has (row PF6346)
     (!walls.is_empty() || !t.whole).then_some(walls)
+}
+
+/// Whether the rim `e` of face `f` ends at its vertex `v` where the face does: the line or
+/// circle it lies on, run on from `v` in the direction `leaving` as far as `past`, lies past
+/// the face across the rim's one next edge there, continued. So a wall continued beyond the end
+/// of its own rim takes off only what the next wall takes off too (or what the end face takes
+/// off, where the next edge is the round's end's). At a corner turned into the face (a valley in
+/// a roof) the wall continued would cut the round where the face runs on under it. `None` where
+/// the next edge or the face across it is not read.
+fn rim_ends(
+    body: &Brep,
+    f: FaceId,
+    e: EdgeId,
+    v: VertexId,
+    (leaving, past): (Vec3, Point3),
+    axis: Vec3,
+    tol: f64,
+) -> Option<bool> {
+    let mut nexts = body
+        .face(f)?
+        .uses()
+        .map(|u| u.record().edge)
+        .filter(|&u| u != e && body.edge(u).is_some_and(|x| x.ends().contains(&v)));
+    let (next, None) = (nexts.next()?, nexts.next()) else {
+        return None;
+    };
+    let mut across = body.edge(next)?.fins().map(|x| x.face).filter(|&g| g != f);
+    let (g, None) = (across.next()?, across.next()) else {
+        return None;
+    };
+    let wall = Continued::of(body, g, axis)?;
+    let at = body.vertex(v)?.point();
+    Some(
+        leaving.dot(wall.outward_at(at)) >= -crate::fill_past_rim::SQUARE
+            && !wall.behind(past, 0.0, axis, tol),
+    )
 }
 
 /// Row `PF4458`: the walls that trim a concave line round whose rail runs off its face

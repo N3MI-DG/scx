@@ -142584,3 +142584,20 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
   is built). slow-downs: `walled_fill` reads every link's section once on concave plans with a circle edge and no
   overflow (a closed form per rim edge): 4.2e4 of 6.9e7 instructions, +0.06%, on the 2 x 8 box at 0.6 (release, op
   only, Sample and Prove alike); a plan of lines reads none.
+
+### The rim itself is read (12-22, area-corner-overflow-4)
+
+- Fault: `fill_walls` took a neighbour of the round's face as a wall wherever its surface, continued, met the rail's
+  circle, wherever the rim itself was. On the 2 x 8 box rounded 1 under a roof flat at 11.2 to y = 3 and rising to
+  11.4 at y = 4, all of it over the rail (sqrt(117) = 10.817 at y = 0), the rising strip's plane continued passes
+  y = 0 at 10.6, over the foot and under the rail: the round was cut where nothing ends it.
+- Now (module `swath`): an edge of the face counts where some of it lies between the rounded edge's circle and the
+  rail's, over the sweep, whether the rail crosses it or passes wholly beyond it (the 2 x 2 box). The rim is read as
+  the line or circle its neighbour cuts the face's plane in, between its own ends; its meetings with the part are
+  closed forms.
+- What the wall, continued, cuts off must lie past a real rim: where the rim ends inside the part, its line or circle
+  runs on past the face across the next edge there (`rim_ends`). At a corner turned into the face (a roof's
+  valley), or where the line enters the part again apart from the rim, the walls do not describe what ends the
+  round, and it is not taken.
+- The same reading serves the whole rings (rows PF2225, PF3042, PF4580). Line rounds (`line_fill_walls`) already ask
+  for a rim along the whole edge.
