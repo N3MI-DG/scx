@@ -114,6 +114,12 @@ fn scalar<T: GnScalar>(x: f64) -> Ser<T> {
     Ser::constant(T::of(x))
 }
 
+/// `x` in the scalar's own arithmetic: products and quotients of the inputs are formed there,
+/// so an enclosure holds their exact values and not their rounded ones.
+fn exact<T: GnScalar>(x: T) -> Ser<T> {
+    Ser::constant(x)
+}
+
 fn vector<T: GnScalar>(v: Vec3) -> VSer<T> {
     VSer::constant(v.map(T::of))
 }
@@ -170,52 +176,56 @@ impl OnRim {
     /// The station at offset `t`: exact to rounding in `f64`, an enclosure over `t` in [`Ivl`].
     fn station<T: GnScalar>(&self, t: T) -> Option<Station<T>> {
         let (long, tr) = (Trunc::new(5, 0).ok()?, Trunc::new(4, 0).ok()?);
-        let (r, (sh, big)) = (self.r, self.sphere);
+        let (r, off, minor) = (T::of(self.r), T::of(self.flat.off), T::of(self.minor));
+        let (sh, big) = (T::of(self.sphere.0), T::of(self.sphere.1));
+        let (one, half) = (T::of(1.0), T::of(0.5));
         let mut x = Ser::constant(t);
         x.set(1, 0, T::of(1.0));
         // the rim's point
-        let rho2 = x
-            .mul(&x, long)
-            .add(&scalar(self.flat.off * self.flat.off), long);
+        let rho2 = x.mul(&x, long).add(&exact(off * off), long);
         let (rho, _) = root(&rho2, long)?;
         let h = rho.sub(&scalar(self.major), long);
-        let z2 = scalar(self.minor * self.minor).sub(&h.mul(&h, long), long);
+        let z2 = exact(minor * minor).sub(&h.mul(&h, long), long);
         let (z, _) = root(&z2, long)?;
-        let q = vector(self.flat.out * self.flat.off)
+        let q = vector(self.flat.out)
+            .times(&exact(off), long)
             .add(&vector(self.flat.along).times(&x, long), long)
-            .add(&vector(self.axis * self.up).times(&z, long), long);
+            .add(
+                &vector(self.axis).times(&z.scale(T::of(self.up), long), long),
+                long,
+            );
         let [qx, qy, qz] = &q.a;
         let dq = VSer {
             a: [rate(qx, tr), rate(qy, tr), rate(qz, tr)],
         };
         // the ball's direction from it, square to the rim
         let along = dq.times(&dq.dot(&dq, tr).inv_sqrt(tr).ok()?, tr);
-        let s = vector(self.axis * sh);
+        let s = vector(self.axis).times(&exact(sh), tr);
         let w = q.sub(&s, tr);
-        let k = scalar(big * big + 2.0 * big * r)
+        let k = exact(big * big + T::of(2.0) * big * r)
             .sub(&w.dot(&w, tr), tr)
-            .scale(T::of(0.5 / r), tr);
+            .scale(half / r, tr);
         let across = w.sub(&along.times(&w.dot(&along, tr), tr), tr);
         let il = across.dot(&across, tr).inv_sqrt(tr).ok()?;
         let e1 = across.times(&il, tr);
         let e2 = along.cross(&e1, tr);
         let cos = k.mul(&il, tr);
-        let (sin, _) = root(&scalar(1.0).sub(&cos.mul(&cos, tr), tr), tr)?;
+        let (sin, _) = root(&exact(one).sub(&cos.mul(&cos, tr), tr), tr)?;
         let u = e1
             .times(&cos, tr)
             .add(&e2.times(&sin.scale(T::of(self.branch), tr), tr), tr);
-        let c = q.add(&u.times(&scalar(r), tr), tr);
+        let c = q.add(&u.times(&exact(r), tr), tr);
         // its foot on the sphere, and the arc between
         let from = c.sub(&s, tr);
-        let foot = s.add(&from.times(&scalar(big / (big + r)), tr), tr);
+        let foot = s.add(&from.times(&exact(big / (big + r)), tr), tr);
         // the unit directions from the centre to the foot and to the rim, added
-        let sum = from.times(&scalar(-1.0 / (big + r)), tr).sub(&u, tr);
+        let sum = from.times(&exact(T::of(-1.0) / (big + r)), tr).sub(&u, tr);
         // |a + b|^2 = 2 (1 + a.b) = 4 w^2
         let (twice, inverse) = root(&sum.dot(&sum, tr), tr)?;
-        let weight = twice.scale(T::of(0.5), tr);
+        let weight = twice.scale(half, tr);
         let mid = c
             .times(&weight, tr)
-            .add(&sum.times(&inverse.scale(T::of(r), tr), tr), tr);
+            .add(&sum.times(&inverse.scale(r, tr), tr), tr);
         Some(Station {
             points: [foot, mid, q],
             weight,
@@ -317,7 +327,8 @@ impl OnRim {
     }
 
     /// The net over offsets `run` about `origin` (the tube circle's centre), within `within` of
-    /// the exact round; `None` where a span's conditions are not proved down to the narrowest.
+    /// the exact round, the rounding of its points moved to `origin` counted; `None` where a
+    /// span's conditions are not proved down to the narrowest, or that rounding alone is more.
     ///
     /// # Errors
     ///
@@ -330,6 +341,11 @@ impl OnRim {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<RimNet>, InsertError> {
+        // each span is held to what the move leaves of the promise
+        let share = (within - moved(origin)).next_down();
+        if share.is_nan() || share <= 0.0 {
+            return Ok(None);
+        }
         let narrowest = (run.max() - run.min()) * NARROWEST;
         let mut spans: Vec<Span> = Vec::new();
         let mut left = vec![[run.min(), run.max()]];
@@ -338,7 +354,7 @@ impl OnRim {
                 return Err(InsertError::Stopped);
             }
             budget.charge(1)?;
-            if let Some(s) = self.span(a, b).filter(|s| s.gap <= within) {
+            if let Some(s) = self.span(a, b).filter(|s| s.gap <= share) {
                 spans.push(s);
             } else if b - a <= narrowest {
                 return Ok(None);
@@ -348,7 +364,7 @@ impl OnRim {
                 left.push([a, m]);
             }
         }
-        Ok(assembled(&spans, origin))
+        Ok(assembled(&spans, origin).filter(|n| n.gap <= within))
     }
 }
 
@@ -359,6 +375,15 @@ const BETWEEN: f64 = 1e-9;
 fn value(v: &VSer<f64>, k: usize) -> Vec3 {
     let [x, y, z] = &v.a;
     Vec3::new(x.at(k, 0), y.at(k, 0), z.at(k, 0))
+}
+
+/// How far a net's points may stand off for being moved to `origin`: one rounding of a sum in
+/// each coordinate, the point's own size held in its span's gap.
+fn moved(origin: Point3) -> f64 {
+    let size = [origin.x, origin.y, origin.z]
+        .iter()
+        .fold(0.0_f64, |m, x| m.max(x.abs()));
+    4.0 * f64::EPSILON * size
 }
 
 /// The spans' net, about `origin`.
@@ -403,14 +428,140 @@ fn assembled(spans: &[Span], origin: Point3) -> Option<RimNet> {
         Some(Net::new(rows, 3, weights.clone()).ok()?),
     )
     .ok()?;
-    let size = [origin.x, origin.y, origin.z]
-        .iter()
-        .fold(0.0_f64, |m, x| m.max(x.abs()));
     Some(RimNet {
         surface: Arc::new(surface),
         rail: Arc::new(rail),
         ends,
-        gap: spans.iter().fold(0.0_f64, |m, s| m.max(s.gap)) + 4.0 * f64::EPSILON * size,
+        gap: spans.iter().fold(0.0_f64, |m, s| m.max(s.gap)) + moved(origin),
         speed: spans.iter().fold(0.0_f64, |m, s| m.max(s.speed)),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use scx_brep::FaceId;
+
+    use super::*;
+
+    /// Brett's groove (tube circle 12, tube 5, ball 10 at the centre) on the cube's face at 10.
+    fn rolled(r: f64, run: Extent1d) -> OnRim {
+        let g = Groove {
+            face: FaceId::from_raw(0),
+            centre: Point3::ORIGIN,
+            axis: Vec3::Z,
+            major: 12.0,
+            minor: 5.0,
+            ball: (Point3::ORIGIN, 10.0),
+        };
+        let flat = Flat {
+            off: 10.0,
+            out: Vec3::X,
+            along: Vec3::Y,
+        };
+        OnRim::new(&g, flat, r, 1.0, run).unwrap()
+    }
+
+    fn net(on: &OnRim, origin: Point3, run: Extent1d, within: f64) -> Option<RimNet> {
+        on.net(origin, run, within, &mut Budget::unlimited(), &Stop::new())
+            .unwrap()
+    }
+
+    /// The farthest the net's ball centre distances are off the ball's radius over the run: each
+    /// net point against the section circle about the centre at the same offset.
+    fn off_the_ball(on: &OnRim, n: &RimNet, origin: Point3, run: Extent1d) -> f64 {
+        let mut worst = 0.0_f64;
+        for i in 0..=200 {
+            let t = run.min() + (run.max() - run.min()) * f64::from(i) / 200.0;
+            let c = value(&on.station::<f64>(t).unwrap().centre, 0);
+            for j in 0..=8 {
+                let uv = [t, f64::from(j) / 8.0];
+                let p = n
+                    .surface
+                    .point(uv, [scx_nurbs::Approach::Above; 2])
+                    .unwrap();
+                let p = Point3::new(p[0], p[1], p[2]);
+                worst = worst.max((((p - origin) - c).length() - on.r).abs());
+            }
+        }
+        worst
+    }
+
+    /// The run nearly to the rim's corner (`sqrt 21` along the face, the round's limit 25/14),
+    /// at the origin and moved far off it: the stated gap keeps the promise and holds the net.
+    #[test]
+    fn a_net_near_the_limit_and_moved_keeps_its_promise() {
+        let y = 21.0_f64.sqrt() - 1e-3;
+        let run = Extent1d::new(-y, y).unwrap();
+        let on = rolled(1.785, run);
+        for origin in [
+            Point3::ORIGIN,
+            Point3::new(1_000.0, -20_000.0, 300.0),
+            Point3::new(-1.0e6, 3.0e5, 7.0),
+        ] {
+            for within in [2.5e-6, 1e-8] {
+                let n = net(&on, origin, run, within).unwrap();
+                assert!(n.gap <= within, "{origin:?}: {} past {within}", n.gap);
+                assert!(n.gap > moved(origin), "{origin:?}: the move is counted");
+                let off = off_the_ball(&on, &n, origin, run);
+                // the comparison's own rounding beside the move's
+                assert!(
+                    off <= n.gap + moved(origin),
+                    "{origin:?}: {off} past {}",
+                    n.gap
+                );
+            }
+        }
+    }
+
+    /// So far off that moving the points alone costs more than is promised: no net, where the
+    /// spans by themselves would have passed.
+    #[test]
+    fn a_move_past_the_promise_makes_no_net() {
+        let run = Extent1d::new(-1.0, 1.0).unwrap();
+        let on = rolled(1.1, run);
+        let within = 1e-9;
+        assert!(net(&on, Point3::ORIGIN, run, within).is_some());
+        let far = Point3::new(1.2e6, 0.0, 0.0);
+        assert!(moved(far) > within);
+        assert!(net(&on, far, run, within).is_none());
+    }
+
+    /// The enclosure holds the exact square of a distance one bit off a round number, whose
+    /// last bits a rounded square drops: `|q|^2 = off^2 + z^2` at offset 0 is
+    /// `2 major off + minor^2 - major^2`, linear in `off` and so exact here.
+    #[test]
+    fn the_station_encloses_its_inputs_squares() {
+        let g = Groove {
+            face: FaceId::from_raw(0),
+            centre: Point3::ORIGIN,
+            axis: Vec3::Z,
+            major: 2.0,
+            minor: 2.0,
+            ball: (Point3::ORIGIN, 0.5),
+        };
+        let off = 1.0 + f64::EPSILON;
+        let flat = Flat {
+            off,
+            out: Vec3::X,
+            along: Vec3::Y,
+        };
+        let c = OnRim {
+            flat,
+            axis: g.axis,
+            major: g.major,
+            minor: g.minor,
+            sphere: (0.0, 0.5),
+            r: 1.0,
+            up: 1.0,
+            branch: 1.0,
+        };
+        let s = c.station::<Ivl>(Ivl::from(0.0)).unwrap();
+        let q = &s.points[2].a;
+        let square = q[0].at(0, 0) * q[0].at(0, 0) + q[2].at(0, 0) * q[2].at(0, 0);
+        let exact = Ivl::from(4.0 * off);
+        assert!(square.lo <= exact.lo && exact.hi <= square.hi, "{square:?}");
+        assert!(square.lo < square.hi);
+    }
 }

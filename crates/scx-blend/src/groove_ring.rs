@@ -35,14 +35,14 @@ use scx_brep::{
     Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, LoopRecord, Origin,
     ShellId, UseGeom, VertexId, VertexRecord,
 };
-use scx_curve::{Circle, Curve, Curve2, Line2};
-use scx_num::budget::{Budget, Exhausted};
+use scx_curve::{Circle, Curve, Curve2, CurveError, Line2};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Basis, Reads, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::units::{Accuracy, Length};
+use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
@@ -55,7 +55,7 @@ use scx_surface::{
 use crate::crease_trim::Creased;
 use crate::groove_net::{Flat, OnRim, RimNet};
 use crate::groove_rim::Groove;
-use crate::{BlendAsk, InsertError, Plan, RollWhy};
+use crate::{BlendAsk, InsertError, Plan, RollWhy, TraceError};
 
 /// The surfaces' normals read from above in both directions.
 const ABOVE: [scx_nurbs::Approach; 2] = [scx_nurbs::Approach::Above, scx_nurbs::Approach::Above];
@@ -297,8 +297,16 @@ pub(crate) fn write(
         // continued and the sphere, in closed form
         let blend = match c.trace().and_then(|t| t.runs().first()) {
             Some(run) => run.blend().clone(),
-            None => rolled(body, plan, &groove, first, (r, ask.section), budget, cx)
-                .ok_or_else(|| bad.clone())?,
+            None => rolled(
+                body,
+                plan,
+                &groove,
+                first,
+                (r, ask.section),
+                budget,
+                (cx.doc.resolution(), cx.stop),
+            )?
+            .ok_or_else(|| bad.clone())?,
         };
         let mut w = Work {
             draft: &mut draft,
@@ -1130,7 +1138,11 @@ impl Work<'_, '_, '_> {
         for (s, point) in self.meets(&rail.curve, rail.over, *c.frame(), reach)? {
             let scx_curve::Inversion::Inside(f) = curve
                 .invert_within(point, Some(&interval), self.budget, self.cx.stop)
-                .map_err(|_| bad())?
+                .map_err(|e| match e {
+                    CurveError::Exhausted(x) => InsertError::Exhausted(x),
+                    CurveError::Stopped => InsertError::Stopped,
+                    _ => bad(),
+                })?
             else {
                 continue;
             };
@@ -1485,7 +1497,8 @@ fn past_the_rim(surface: &Surface, fbox: Extent2d, torus: &Surface) -> (Surface,
     }
 }
 
-/// The flat faces along `g`'s axis across its wall's edges, a NURBS one read as its plane.
+/// The flat faces along `g`'s axis across its wall's edges, a NURBS one read as its plane where
+/// the operation promotes geometry.
 fn flats(
     body: &Brep,
     g: &Groove,
@@ -1507,12 +1520,17 @@ fn flats(
         let Some(own) = body.face(f).map(scx_brep::Face::surface) else {
             continue;
         };
-        let read = match analytic_reading(own, cx.doc.resolution(), budget, cx.stop) {
-            Ok(r) => r,
-            Err(BooleanError::Exhausted { limit }) => return Err(Exhausted { limit }.into()),
-            Err(BooleanError::Cancelled) => return Err(InsertError::Stopped),
-            // not read as a plane: no flat, so not rolled on
-            Err(_) => None,
+        // With geometry promotion disabled (PF6194) only a face stored as a plane is flat.
+        let read = if cx.promotes() {
+            match analytic_reading(own, cx.doc.resolution(), budget, cx.stop) {
+                Ok(r) => r,
+                Err(BooleanError::Exhausted { limit }) => return Err(Exhausted { limit }.into()),
+                Err(BooleanError::Cancelled) => return Err(InsertError::Stopped),
+                // not read as a plane: no flat, so not rolled on
+                Err(_) => None,
+            }
+        } else {
+            None
         };
         let Surface::Plane(p) = read.as_ref().unwrap_or(own) else {
             continue;
@@ -1544,7 +1562,12 @@ fn middle(body: &Brep, e: EdgeId) -> Option<Point3> {
 }
 
 /// The definition of `g`'s round of radius `r` along the edge `e`, a circle: the ball between
-/// the wall and the sphere, its feet on the two contact circles over the edge's own angles.
+/// the wall and the sphere, its feet on the two contact circles over the edge's own angles;
+/// `None` where they do not give one.
+///
+/// # Errors
+///
+/// [`InsertError::Exhausted`], [`InsertError::Stopped`]: never taken for a shape not built.
 fn rolled(
     body: &Brep,
     plan: &Plan,
@@ -1552,38 +1575,54 @@ fn rolled(
     e: EdgeId,
     (r, section): (f64, Section),
     budget: &mut Budget,
-    cx: &Cx<'_>,
-) -> Option<Blend> {
-    let EdgeShape::Curve { curve, interval } = body.edge(e)?.shape() else {
-        return None;
+    (res, stop): (Resolution, &Stop),
+) -> Result<Option<Blend>, InsertError> {
+    let Some(EdgeShape::Curve { curve, interval }) = body.edge(e).map(scx_brep::Edge::shape) else {
+        return Ok(None);
     };
     let Curve::Circle(c) = curve else {
-        return None;
+        return Ok(None);
     };
-    let m = Meridian::of(g, r, middle(body, e)?)?;
-    let reading = crate::chain::read(body, e, interval.min(), budget, cx.stop).ok()?;
-    let (sides, _) = crate::chain::decide_sides(body, e, &reading, r).ok()?;
+    let Some(m) = middle(body, e).and_then(|p| Meridian::of(g, r, p)) else {
+        return Ok(None);
+    };
+    let reading = match crate::chain::read(body, e, interval.min(), budget, stop) {
+        Ok(x) => x,
+        Err(TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+        Err(TraceError::Stopped) => return Err(InsertError::Stopped),
+        Err(_) => return Ok(None),
+    };
+    let Ok((sides, _)) = crate::chain::decide_sides(body, e, &reading, r) else {
+        return Ok(None);
+    };
     let mut supports = Vec::with_capacity(2);
     for (f, side) in reading.faces.into_iter().zip(sides) {
-        let own = body.face(f)?.surface();
+        let Some(own) = body.face(f).map(scx_brep::Face::surface) else {
+            return Ok(None);
+        };
         let foot = if f == g.face { m.wall } else { m.ball };
-        let at = Frame::new(
+        let Some(rail) = Frame::new(
             g.centre + g.axis * foot[1],
             Vec3::from(c.frame().z()),
             Vec3::from(c.frame().x()),
-        )?;
-        let rail = Curve::Circle(Circle::new(at, Length::from_mm(foot[0]), c.sense()).ok()?);
-        let on = fit_pcurve(
-            &rail,
+        )
+        .and_then(|at| Circle::new(at, Length::from_mm(foot[0]), c.sense()).ok()) else {
+            return Ok(None);
+        };
+        let on = match fit_pcurve(
+            &Curve::Circle(rail),
             own,
             *interval,
-            PcurveAim::within(cx.doc.resolution().approx().mm()),
-            cx.doc.resolution(),
+            PcurveAim::within(res.approx().mm()),
+            res,
             budget,
-            cx.stop,
-        )
-        .ok()?
-        .curve();
+            stop,
+        ) {
+            Ok(fit) => fit.curve(),
+            Err(PcurveFitError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(PcurveFitError::Stopped) => return Err(InsertError::Stopped),
+            Err(_) => return Ok(None),
+        };
         let read = plan.surface_of(f, own);
         supports.push(if read == own {
             Support::new(Arc::new(own.clone()), side, on)
@@ -1591,9 +1630,11 @@ fn rolled(
             Support::standing_for(Arc::new(own.clone()), side, on, Arc::new(read.clone()))
         });
     }
-    let supports = <[Support; 2]>::try_from(supports).ok()?;
+    let Ok(supports) = <[Support; 2]>::try_from(supports) else {
+        return Ok(None);
+    };
     let size = scx_surface::blend::Size::Constant(Length::from_mm(r));
-    Blend::new(supports, curve.clone(), size, section).ok()
+    Ok(Blend::new(supports, curve.clone(), size, section).ok())
 }
 
 /// The definition of a face the ball rolls on the sphere and on the wall's rim at the face

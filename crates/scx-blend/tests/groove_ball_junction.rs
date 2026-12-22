@@ -58,16 +58,22 @@ fn body() -> Brep {
 /// [`body`] with the ball's seam turned `deg` about z, which cuts each junction circle in two
 /// at the groove's own seam.
 fn body_seamed(deg: f64) -> Brep {
+    body_at(Point3::ORIGIN, deg)
+}
+
+/// [`body_seamed`], its centre at `c`.
+fn body_at(c: Point3, deg: f64) -> Brep {
     let doc = Document::default();
-    let at = |z: f64| Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
-    let cube_at = Frame::new(Point3::new(-10.0, -10.0, -10.0), Vec3::Z, Vec3::X).unwrap();
+    let at = |z: f64| Frame::new(c + Vec3::Z * z, Vec3::Z, Vec3::X).unwrap();
+    let corner = c - Vec3::new(10.0, 10.0, 10.0);
+    let cube_at = Frame::new(corner, Vec3::Z, Vec3::X).unwrap();
     let cube = made::block(&cube_at, [mm(20.0); 3], &doc).unwrap().body;
     let cyl = made::cylinder(&at(-11.0), mm(11.0), mm(22.0), &doc)
         .unwrap()
         .body;
     let ring = made::torus(&at(0.0), mm(12.0), mm(5.0), &doc).unwrap().body;
     let (y, x) = scx_num::fmath::sin_cos(deg.to_radians());
-    let turned = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::new(x, y, 0.0)).unwrap();
+    let turned = Frame::new(c, Vec3::Z, Vec3::new(x, y, 0.0)).unwrap();
     let ball = made::sphere(&turned, mm(10.0), &doc).unwrap().body;
     let waist = op(&cube, &cyl, BooleanOp::Intersect);
     op(
@@ -448,4 +454,124 @@ fn a_groove_pick_leaves_another_chains_edge_to_its_own_rule() {
         ),
         "{e:?}"
     );
+}
+
+/// The body with only one of the cube's four upper flat sides a NURBS face, on its plane; the
+/// ball, the groove and the rest as made.
+fn one_nurbs_flat() -> Brep {
+    let b = body();
+    let side: Vec<_> = b
+        .faces()
+        .filter(|f| {
+            matches!(f.surface(), Surface::Plane(_))
+                && f.uses().all(|u| {
+                    let e = u.edge();
+                    [e.start(), e.end()]
+                        .iter()
+                        .all(|v| (v.point().x - 10.0).abs() < 1e-6 && v.point().z > 0.0)
+                })
+        })
+        .map(|f| f.id())
+        .collect();
+    assert_eq!(side.len(), 1);
+    let twin = scx_bodyq::nurbs_twin_of(&b, &side).unwrap();
+    assert_eq!(twin.rewritten.len(), 1);
+    twin.body
+}
+
+/// Only a flat side is a NURBS face. Read as its plane where the operation promotes geometry:
+/// the body of the plane sides. With promotion disabled it is no flat, so the rim there is not
+/// rolled on: the round past it is refused, in either proof mode.
+#[test]
+fn a_nurbs_flat_is_rolled_on_only_where_geometry_is_promoted() {
+    let b = one_nurbs_flat();
+    let base = volume(&b);
+    let ask = |r| BlendAsk {
+        edges: upper(&b, true),
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let at = |disabled: bool, r: f64| {
+            let doc = Document::default();
+            let settings = Settings::new()
+                .with_proofs(proofs)
+                .with_geometry_promotion_disabled(disabled);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            blend_with(&b, &[ask(r)], &BlendOptions::default(), &mut cx).map(|x| x.done.body)
+        };
+        let got = at(false, 1.1).unwrap_or_else(|e| panic!("{proofs:?}: {e:?}"));
+        full_clean(&got);
+        let v = volume(&got) - base;
+        assert!((v - 11.730_144_982).abs() < 5e-5, "{proofs:?}: adds {v}");
+        let e = at(true, 1.1).unwrap_err();
+        assert!(
+            matches!(
+                e,
+                InsertError::TooLarge { .. }
+                    | InsertError::Unrolled {
+                        why: RollWhy::Concave,
+                        ..
+                    }
+            ),
+            "{proofs:?}: {e:?}"
+        );
+    }
+}
+
+/// A budget spent anywhere in the round past the rim, the fits of its definition included, is
+/// answered as spent: never as a shape that does not build, nor as a size too large.
+#[test]
+fn a_spent_budget_past_the_rim_is_said_so() {
+    let b = body();
+    let ask = [BlendAsk {
+        edges: upper(&b, true),
+        size: Size::Radius(mm(1.1)),
+        section: Section::Circle,
+    }];
+    let doc = Document::default();
+    let run = |limit: Option<u64>| {
+        let settings = match limit {
+            Some(l) => Settings::new().with_budget(l),
+            None => Settings::new(),
+        };
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        blend_with(&b, &ask, &BlendOptions::default(), &mut cx).map(|x| x.done.report.work)
+    };
+    let whole = run(None).unwrap();
+    let mut spent = 0;
+    for k in 0..48 {
+        match run(Some(whole * k / 48)) {
+            Ok(_) => {}
+            Err(InsertError::Exhausted(_)) => spent += 1,
+            Err(e) => panic!("{k}/48 of {whole}: {e:?}"),
+        }
+    }
+    assert!(spent > 24, "{spent} of 48 ran out");
+}
+
+/// The whole part made far from the origin: the same round.
+#[test]
+fn a_part_far_from_the_origin_is_rounded_the_same() {
+    let c = Point3::new(1_000.0, -2_000.0, 300.0);
+    let b = body_at(c, 0.0);
+    let edges: Vec<EdgeId> = b
+        .edges()
+        .filter(|e| {
+            let on = |pick: fn(&Surface) -> bool| {
+                e.fins()
+                    .any(|f| b.face(f.face).is_some_and(|f| pick(f.surface())))
+            };
+            on(|s| matches!(s, Surface::Sphere(_)))
+                && on(|s| matches!(s, Surface::Torus(_)))
+                && e.start().point().z > c.z
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    let got = round(&b, edges, 1.5, Proofs::Sample).unwrap();
+    full_clean(&got);
+    let v = volume(&got) - volume(&b);
+    assert!((v - 22.969_412_883).abs() < 5e-5, "adds {v}");
 }
