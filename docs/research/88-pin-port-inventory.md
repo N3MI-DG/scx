@@ -142176,3 +142176,25 @@ searched kinds. The boxes are `Extent2d` and `Extent3d`, whose empty box is no b
 - Tests: scx-planar `conic_held.rs` (a line at eight weights, out and back, a triangle's area), `nurbs_segments.rs` (a straight span whose
   control is its joint: order, pick and cut, both ways round), `tidy.rs`, `recognition.rs`; scx-make `loft/free.rs`.
 - sampled: none. retries: none. slow-downs: one exact orientation test per conic, not measured.
+
+
+## PF6560 as built, part 2 (2026-12-22): a conic nearly on its chord
+
+- A `Segment::Ellipse` keeps its arc by its two ends and reads their angles back. On a thin ellipse a last bit across it turns the angle
+  by the axes' ratio more than its share along it: a chord of 180 mm with its control 2e-10 off, weight 0.99, ended 1.7e-5 inside its end;
+  1e6 out, control 1e-6 off, 8.7e-4 from it. The pin keeps its `Seg2::Conic` and ends where it was given.
+- `segment::ellipse_of`: the ellipse is kept only where each end, bounded on its own and rounded outward, is placed: the point at the angle
+  read (the far end's with the sweep's rounding) is at the end, and from the angle meant to the angle read the arc moves by no more than
+  `|E'| d + major d^2 / 2`. Both within 16 roundings of the ellipse's largest coordinate (a dozen steps lead from the control points to the
+  point read back; over 72,000 ends of random arcs, a probe, the most seen on axes up to 3 to 1 is 9), and twice what an end was moved. Else the rational
+  form, exact, as the pin's.
+- Seen on those arcs: with axes 10 to 1 up to 15 roundings, 30 to 1 up to 41, 100 to 1 up to 110 at an end half way between the axes, few at
+  the axes' own ends. So a quarter ellipse stays one however flat, and an arc of a flat one that ends between its axes is often held as its
+  rational form where it was an ellipse.
+- An end at a tip fixes its angle only to the square root of its rounding, so between its ends the arc's parameter may slide so far along the
+  curve (2e-14 seen halfway along 0.018 mm); its points stay on it.
+- Left: an ellipse kept is cut and joined (`Segment::part`, `with_end`) by the same reading, unbounded: an end moved 2.5e-7 at a join may
+  read back 1e-5 off on an ellipse 50 to 1.
+- Tests: scx-planar `conic_held.rs`: 7770 controls off the chord by 1e-16 to 100 times the scale, both ways round; the two cases above;
+  arcs that start, end or turn by a tip of ellipses down to 1e-8 thin; a thin conic joined across a gap and cut.
+- sampled: none. retries: none. slow-downs: two enclosed points a conic below weight 1, not measured.

@@ -99,7 +99,8 @@ pub enum Segment {
     /// weight above [`MIN_CONIC_WEIGHT`] but 1. Above 1 a hyperbola's arc, always held so.
     /// Below 1 an ellipse's arc: [`Segment::conic`] holds it so only where it cannot certify
     /// the ellipse's axes ([`crate::conic_ellipse`] refuses: the weight within its margin of
-    /// 1, the control points in line, or the construction's rounding not bounded), and
+    /// 1, the control points in line, or the construction's rounding not bounded) or
+    /// where the ellipse is too thin for its ends to place the arc on it, and
     /// [`Segment::rational`] (parts and
     /// trims of a held conic) keeps it so; elsewhere an ellipse arc is a
     /// [`Segment::Ellipse`], but nothing stops a caller of [`Segment::rational`] holding a
@@ -332,7 +333,8 @@ impl Segment {
     /// `weight` (end weights 1: the pin's `Seg2::Conic`), as the one segment kind that holds
     /// it: below 1 the arc of the ellipse it is ([`crate::conic_ellipse`]'s exact construction,
     /// which certifies its own rounding) where that certifies, else the [`Segment::Conic`]
-    /// (an ellipse too near a parabola, or whose axes' rounding is not bounded); exactly 1
+    /// (an ellipse too near a parabola, or whose axes' rounding is not bounded, or so thin that
+    /// the arc read back from its two ends would not end at them); exactly 1
     /// the parabola raised to its [`Segment::Cubic`]; above 1 the [`Segment::Conic`].
     ///
     /// Where `apex` lies on the chord, between the ends or at one, the conic is the straight run
@@ -373,25 +375,17 @@ impl Segment {
                 .all(|p| p.x.is_finite() && p.y.is_finite());
             return finite.then(|| Self::parabola(start, apex, end));
         }
-        let Some(arc) = crate::conic_ellipse(a, apex, b, weight) else {
+        let ellipse = crate::conic_ellipse(a, apex, b, weight)
+            .and_then(|arc| ellipse_of(&arc, [a, b], [start, end]));
+        let Some(ellipse) = ellipse else {
             // below 1 an ellipse's arc whose axes are not certified (the weight within
-            // `conic_ellipse`'s margin of 1, or its rounding unbounded): held as the rational
-            // form it is, exactly, as the pin keeps its `Seg2::Conic` (PF1614). Chosen by
-            // what the certificate decides, not a retry: nothing is attempted again.
+            // `conic_ellipse`'s margin of 1, or its rounding unbounded), or one so thin that its
+            // ends do not say closely enough where on it they are: held as the rational form it
+            // is, exactly, as the pin keeps its `Seg2::Conic` (PF1614). Chosen by what the
+            // certificates decide, not a retry: nothing is attempted again.
             return Self::rational(start, apex, end, weight);
         };
-        let sense = if arc.end > arc.start {
-            Sense::Forward
-        } else {
-            Sense::Reversed
-        };
-        Some(Self::ellipse(
-            arc.centre,
-            arc.major,
-            arc.ratio,
-            [start, end],
-            sense,
-        ))
+        Some(ellipse)
     }
 
     /// The conic arc from `start` through the control point `apex` to `end` of middle weight
@@ -1007,4 +1001,63 @@ fn on_chord([a, apex, b]: [Point2; 3]) -> bool {
         && between(a.x, apex.x, b.x)
         && between(a.y, apex.y, b.y)
         && orient2d(a, apex, b).is_eq()
+}
+
+/// The arc `arc`, worked out from a conic with its ends at `controls`, as the [`Segment::Ellipse`]
+/// between `ends`, those ends or where they were moved to; `None` where the ellipse is not known to
+/// end there.
+///
+/// A [`Segment::Ellipse`] keeps its two ends and reads their angles back from them. On a thin ellipse
+/// a last bit across it turns an angle by far more than its share along it, so the arc may stop short
+/// of its end or run past it. Each end is bounded on its own, everything rounded outward:
+///
+/// - the point the arc has there, at the angle read (the second end's the first's and the sweep's
+///   together), is at its end;
+/// - from the angle meant to the angle read, `d` apart, whole turns out of both ends alike, the
+///   ellipse moves by no more than `|E'| d + major d^2 / 2`, `E'` its derivative at the angle read
+///   and `major` the most its second one comes to. Near a tip, where `|E'|` is little, the second
+///   term is how far the arc may go round the tip and past its end.
+///
+/// Both within what is known of the end: the rounding of the dozen steps from the control points to
+/// the point read back, each of a number no larger than the ellipse's own coordinates, and, where the
+/// end was moved, twice that: the angle of a point off an ellipse is not its nearest point's.
+fn ellipse_of(
+    arc: &crate::DirectedEllipseArc,
+    controls: [Point2; 2],
+    ends: [Point2; 2],
+) -> Option<Segment> {
+    use crate::cert::{IP, Iv};
+    use crate::general::Param;
+    use scx_num::interval::Ivl;
+    use scx_num::trig::Trig;
+    let sense = if arc.end > arc.start {
+        Sense::Forward
+    } else {
+        Sense::Reversed
+    };
+    let held = Segment::ellipse(arc.centre, arc.major, arc.ratio, ends, sense);
+    let param = Param::of(&held);
+    let Param::Conic { phi0, sweep, .. } = param else {
+        return None;
+    };
+    let reach = arc.major.length() + arc.centre.x.abs().max(arc.centre.y.abs());
+    let rounding = 16.0 * f64::EPSILON * reach;
+    let major = IP::exact(arc.major.to_point()).norm2().sqrt();
+    let turn = core::f64::consts::TAU;
+    let turns = ((phi0.hi() - arc.start) / turn).round();
+    // 2 pi is `TAU` and 2.449e-16.
+    let whole = Iv::exact(turns * turn) + Iv::exact(turns) * Iv(Ivl::new(2.4e-16, 2.5e-16));
+    let placed = |i: usize, s: f64, read: Iv, meant: f64| {
+        let (Some(&control), Some(&end)) = (controls.get(i), ends.get(i)) else {
+            return false;
+        };
+        let known = 2.0 * control.distance(end) + rounding;
+        let off = param.point(Iv::exact(s)).sub(IP::exact(end)).norm2().sqrt();
+        let d = Iv::exact((read - Iv::exact(meant) - whole).0.mag());
+        let (sin, cos) = Trig::sin_cos(read.0);
+        let speed = major * (Iv(sin).sq() + (Iv(cos) * Iv::exact(arc.ratio)).sq()).sqrt();
+        let moved = speed * d + major * d.sq() * Iv::exact(0.5);
+        off.hi() <= known && moved.hi() <= known
+    };
+    (placed(0, 0.0, phi0, arc.start) && placed(1, 1.0, phi0 + sweep, arc.end)).then_some(held)
 }
