@@ -1090,7 +1090,9 @@ fn march_piece(
     // boundary hands the leg over ([`super::Leg::handed`]): as above, the roll-on past its exit
     // carries the kept rail on to the join
     let handed = pick(&leg.exits, swap).is_some() && leg.handed;
-    // row PF4949: the stall past the end face, the rolled-on rail off across it
+    // row PF4949: a stall once the rolled-on rail is off its face. Whether it left across the
+    // end face, and whether the kept rail reached that face, is judged once the piece's leaves
+    // are read (`crate::plan`'s `cut_short`), as for any piece ended on that exit
     let ran_out = at.cut.is_some() && leg.out && pick(&leg.exits, swap).is_some();
     let reached = (leg.reached == limit || led_out || handed || ran_out) && kept_on;
     if (leg.out && !ran_out) || (if free { !left } else { !reached }) {

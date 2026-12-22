@@ -380,6 +380,48 @@ pub(crate) fn crossing(
     Retried { value, retried }
 }
 
+/// Row `PF4949`: whether rail `k` of `run`, run out at end `end` (vertex `v`), meets end face
+/// `f` between the rail's other end and where its trace stopped: the crossing the end is cut at
+/// ([`crossing`], read as [`crate::geom`] reads it), which looks as far inside the vertex as
+/// the trace ran past it and so, of a trace that stopped short of the vertex, past its stop. A
+/// rail that only comes nearest its side edge, or crosses its line past the far end, is not cut.
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+pub(crate) fn cut_on_trace(
+    body: &Brep,
+    run: &Run,
+    k: usize,
+    (f, v, end): (FaceId, VertexId, usize),
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let tv = match body.edge(run.edge()).map(scx_brep::Edge::shape) {
+        Some(EdgeShape::Curve { interval, .. }) if end == 0 => interval.min(),
+        Some(EdgeShape::Curve { interval, .. }) => interval.max(),
+        _ => return Ok(false),
+    };
+    let (Some(TraceEnd::RunsOut { t: reached }), Some(&inner)) = (
+        run.ends().get(k).and_then(|e| e.get(end)).copied(),
+        run.rails().get(k).and_then(|r| r.get(1 - end)),
+    ) else {
+        return Ok(false);
+    };
+    let reach = 4.0 * tol + run.bound();
+    let ts = [tv, reached, inner];
+    // a proof owed here is recorded by the end's own reading of the same crossing
+    match crossing(body, run, k, f, v, ts, reach, false, budget, stop).value {
+        Ok((t, _)) => Ok(inner.min(reached) <= t && t <= inner.max(reached)),
+        Err(Missed::Exhausted(x)) => Err(TraceError::Exhausted(x)),
+        Err(Missed::Stopped) => Err(TraceError::Stopped),
+        Err(Missed::NoCrossing | Missed::Unread | Missed::Crest(_) | Missed::PastFar(_)) => {
+            Ok(false)
+        }
+    }
+}
+
 /// Side edge `x` at `v` and the pieces that continue it across seams' vertices
 /// ([`crate::chain::side_chain`]), in order from `v`, with the last piece's far vertex: the
 /// pin's `side_edge_pieces` walked from the End's own vertex (#32020, row PF4831). Just `x`
