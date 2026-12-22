@@ -297,6 +297,7 @@ mod removal_reach;
 mod remove_nurbs;
 mod removed_carried;
 mod rib_top_round;
+mod ridge_bend;
 mod ridge_crossing;
 mod ridge_mitre_check;
 mod rim_blend_by_a_wall;

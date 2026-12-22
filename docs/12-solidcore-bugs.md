@@ -36,6 +36,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`lone-bend-near-axis-refused-or-short`](#lone-bend-near-axis-refused-or-short): a section within about 1.5e-5 of a lone bend's axis is refused, and a tip past the axis wider than the zone is built up to 1.1e-4 short.
 - [`sector-sweep-depends-on-start`](#sector-sweep-depends-on-start): a bar swept round a 296 to 302 degree sector, the path started in the middle of its arc, builds about 2 short; started at a corner it is refused.
 - [`constant-law-corner-coons-patch`](#constant-law-corner-coons-patch): three rounds by constant radius laws at a block's corner meet in a Coons patch, not the corner ball.
+- [`convex-nxn-patch-creased-at-its-rounds`](#convex-nxn-patch-creased-at-its-rounds): six rounds at one vertex, three convex and three concave, meet a corner patch that leaves every round at up to 6.5 degrees, not tangent.
 - [`variable-law-corner-stretched-law`](#variable-law-corner-stretched-law): three variable radius laws at a block's corner are held at their vertex values and stretched over the trimmed rounds, so each round misses its asked law.
 - [`thin-step-shell-cavity-too-big`](#thin-step-shell-cavity-too-big): a shell over a step thinner than about 2e-5 gets a cavity that is too big.
 - [`shell-rib-at-its-width-relate-conflict`](#shell-rib-at-its-width-relate-conflict): a chamfered rib shelled open at a side by exactly its width fails in the Boolean, though thinner and thicker walls build.
@@ -534,6 +535,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx: the closed form, the radius corner (a constant radius law is read as its radius, `Size::law`, row PF1244).
 - Evidence: `crates/scx-blend/tests/law_turn.rs` `three_constant_laws_at_a_corner_are_the_radius_corner`; research 88, "PF fixes 17 slice 1 as built".
 - Seen: current pin (pf15's probe, 12-05).
+
+### `convex-nxn-patch-creased-at-its-rounds`
+
+**Six rounds at one vertex, three convex and three concave, are closed by a six-piece patch that meets each round in a crease of up to 6.2 to 6.5 degrees, not tangent.**
+
+- Input: the case lab's `six_edge_vertex`: a tower (-5..5)^2 x 0..20 with two wings 10 long and 10 high, all six edges at (5, 5, 10) rounded 3; untapered, and with the tower drafted 5 and 10 degrees in and 5 out.
+- Truth: the corner's shape is free, its tangency is not: a round runs on smoothly into its corner. At each join the round is an exact cylinder, so its normal is the radius through the join's own point.
+- solidcore (784a872481, the lab's pin side, its body read exactly by scx's reader): valid, 24 faces untapered and 26 drafted. Along each of the 12 pieces of join between patch and round (33 points each) the patch's normal is off that radius by 0 at both ends and at most, in between, 6.2098 degrees untapered (every join alike), 5.96 to 6.36 at 5 in, 5.73 to 6.48 at 10 in and 6.10 to 6.53 at 5 out. Both faces lie within 1.2e-5 mm of the join, so the angle is not a gap's. The six joins inside the patch are smooth (7e-4 degrees).
+- scx: the same joins at 0.0000 degrees, Full with no finding. Untapered its volume is solidcore's (4000, both by the solid's reflection); drafted it differs by 1.3e-4 to 2.5e-4 of it (3674.199723 against 3675.101390 at 10 in), the two patches being different surfaces.
+- Evidence: `crates/scx-blend/tests/six_edge_vertex.rs`; the points `tower_in` to `wing_y_out` and `tower_in_10` of `crates/scx-lab/cases/six_edge_vertex.points`; research 88, "PF6121 as built".
+- Seen: pin 784a872481.
 
 ### `variable-law-corner-stretched-law`
 

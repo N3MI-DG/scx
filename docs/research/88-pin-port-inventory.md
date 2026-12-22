@@ -142250,7 +142250,7 @@ searched kinds. The boxes are `Extent2d` and `Extent3d`, whose empty box is no b
   ones. On a round there the rails cross the neighbours' at two stations (1.828 or 2.549, and 2.414, at r 1, ridges
   at 60 degrees), so no section holds both ends of its rib and the convex N x N hole refused `RibOffSection`.
 - **Built.** `mixed::convex_nxn::ends` chooses once, before building: a corner of eight rounds, convex and concave in
-  turn, each convex edge running straight on through the vertex (`crossing_class`), sets every round back past both
+  turn (`crossing_class`; until PF6121 each convex edge also had to run straight on through it), sets every round back past both
   crossings (`setback::setback_hole`'s default) and fills eight arcs and eight parabola springs, sixteen sides, by
   `law_hole::hole_fill`. Any other corner keeps row `PF5933`'s hole at the crossings, or refuses as before.
   Refused with a place: end claims that overlap on an edge, a spring off its face's side or not clear of the face's
@@ -144416,3 +144416,34 @@ it and from R 14.1422 up round 1 builds. In between some sizes are refused (`ble
   shares all fail. The operation's cost is not measured yet.
 - Test: scx-blend `arcs_used_up::just_below_that_size_each_arc_keeps_its_own_round`: rounds 0.15, 0.19 and 0.194, and
   the chamfer 0.08, each to its own integral.
+
+## PF6121 as built (12-22, area-lab-six-edge-rib-5): drafted six-round corners
+
+- Case: `six_edge_vertex`, six rounds at one vertex with a drafted tower or wing. scx refused (`blend_setback_fill`): on
+  drafted faces a round's two rail crossings lie at different distances along it, so its rib is no plane section. The pin builds.
+- `mixed/convex_nxn.rs` `hole`: each round ends on a rib between its crossings with the rails beside it, as the pin's
+  regular topology does (`make_convex_nxn_corner_topology`). `rib` differs from the pin's `calc_cross_section` on purpose:
+  the round's arc carried along its axis by a cubic whose end slopes turn the rib onto the partner's rail (degree 5,
+  on the cylinder exactly). Only so do the two sides' tangency conditions agree at a crossing; the pin's rib does not
+  meet them on drafted faces. Its patch leaves the rounds by up to 6.5 degrees, drafted or not
+  (docs/12 `convex-nxn-patch-creased-at-its-rounds`). Brett ruled for the smooth corner (12-22, D104).
+- Which corner: `crossing_class` first, from the edges alone, never one tried and then the other. Eight rounds convex and
+  concave in turn: PF5994's setback past the crossings. PF5994 also asked each convex edge to run straight on through the vertex to
+  within 0.5 degrees; that is dropped, for a ridge bent past it changed the body by 0.43 mm^3 and eight faces at r 1 with no
+  geometric reason (`tests/ridge_bend.rs`: ridges bent down and sideways and valleys, no jump). The setback takes off more than the
+  ribs would, and more so at size: 36.4 against 24.8 mm^3 at r 3, 202.0 against 114.2 at r 6 (straight ridges, valleys 0.7). Every other corner of more than four rounds: the ribs.
+- One law: at no lift the curve is the round's section. A lift is left out, the rib kept as the arc of degree 2 (`// perf:`), only where
+  what that moves is bounded (`unlifted`, t2 1222eQ): the place by `max |h_i|`, with half the crossing's gap and the end's move onto the
+  cylinder added, within a quarter of the zone (two ribs a crossing within half of it); the tangent by `3 max |h_i+1 - h_i|` over the
+  chord, the arc's least speed, within a quarter of `G1_ANGLE`. Its second end is then the arc's own, one pair of ends for the
+  section, the patch's side and the rails. No bound grows with the distance from the origin. An earlier hand count of roundings did
+  (it would have dropped a rise of 2e-5 mm at 1e9 mm out). Past the bound the rib is lifted, the same shape at more cost.
+- `HoleError::RibOffSection`, public, is gone: nothing makes it now.
+- Results (Sample, 26 faces, 60 edges, 36 vertices): 3826.997581 at 5 in, 4195.625968 at 5 out, the same for the tower and either
+  wing, 3674.199723 for the tower at 10 in. The pin: 3827.499620, 4195.026952, 3675.101390. A free patch has no closed form:
+  the test asserts what the patch must be (on its rounds, tangent to them), not a volume from the pin.
+- Lab: six points and `tower_in_10` recorded as known differences (this row). The NURBS twins refuse, drafted `blend_end_faces`
+  and untapered `blend_via_setback` (row PF6552). `all_in` and `mixed` build too, now that
+  the wings' round ends on their lower edges (PF6385): 33 faces, 3483.369081 and 3848.504159 against the pin's 3484.691927 and
+  3848.963239; their twins refuse (PF6552).
+- sampled: none new. retries: none. slow-downs: the drafted corners under Prove take 14 to 22 s (row PF6532); they refused before.

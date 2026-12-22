@@ -5484,7 +5484,10 @@ pub struct EdgeSetback {
     pub chosen: Length,
     /// The round's two supports, in the edge's fin order.
     pub faces: [FaceId; 2],
-    /// The rail ends at the chosen distance, on each support: the hole's corners there.
+    /// The rail ends at the chosen distance, on each support: the hole's corners there. At a
+    /// convex N x N corner's hole of more than four rounds (row `PF6121`), the round's
+    /// crossings with the rails beside it, which on drafted faces lie at different distances
+    /// along the edge.
     pub section: [Point3; 2],
     /// The proof owed for `least` and `section`: `None` from a closed form (between planes,
     /// beside quadrics), [`Owed::CrossingNewton`] where they were solved on the faces
@@ -6104,11 +6107,8 @@ struct Clearing {
     /// Its rails at `v`.
     rails: Rails,
     /// The least setback along `e` at which its section clears the rails of the edges
-    /// beside it on its faces: the larger of `stations`.
+    /// beside it on its faces.
     least: f64,
-    /// On each face (fin order), the distance along `e` from `foot` at which its rail meets
-    /// the rail of the edge beside it there (row `PF5994`).
-    stations: [f64; 2],
     /// On each face, the unit direction into it square to `e`.
     into: [Vec3; 2],
 }
@@ -6140,10 +6140,7 @@ fn clearing(
     let mine = rails(e)?;
     let mut least = 0.0_f64;
     let mut into = [Vec3::new(0.0, 0.0, 0.0); 2];
-    let mut stations = [0.0_f64; 2];
-    for (((slot, station), face), [ai, bi]) in
-        into.iter_mut().zip(&mut stations).zip(faces).zip(mine.line)
-    {
+    for ((slot, face), [ai, bi]) in into.iter_mut().zip(faces).zip(mine.line) {
         if !body
             .face(face)
             .is_some_and(|x| matches!(x.surface(), Surface::Plane(_)))
@@ -6172,8 +6169,7 @@ fn clearing(
         if !(slope > 1e-12) {
             return Err(SetbackError::NeverClears { edge: e, beside: j });
         }
-        *station = reach / slope;
-        least = least.max(*station);
+        least = least.max(reach / slope);
         // the rail lies on the face: past the edge's line from `j` where the angle is reflex
         *slot = into_face(body, face, e, v)?;
     }
@@ -6183,28 +6179,8 @@ fn clearing(
         faces,
         rails: mine,
         least,
-        stations,
         into,
     })
-}
-
-/// Where round `e`'s rails at `corner`'s vertex meet the rails beside them (row `PF5994`):
-/// its faces (fin order) and on each the distance along `e` of the crossing, from the
-/// vertex's foot on `e`'s line ([`foot_away`], the foot the round's sections stand on, row
-/// `PF5999`). The larger is the round's least setback ([`setbacks`]).
-///
-/// # Errors
-///
-/// As [`least_setback`]'s closed form.
-pub(crate) fn crossing_stations(
-    body: &Brep,
-    plan: &Plan,
-    asks: &[BlendAsk],
-    corner: &Corner,
-    e: EdgeId,
-) -> Result<([FaceId; 2], [f64; 2]), SetbackError> {
-    let c = clearing(body, plan, asks, corner.blended(), e, corner.vertex())?;
-    Ok((c.faces, c.stations))
 }
 
 /// Round `e`'s rails at its end `v` as lines on its faces (fin order): on each, the rail's
@@ -9143,7 +9119,9 @@ fn suitcase_ball(
 }
 
 /// Solves a setback corner at `v` (row `BL14d`) on its `hole`: each round's rails trimmed at
-/// its section's plane (through the ball's centre, square to the edge), each rail end checked
+/// its section's plane (through the ball's centre, square to the edge; for a convex N x N
+/// corner's rib, [`crate::SectionForm::Rib`], each rail at the plane square to the edge
+/// through its own end), each rail end checked
 /// against the section's end on its face within `reach`, and the face's end at `v` the
 /// section arc as rib `slot` `i` (section `i`'s round). Gives each section's face end, in
 /// the hole's loop order.
@@ -9171,6 +9149,7 @@ pub(crate) fn setback(
                     .is_some_and(|f| f.edge == section.edge)
             })
             .ok_or(CornerError::Faces)?;
+        let rib = matches!(section.form, crate::SectionForm::Rib { .. });
         let (q, n) = section.plane();
         let f = face_at(all, x)?;
         let (surface, edge) = (f.surface.clone(), f.edge);
@@ -9186,6 +9165,10 @@ pub(crate) fn setback(
             let p = if net {
                 crate::turn::trim_net_to(body, r, x.2, want, reach, res, edge, budget, stop)?
             } else if matches!(r.curve, Curve::Line(_)) {
+                // a convex N x N corner's rib (row `PF6121`): each rail at its own end, the
+                // plane square to the edge through it (on drafted faces the ends lie at
+                // different distances along the edge)
+                let (q, n) = if rib { (want, section.along) } else { (q, n) };
                 trim_rail(body, &surface, r, x.2, q, n, res, edge)?
             } else {
                 // an analytic round on a curved edge (a circle rail, row `PF1128`): its rail at
