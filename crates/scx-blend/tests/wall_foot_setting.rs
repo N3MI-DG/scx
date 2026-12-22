@@ -33,11 +33,13 @@ use core::f64::consts::PI;
 
 use scx_blend::{Chamfer, InsertError, Size};
 use scx_brep::{Brep, EdgeId, FaceId};
+use scx_num::vector3d::Vec3;
 use scx_surface::blend::Section;
 
 use crate::sc::{
     Where, blended, blended_cut_under, block, chamfer, chamfer_cut_under, classify, cut, edge_at,
-    extrude_in, extrude_xy, frame, mm, polygon, rel, round, round_cut_under, sound, union, vol,
+    extrude_in, extrude_xy, frame, mm, polygon, rect, rel, round, round_cut_under, sound, union,
+    vol,
 };
 
 /// WR-631's stepped bar, swept 20 along z.
@@ -1152,6 +1154,148 @@ fn an_edge_picked_on_both_sides_of_a_wall_is_blended_up_to_it() {
                             if (takes - want).abs() >= 1e-7 {
                                 wrong.push(format!("{what}: {takes} against {want}"));
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Row `PF7002`: a cylinder of radius 2.4 leaning 3 in 4 out of a block's top, its foot an ellipse
+/// that starts 1.5 back from the edge. Its face's box dips
+/// below the top, though the face does not, and the boss was passed over: the chamfer cut under it
+/// with [`WallFoot::Stop`] asked. Stopped, the blend leaves what lies under the foot, straight down
+/// (row `PF5612`; whether along the boss's own surface instead is row `PF6778`'s): the integral
+/// over the foot of the blend's depth. Leaning back, out over the edge and along it, at the
+/// edge's middle and off it, on a block square to the axes and turned in space. Cut under, a chamfer
+/// takes all.
+#[test]
+fn a_blend_stops_under_a_leaning_cylinder() {
+    let turned = frame([3.0, -2.0, 5.0], [0.36, 0.48, 0.8], [0.8, -0.6, 0.0]);
+    let square = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let mut wrong = Vec::new();
+    for (place, f) in [("square", square), ("turned", turned)] {
+        let [x, y, z]: [Vec3; 3] = [f.x().into(), f.y().into(), f.z().into()];
+        let dir = |v: [f64; 3]| {
+            let d = x * v[0] + y * v[1] + z * v[2];
+            [d.x, d.y, d.z]
+        };
+        let at = |p: [f64; 3]| {
+            let q = f.origin() + x * p[0] + y * p[1] + z * p[2];
+            [q.x, q.y, q.z]
+        };
+        let base = extrude_in(&f, rect([0.0, 0.0], [40.0, 30.0]), vec![], 0.0, 10.0);
+        // the axis's lean, the foot's middle, and its half widths along the edge and across it
+        for (lean, [mx, my], [a, b]) in [
+            ([0.0, 0.6], [20.0, 4.5], [2.4, 3.0]),
+            ([0.0, 0.6], [11.0, 4.5], [2.4, 3.0]),
+            ([0.0, -0.6], [20.0, 4.5], [2.4, 3.0]),
+            ([0.6, 0.0], [20.0, 3.9], [3.0, 2.4]),
+        ] {
+            // turned in space, the one off the middle alone
+            if place == "turned" && (mx, my) != (11.0, 4.5) {
+                continue;
+            }
+            let axis = [lean[0], lean[1], 0.8];
+            let from = at([mx - 3.0 * axis[0], my - 3.0 * axis[1], 10.0 - 3.0 * 0.8]);
+            let boss = crate::sc::cylinder(from, dir(axis), 2.4, 11.0);
+            let body = union(&base, &boss);
+            let e = edge_at(&body, at([2.0, 0.0, 10.0]));
+            for d in [2.0_f64, 3.0] {
+                // over the foot's rows `y = my - b cos s`, each `2 a sin s` long
+                let under = |depth: &dyn Fn(f64) -> f64| {
+                    let end = scx_num::fmath::acos((my - d) / b);
+                    let n = 4000_u32;
+                    let h = end / f64::from(n);
+                    let row = |i: u32| {
+                        let s = h * f64::from(i);
+                        let half = a * scx_num::fmath::sin(s);
+                        2.0 * half
+                            * b
+                            * scx_num::fmath::sin(s)
+                            * depth(my - b * scx_num::fmath::cos(s))
+                    };
+                    (0..n / 2)
+                        .map(|i| row(2 * i) + 4.0 * row(2 * i + 1) + row(2 * i + 2))
+                        .sum::<f64>()
+                        * h
+                        / 3.0
+                };
+                let flat = under(&|y| d - y);
+                let rolled = under(&|y| d - (d * d - (d - y) * (d - y)).sqrt());
+                let (chamfered, rounded) = (20.0 * d * d, 40.0 * d * d * (1.0 - PI / 4.0));
+                let mut cases = vec![
+                    ("chamfer stop", chamfer(&body, &[e], d), chamfered - flat),
+                    ("round stop", round(&body, &[e], d), rounded - rolled),
+                ];
+                if place == "square" {
+                    let under = chamfer_cut_under(&body, &[e], d);
+                    cases.push(("chamfer under", under, chamfered));
+                }
+                for (how, got, want) in cases {
+                    let what = format!("{how} {d}, leaning {lean:?} at {mx}, {place}");
+                    match got {
+                        Err(why) => wrong.push(format!("{what}: {why:?}")),
+                        Ok(got) => {
+                            sound(&what, &got);
+                            let takes = vol(&body) - vol(&got);
+                            if (takes - want).abs() >= 1e-6 {
+                                wrong.push(format!("{what}: {takes} against {want}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Row `PF7002`, t2's control: a post 6 square, 1.5 back from a block's edge, with an arm out over
+/// the edge whose end hangs down to 1 below the block's top or 1 above it, its underside 6 wide.
+/// The footprint's box, turned with the part, reaches 3 below that top. Stopped, a chamfer keeps the
+/// same prism under the post in every case.
+#[test]
+fn a_boss_whose_arm_hangs_below_its_support_is_read_alike_however_the_part_is_turned() {
+    let h = 0.5_f64.sqrt();
+    let mut wrong = Vec::new();
+    for hangs in [-1.0, 1.0] {
+        for d in [2.0_f64, 3.0] {
+            // the prism under the post, 6 long and past its side by `d - 1.5`, kept
+            let want = 20.0 * d * d - 3.0 * (d - 1.5) * (d - 1.5);
+            for (place, f) in [
+                ("square", frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0])),
+                ("turned", frame([0.0; 3], [h, 0.0, h], [0.0, -1.0, 0.0])),
+            ] {
+                let [x, y, z]: [Vec3; 3] = [f.x().into(), f.y().into(), f.z().into()];
+                let at = |p: [f64; 3]| {
+                    let q = f.origin() + x * p[0] + y * p[1] + z * p[2];
+                    [q.x, q.y, q.z]
+                };
+                let base = extrude_in(&f, rect([0.0, 0.0], [40.0, 30.0]), vec![], 0.0, 10.0);
+                let side = frame(at([17.0, 0.0, 10.0]), [x.x, x.y, x.z], [y.x, y.y, y.z]);
+                let arm = polygon(&[
+                    [1.5, -3.0],
+                    [7.5, -3.0],
+                    [7.5, 8.0],
+                    [-9.0, 8.0],
+                    [-9.0, hangs],
+                    [-3.0, hangs],
+                    [-3.0, 4.0],
+                    [1.5, 4.0],
+                ]);
+                let body = union(&base, &extrude_in(&side, arm, vec![], 0.0, 6.0));
+                let e = edge_at(&body, at([2.0, 0.0, 10.0]));
+                let what = format!("chamfer {d}, the arm to {hangs}, {place}");
+                match chamfer(&body, &[e], d) {
+                    Err(why) => wrong.push(format!("{what}: {why:?}")),
+                    Ok(got) => {
+                        sound(&what, &got);
+                        let takes = vol(&body) - vol(&got);
+                        if (takes - want).abs() >= 1e-6 {
+                            wrong.push(format!("{what}: {takes} against {want}"));
                         }
                     }
                 }

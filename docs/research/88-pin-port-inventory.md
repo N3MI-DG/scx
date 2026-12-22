@@ -147154,3 +147154,17 @@ is without the sampled knots' change, the fourth with it:
 | 0.5 / 0.5 | 15.37G | 17.99G | 15.07G | 8.52G | 1.77 |
 | 0.5 / 1 | 14.62G | 17.89G | 15.16G | 8.68G | 1.75 |
 | 0.5 / 0.25 | 13.60G | 19.29G | 16.34G | 48.47G, refused | - |
+## PF7002 (window-ends-6) as built (12-22): a blend stops under a leaning cylinder
+- Case: a cylinder of radius 2.4 leaning 3 in 4, its foot starting 1.5 back from a block's edge. Chamfers 2 and 3 with `WallFoot::Stop` asked took 80 and 180: cut under, nothing left below the foot.
+- Cause: `keep_features` keeps a boss that leaves its footprint's column only where its faces lie on its side of the support's plane, and read that from each face's box. The cylinder's face stands on an
+  ellipse, and its box dips below the plane though the face does not. The boss was passed over, and the chamfer's ruling d7 (cut under) took over.
+- Now (`stands_above`): each face is read by its range along the support's normal (`face_range_along`), never by its box. Where the range dips, the face's edges decide (`edges_hold_above`): the height is linear along the lines of a
+  plane, a cylinder or a cone, so its least on the face is at an edge, or at a cone's apex where the face holds it. The edges of the footprint lie on the plane; the others are read in closed form (`Framed::whole_along`). It is a proof in both modes.
+- How far below the plane still counts as on it: the resolution and the footprint's edges' own records (t2's 1222nO). Before, it was as far as the footprint's world box reached below the plane, which in a turned part is
+  as far as the footprint is wide: a boss with an arm hanging 1 below the support could be read as standing above it.
+- What stays is today's rule for a free boss, straight down from its foot: 0.181414 and 2.719878. If row PF6778 changes the rule, these four cases' expected values change with it (0.725655 and 8.238269 for the
+  one leaning back). A builder of that rule must follow the whole contact: at round 3 the cylinder's near side touches the round at depth 1.2 with equal slope and parts from it again, and a stop at the first hit loses the lower piece.
+- Not covered: a boss whose dipping face is no plane, cylinder or cone (a sphere, a torus, an oblique NURBS wall) is still passed over, and cut under with Stop asked.
+  A round with cut under asked is refused (`TooLarge`, naming 1.49) where the leaning cylinder stands off the edge's middle, and builds at the middle; this row does not touch that.
+- sampled: none. retries: none. slow-downs: where a box dips, one read of each edge of the face; not measured.
+- Tests: `wall_foot_setting` `a_blend_stops_under_a_leaning_cylinder`.
