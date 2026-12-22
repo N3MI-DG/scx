@@ -412,6 +412,13 @@ pub(crate) fn ring(
             crate::insert::cover_ends(&mut draft, doc.resolution().zone().mm(), v);
         }
     }
+    // the pieces' own edges, a dip's with them (its conic's never turn so)
+    for n in &notched {
+        let dip = n.dip.iter().flat_map(|d| d.far.pieces);
+        for id in n.creases.iter().map(|x| x.0).chain(dip) {
+            cut_turn(&mut draft, id, doc.resolution(), budget, cx.stop)?;
+        }
+    }
     let Ok((done, changes)) = draft.finish(&doc) else {
         return Err(unrolled(RollWhy::NotExact));
     };
@@ -426,6 +433,129 @@ pub(crate) fn ring(
         blend: crate::MadeBlend::Rolled(blend.clone()),
     }];
     Ok(Some((done, changes, made, Vec::new())))
+}
+
+/// The halvings [`cut_turn`] tries, past which a piece's end is the turn's own to rounding (the
+/// bits of an `f64`'s fraction).
+const TURN_HALVINGS: u32 = 53;
+
+/// Cuts the crease `edge` either side of a turn tighter than the check's radius tests allow
+/// ([`scx_check::sharp_places`]), the turn left as an edge of its own (row PF6383): where the
+/// round crosses the plane nearly tangent, the crossing is a hyperbola whose radius goes to
+/// nothing at the transition (1.1e-5 mm at lean 29.86944632), and the tests read it against a
+/// ten-thousandth of the whole edge's box. The turn is the crossing's own, but its curvature
+/// at one place, fitted, is not the crossing's within any bound the record gives, so the
+/// check cannot pass it as a true knee; on a piece with a box of its own it meets the tests as
+/// any edge does. It is the rule for a rib that bends so at its end (row PF4052,
+/// `scx_curve::bend_pieces`), here for a turn inside the edge.
+///
+/// The piece runs from the first sharp reading to the last, and on either side a half, a
+/// quarter and so on of the way to the edge's end: the longest with no sharp reading on it nor
+/// on what is left. The curve and its trims are the same, so each piece keeps the crease's
+/// record. A crease with no sharp reading is left whole, as is one no such cut serves (each
+/// piece must be longer than the check's least edge), for the check to judge.
+///
+/// # Errors
+///
+/// The budget and the stop.
+// perf: a crease with no sharp reading costs its readings once (ten each knot span, three
+// curves); one with a turn, that again for each halving
+fn cut_turn(
+    draft: &mut Draft,
+    edge: EdgeId,
+    res: scx_num::Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), InsertError> {
+    let Some(e) = draft.edge(edge) else {
+        return Ok(());
+    };
+    let Some(EdgeShape::Curve {
+        curve: Curve::Nurbs(c),
+        interval,
+    }) = e.shape()
+    else {
+        return Ok(());
+    };
+    let (c, whole) = (Arc::clone(c), *interval);
+    let vertex = e.ends()[0];
+    // the check's least edge length: the edge's recorded accuracy, at least the zone
+    let least = e
+        .accuracy()
+        .map_or(0.0, |r| r.acc.length().mm())
+        .max(res.zone().mm());
+    let trims: Vec<(Surface, Curve2)> = e
+        .uses()
+        .flatten()
+        .filter_map(|u| match u.geom() {
+            UseGeom::Pcurve { curve, .. } => Some((u.face().surface().clone(), curve.clone())),
+            UseGeom::Point(_) => None,
+        })
+        .collect();
+    // the sharp readings of the piece over `over`; `None` where it cannot be cut
+    let sharp = |over: Extent1d, budget: &mut Budget| -> Result<Option<Vec<f64>>, InsertError> {
+        stop.check().map_err(|_| InsertError::Stopped)?;
+        let Ok(piece) = c.trimmed(over) else {
+            return Ok(None);
+        };
+        let mut on = Vec::with_capacity(trims.len());
+        for (s, t) in &trims {
+            match t.restrict(over) {
+                Ok(Curve2::Nurbs(n)) => on.push((s, n)),
+                Ok(_) => {}
+                Err(_) => return Ok(None),
+            }
+        }
+        let on: Vec<_> = on.iter().map(|(s, n)| (*s, &**n)).collect();
+        match scx_check::sharp_places(&piece, &on, budget) {
+            Ok(at) => Ok(Some(at)),
+            Err(scx_check::CheckError::Exhausted { limit }) => {
+                Err(InsertError::Exhausted(scx_num::budget::Exhausted { limit }))
+            }
+            Err(_) => Err(InsertError::Stopped),
+        }
+    };
+    let Some(at) = sharp(whole, budget)? else {
+        return Ok(());
+    };
+    let [Some(&first), Some(&last)] = [at.first(), at.last()] else {
+        return Ok(());
+    };
+    let (lo, hi) = (whole.min(), whole.max());
+    let mut way = 1.0;
+    for _ in 0..TURN_HALVINGS {
+        way *= 0.5;
+        let (a, b) = (first - way * (first - lo), last + way * (hi - last));
+        let mut parts = Vec::with_capacity(3);
+        for (x, y) in [(lo, a), (a, b), (b, hi)] {
+            // a turn at the crease's end leaves nothing beyond it
+            if x == y {
+                continue;
+            }
+            let Some(over) = Extent1d::new(x, y) else {
+                return Ok(());
+            };
+            parts.push((over, scx_curve::ParamShift::NONE));
+        }
+        let long = |o: &Extent1d| {
+            let p = |t| Curve::Nurbs(Arc::clone(&c)).point(t);
+            (p(o.max()) - p(o.min())).length() > least
+        };
+        if !parts.iter().all(|p| long(&p.0)) {
+            return Ok(());
+        }
+        let mut clear = true;
+        for (over, _) in &parts {
+            clear = clear && sharp(*over, budget)?.is_some_and(|at| at.is_empty());
+        }
+        if clear {
+            return draft
+                .split_edge_into(edge, &parts)
+                .map(|_| ())
+                .map_err(|_| InsertError::Rib { vertex });
+        }
+    }
+    Ok(())
 }
 
 /// Rail 0's pieces left on its support once the creases take its runs past the support's
