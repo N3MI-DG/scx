@@ -147364,9 +147364,17 @@ The counts are those of area-seam-lens-7f, before the last two changes to what m
   by the bend at each step's start (`BENDS` in `geodesic_offset`): near where a parameter runs out equal steps need ever more of them,
   and at 0.999 of the way 4096 did not settle. All the steps still halve together. A geodesic whose lines bend less takes the
   steps it did, to the bit.
+  Near the end of the way steps by the rate itself would need about `1 / gap` of them: on a flat strip at 0.999 of it 921 steps
+  settle to 1e-7 by the bend and 63,994 by the rate; equal steps do not settle. A count that runs to its cap
+  (`MAX_CUTS`) before the end is refused as `NotSettled`; the pin takes all that is left in one step there.
+- The pcurve of a curve that runs so near the limit is a spike (the uv runs to -418 at 0.999 on the ball below). Fitted from one
+  span it swings past the uv where the net's weights vanish, and the search halved about that point to the rounding
+  (`Missed`). The search now starts from spans over which the uv's rate changes by at most 4 (`CurveFn::bend`, `BENDS` in
+  scx-nurbs `fit/within.rs`), chosen from the curve before any fit and by the halvings the search itself makes. Only an edge fitted on a
+  net is asked; any other source starts from one span as before.
 - Where the net itself ends short of the distance, the edge stops there and says so (D102):
   `ExtendRefusal::SurfaceEnds { edge, reach }`, never the step at the middle instead. `reach` is the least over the edge's
-  stations, to the geodesics' tolerance: less than it by more than that builds, tested at 0.999 of it. It is measured, as the geodesics are. Where the moved edge has
+  stations, to the geodesics' tolerance: less than it by more than that builds, tested at 0.999 and 0.9999 of it. It is measured, as the geodesics are. Where the moved edge has
   room and an edge beside it runs out before it is carried on to meet it, `ExtendRefusal::NeighbourEnds` names that edge
   and no distance.
   **The limit belongs to the parametrisation, not to the shape:** a conic's parameter reaches its infinity where its

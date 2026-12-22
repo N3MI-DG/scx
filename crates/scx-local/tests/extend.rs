@@ -795,10 +795,7 @@ fn a_parallel_across_its_seam_grows_its_own_way_round() {
         let slant = 10.0 / fmath::cos(a);
         let frustum = 0.5 * (rad(0.0) + rad(10.0)) * slant;
         let zone = 16.0 * fmath::sin(PI / 3.0);
-        for (s, top, v, whole) in [
-            (&cone, 10.0, 4.0, frustum),
-            (&ball, PI / 3.0, 0.4, zone),
-        ] {
+        for (s, top, v, whole) in [(&cone, 10.0, 4.0, frustum), (&ball, PI / 3.0, 0.4, zone)] {
             for lon in [-q / 2.0, 0.0, 3.5 * q] {
                 let b = patch(s, [lon, lon + q], [0.0, top]);
                 for end in [lon, lon + q] {
