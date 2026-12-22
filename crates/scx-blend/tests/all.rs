@@ -149,6 +149,7 @@ mod grazing;
 mod groove_ball_junction;
 mod groove_on_host;
 mod groove_overflow;
+mod groove_rim_round_nurbs;
 mod groove_tip;
 mod groove_tip_sphere_twin;
 mod groove_waist_rim_chamfer;
