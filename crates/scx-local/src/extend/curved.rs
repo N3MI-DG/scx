@@ -1534,7 +1534,7 @@ mod tests {
             .into(),
         );
         let over = Extent1d::new(0.0, 1.0).unwrap();
-        let (mut budget, stop) = (Budget::unlimited(), scx_num::budget::Stop::new());
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
         let mut crossed: Vec<Boundary> = Vec::new();
         for i in 0..=SAMPLES {
             let p = c.point(over.evaluate(f64::from(i) / f64::from(SAMPLES)));
@@ -1599,7 +1599,7 @@ mod tests {
         c: &Curve,
         t: f64,
     ) -> Result<Point3, GeodesicOffsetError> {
-        let (mut budget, stop) = (Budget::unlimited(), scx_num::budget::Stop::new());
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
         geodesic_end(
             s,
             dom,
