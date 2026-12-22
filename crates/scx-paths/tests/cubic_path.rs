@@ -183,7 +183,10 @@ fn a_section_beside_an_s_shaped_cubic_is_its_area_times_the_length() {
     let b = along_cubic(&region, ctrl);
     clean(&b);
     // c' = 30 (1, 1 - 6 t + 6 t^2), its length by Simpson's rule
-    let speed = |t: f64| 30.0 * (1.0 + (1.0 - 6.0 * t + 6.0 * t * t).powi(2)).sqrt();
+    let speed = |t: f64| {
+        let y = 1.0 - 6.0 * t + 6.0 * t * t;
+        30.0 * (1.0 + y * y).sqrt()
+    };
     let n = 2000;
     let length = (0..=n)
         .map(|i| {
