@@ -1250,3 +1250,24 @@ point edges_all_seam_in_setback_wd
   param w 13.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
   expect truth 4875.831431947879 tol 0.000005 bug pin-sphere-box-mixed-corner-not-rolled
+
+point edges_all_seam_in_setback_wd_nurbs
+  note NURBS twin of edges_all_seam_in_setback_wd (PF6331: 13 x 10 box turned 45, every edge rounded 3), promotion disabled: scx refuses (blend_corner_solve, PF6099) and so does the pin (BlendFailed), as on the analytic input. Neither builds a body; the match is of two refusals, not of the truth 4875.831431947879 the analytic input builds.
+  row PF6099
+  mode sample
+  param angle 45.0
+  param blend round
+  param d 10.0
+  param edges all
+  param fillet 3.0
+  param fillet_top off
+  param nurbs on
+  param poles vertical
+  param rise 5.0
+  param sink 2.0
+  param top_fillet 0.5
+  param w 13.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect match
+  twin scx PF6099 verdict right=analytic
+  equivalence required the solid is the same whatever the faces are made of: the truth (4875.831431947879) both ways; scx builds it on the analytic input and, promotion disabled, refuses the NURBS images (blend_corner_solve, PF6099); the pin refuses both (BlendFailed)
