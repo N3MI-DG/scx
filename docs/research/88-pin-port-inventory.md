@@ -142605,11 +142605,15 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
 - Three answers are kept apart (`Fill`): the walls (none: clear); unread, where the trim does not apply and the
   insert answers as before; and crossed, a rim reached whose clipping is not resolved, refused by the crease trim
   naming the edge and the face (`Unrolled`, `Off`, `Concave`). One crossing is the insert's: a rim the arc's
-  own End runs on into without turning (`end_runs_on`). Traced on the ledge (row PF901): the convex round's end is an arc
+  own End runs on into without turning, on walls that run on into each other too (`end_runs_on`, `walls_run_on`).
+  Traced on the ledge (row PF901): the convex round's end is an arc
   on the wall y = 0, from the bore (End, on the end face) to the ledge's top (a join). The End's own rim is the bore's
   circle, which runs on at the origin into the flat wall's edge x = 0, and that is the rim the rail crosses. Bore and
-  flat wall are one smooth wall there and the insert closes the round on it. A rim that turns off the End's, or stands
-  anywhere else, is refused.
+  flat wall share the generator from the origin along the arc's axis and one outward normal all along it: one smooth
+  wall, and the insert closes the round on it. The rims alone do not show that: a wall x = k z has the upright one's
+  rim and parts from the bore by atan |k|. So each wall must be a plane or a cylinder ruled along the axis, with an
+  edge between them along it and one normal there. A leaning wall, a cone, a rim that turns off the End's, or one that
+  stands anywhere else, is refused. Test: `an_end_runs_on_into_an_upright_wall_only` (crease.rs).
 - An arc that turns into another round at its end runs on past the ray to their mitre, which is not read: a rim a whole
   ring would reach leaves it unread. On a box flared at 45 degrees under a roof stepped down past the end ray (rail over
   the step, all of it outside the sweep) the round is refused in both modes, naming the edge and the side.
