@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Written for solidcorex. Apache-2.0.
-"""Which CI lane a change runs (docs/02-testing.md 8a, "Lanes").
+"""Which CI lane a change runs, and which case-lab jobs (docs/02-testing.md 8a, "Lanes").
 
 The case lab (crates/scx-lab) and its viewer (crates/scx-lab-view) are workspaces of their own
 (root Cargo.toml `exclude`): the kernel does not depend on them. A change that touches only them
@@ -15,21 +15,49 @@ runs a light lane instead of the kernel's suites:
             no change at all), and always for main and the merge gates (refs/heads/ci/gate-*) and
             for a request whose name ends in -full: exactly the run CI made before the lanes.
 
-Usage: ci_lane.py [--ref REF] [-z] < paths
+The three case-lab jobs (`lab`, `lab-view`, `lab-pin`) are decided here for every lane:
+
+  main          lab and lab-view (they write main's build disks); lab-pin ran on the gate.
+  merge gates   all three, always.
+  a light lane  as above, and never lab-pin: it links the pin, and the gate runs it.
+  full lane     the jobs whose crates the changed paths can reach: crates/scx-lab/ runs lab, and
+                also the viewer and the pin comparison, which compile its library and read its
+                cases, unless only its tests/ or baselines/ changed; crates/scx-lab-pin/ runs
+                lab-pin and the viewer, which links it; crates/scx-lab-view/ runs the viewer. What
+                the three jobs are built with runs all three: .github/ (the workflow, this file,
+                the pin's checkout), the root .cargo/ (its linker script too), rust-toolchain.toml
+                and clippy.toml. xtask's warm_target.rs runs lab and the viewer, which keep build
+                disks. All three when in doubt: no paths, an odd path, or a new crates/scx-lab*
+                name. A branch name that holds `lab` also asks for all three, in this lane only.
+                A kernel crate, or the root Cargo.toml it reads, does not: the gate checks those.
+
+Usage: ci_lane.py [--ref REF] [--head NAME] [-z] < paths
 Reads the changed paths (one per line, or NUL-separated with -z; give a rename's old and new path
-both) and prints `lane=`, `light=`, `lab=` and `view=` lines for $GITHUB_OUTPUT. `lab` and `view`
-say whether the lab's and the viewer's jobs must run for the light lane; in the full lane they are
-false and those jobs keep their own conditions. The coordinator's merge check runs this same file
-from main's tree, so a lane PASS is accepted only while the branch's diff stays inside the lane.
+both) and prints `lane=`, `light=`, `lab=`, `view=` and `pin=` lines for $GITHUB_OUTPUT; the last
+three say whether `lab`, `lab-view` and `lab-pin` must run. NAME is a pull request's branch, which
+its REF does not carry. Case does not matter in a gate's, a `-full` or a `lab` name, as in the
+workflow's own conditions; only refs/heads/main itself is main. With no paths at all the answer is the one for doubt: full, every lab job.
+The coordinator's side runs this same file from main's tree: its merge check accepts a lane PASS
+only while the branch's diff stays inside the lane, and its record is a PASS only when the lab jobs
+named here ran.
 """
 import sys
 
 LAB = "crates/scx-lab/"
 VIEW = "crates/scx-lab-view/"
-# Lab files the viewer never builds in: the lab's own test programs and its pinned baselines.
-VIEW_FREE = ("crates/scx-lab/tests/", "crates/scx-lab/baselines/")
-FULL_REFS = ("refs/heads/main",)
-FULL_PREFIXES = ("refs/heads/ci/gate-",)
+PIN = "crates/scx-lab-pin/"
+ANY = "crates/scx-lab"
+# Lab files the viewer and the pin comparison never build in or read: the lab's own test programs
+# and its pinned baselines.
+LAB_ONLY = ("crates/scx-lab/tests/", "crates/scx-lab/baselines/")
+# What every case-lab job is built with, whatever crate changed.
+SHARED = (".github/", ".cargo/")
+SHARED_FILES = ("rust-toolchain.toml", "clippy.toml")
+# Marks and seals the build disks of `lab` and `lab-view`; `lab-pin` has none.
+WARM = "xtask/src/warm_target.rs"
+MAIN = "refs/heads/main"
+GATE = "refs/heads/ci/gate-"
+ALL = (True, True, True)
 
 
 def plain(path):
@@ -38,48 +66,66 @@ def plain(path):
     return bool(path) and not path.startswith("/") and all(p not in ("", ".", "..") for p in parts)
 
 
-def decide(paths, ref=""):
-    """(lane, lab, view) for the changed paths of a push or pull request to `ref`."""
-    if ref in FULL_REFS or ref.startswith(FULL_PREFIXES) or ref.endswith("-full"):
-        return ("full", False, False)
-    paths = [p for p in paths if p != ""]
-    if not paths:
-        return ("full", False, False)
-    lab, view, view_needed = False, False, False
+def lab_jobs(paths):
+    """(lab, view, pin): the case-lab jobs the changed paths can reach."""
+    lab, view, pin = False, False, False
     for p in paths:
         if not plain(p):
-            return ("full", False, False)
-        if p.startswith(VIEW):
-            view = True
+            return ALL
+        if p.startswith(SHARED) or p in SHARED_FILES:
+            return ALL
+        if p == WARM:
+            lab = view = True
         elif p.startswith(LAB):
             lab = True
-            if not p.startswith(VIEW_FREE):
-                view_needed = True
-        else:
-            return ("full", False, False)
-    if lab:
-        return ("lab", True, view or view_needed)
-    return ("lab-view", False, True)
+            if not p.startswith(LAB_ONLY):
+                view = pin = True
+        elif p.startswith(VIEW):
+            view = True
+        elif p.startswith(PIN):
+            view = pin = True
+        elif p.startswith(ANY):
+            return ALL
+    return (lab, view, pin)
 
 
-def output(lane, lab, view):
-    light = lane != "full"
+def decide(paths, ref="", head=""):
+    """(lane, lab, view, pin) for the changed paths of a push or pull request to `ref`."""
+    if ref == MAIN:
+        return ("full", True, True, False)
+    ref, head = ref.lower(), head.lower()
+    if ref.startswith(GATE):
+        return ("full", *ALL)
+    paths = [p for p in paths if p != ""]
+    if not paths:
+        return ("full", *ALL)
+    jobs = lab_jobs(paths)
+    if not ref.endswith("-full") and all(plain(p) and p.startswith((LAB, VIEW)) for p in paths):
+        return ("lab" if jobs[0] else "lab-view", jobs[0], jobs[1], False)
+    if "lab" in ref or "lab" in head:
+        jobs = ALL
+    return ("full", *jobs)
+
+
+def output(lane, lab, view, pin):
     b = lambda x: "true" if x else "false"
-    return f"lane={lane}\nlight={b(light)}\nlab={b(lab)}\nview={b(view)}\n"
+    return f"lane={lane}\nlight={b(lane != 'full')}\nlab={b(lab)}\nview={b(view)}\npin={b(pin)}\n"
 
 
 def main(argv):
-    ref, sep, it = "", "\n", iter(argv)
+    ref, head, sep, it = "", "", "\n", iter(argv)
     for a in it:
         if a == "--ref":
             ref = next(it, "")
+        elif a == "--head":
+            head = next(it, "")
         elif a == "-z":
             sep = "\0"
         else:
             sys.stderr.write(__doc__)
             return 2
     data = sys.stdin.buffer.read().decode("utf-8", "surrogateescape")
-    sys.stdout.write(output(*decide(data.split(sep), ref)))
+    sys.stdout.write(output(*decide(data.split(sep), ref, head)))
     return 0
 
 

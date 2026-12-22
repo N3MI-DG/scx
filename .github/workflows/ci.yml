@@ -10,7 +10,8 @@
 # A push to main skips lint, xplat and the test runs when an earlier successful push run of this
 # workflow in this repository (the gate branch's) has the same tree and really ran them: see `gate`.
 # A change only to the case lab or its viewer runs a light lane instead of the kernel's jobs: see
-# `gate`'s lane step and .github/scripts/ci_lane.py (docs/02-testing.md 8a, "Lanes").
+# `gate`'s lane step and .github/scripts/ci_lane.py (docs/02-testing.md 8a, "Lanes"). The same step
+# decides the case lab's jobs in the full lane: always on the merge gates, elsewhere by the paths.
 name: ci
 on:
   push:
@@ -30,7 +31,7 @@ jobs:
   # disks current). Any doubt (no answer, an API error, a run still going, nothing found) is "no":
   # everything runs. Only the repository's own push runs count, never a pull request's or a fork's.
   # Then the lane (`lane`, below): full, or a light lane (lab, lab-view) for a change only to the
-  # case lab's or the viewer's workspace.
+  # case lab's or the viewer's workspace; and which of the case lab's jobs run (`lab`, `view`, `pin`).
   gate:
     runs-on: ubuntu-24.04
     permissions:
@@ -43,6 +44,7 @@ jobs:
       light: ${{ steps.lane.outputs.light }}
       lab: ${{ steps.lane.outputs.lab }}
       view: ${{ steps.lane.outputs.view }}
+      pin: ${{ steps.lane.outputs.pin }}
     steps:
       - id: look
         continue-on-error: true
@@ -75,10 +77,12 @@ jobs:
           echo "no earlier run of this tree ran everything and passed: everything runs"
       # The lane: .github/scripts/ci_lane.py over the paths this change touches against the main it
       # was made on. A request from the coordinator's queue (branch ci/<name>) names that commit in
-      # refs/ci-base/<name>; a pull request has its base; anything else is compared with main.
+      # refs/ci-base/<name>, and one without it runs full with every lab job, never against another
+      # base; a pull request has its base; anything else is compared with main.
       # Main and the merge gates always run full, and so does any doubt (no answer, an API error,
       # 300 files or more, where GitHub's compare stops listing them): every light job's `if` reads
-      # `light == 'true'` and every full job's `light != 'true'`.
+      # `light == 'true'` and every full job's `light != 'true'`. The case lab's jobs run unless the
+      # step said `false` for them, so doubt, or no output at all, runs them too.
       - uses: actions/checkout@v7
         with:
           sparse-checkout: .github/scripts
@@ -91,24 +95,33 @@ jobs:
           REF: ${{ github.ref }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_NAME: ${{ github.head_ref }}
         run: |
-          full() { printf 'lane=full\nlight=false\nlab=false\nview=false\n' >> "$GITHUB_OUTPUT"; echo "CI lane: full ($1)"; exit 0; }
+          # no paths: ci_lane.py's answer for main, for a gate, and for doubt (every lab job)
+          full() {
+            python3 .github/scripts/ci_lane.py --ref "$REF" < /dev/null > lane.txt || printf 'lane=full\nlight=false\nlab=true\nview=true\npin=true\n' > lane.txt
+            cat lane.txt >> "$GITHUB_OUTPUT"; echo "CI lane: full ($1)"; exit 0
+          }
           case $REF in refs/heads/main|refs/heads/ci/gate-*) full "main or a merge gate";; esac
           if [ "$EVENT" = pull_request ]; then
             base=$PR_BASE; head=$PR_HEAD
           else
             head=$GITHUB_SHA; base=
-            case $REF in refs/heads/ci/*) base=$(git ls-remote origin "refs/ci-base/${REF#refs/heads/ci/}" | cut -f1 | head -1);; esac
-            [ -n "$base" ] || base=main
+            case $REF in
+              refs/heads/ci/*)
+                base=$(git ls-remote origin "refs/ci-base/${REF#refs/heads/ci/}" | cut -f1 | head -1) || base=
+                [ -n "$base" ] || full "the request's base, refs/ci-base/${REF#refs/heads/ci/}, did not read";;
+              *) base=main;;
+            esac
           fi
           # per_page=1: the files (up to 300) come with the first page whatever its size
           gh api "repos/$REPO/compare/$base...$head?per_page=1" > compare.json || full "no answer from compare $base...$head"
           n=$(jq '.files | length' compare.json) || full "compare did not read"
           [ "$n" -lt 300 ] || full "$n files or more"
           jq -j '.files[] | (.filename, "\u0000"), (.previous_filename // empty | (., "\u0000"))' compare.json > paths || full "compare did not read"
-          python3 .github/scripts/ci_lane.py -z --ref "$REF" < paths > lane.txt || full "ci_lane.py failed"
+          python3 .github/scripts/ci_lane.py -z --ref "$REF" --head "$PR_NAME" < paths > lane.txt || full "ci_lane.py failed"
           cat lane.txt >> "$GITHUB_OUTPUT"
-          echo "CI lane: $(sed -n 's/^lane=//p' lane.txt) (base $base, $n files)"
+          echo "CI lane: $(tr '\n' ' ' < lane.txt)(base $base, $n files)"
           echo "CI lane: $(sed -n 's/^lane=//p' lane.txt), against $base, $n files changed" >> "$GITHUB_STEP_SUMMARY"
 
   lint:
@@ -349,14 +362,14 @@ jobs:
   # and on fast-mode branches (`fast-mode` in the name), which it gates. It mounts `difftest`'s
   # build disk and never writes it; its wall time is about the rig job's.
   # The case lab (PF5698, crates/scx-lab, its own workspace): clippy and its tests, the gate
-  # points among them. In the full lane opt-in like form-twin, on main and on branches named for
-  # the lab (a pull request's merge ref does not carry its branch's name, so its head_ref is read
-  # too), so the kernel's runs are as they were; it runs beside the tests, off their critical
-  # path. In the light lane `lab` it is the run, with `lint-static` and, when the viewer may be
-  # touched, `lab-view`.
+  # points among them. It runs on main, on every merge gate, and on any branch or pull request whose
+  # changed paths reach it, as `gate`'s lane step decides (ci_lane.py); a branch that touches only
+  # the kernel leaves it to the gate, unless its name holds `lab`. It runs beside the tests, off
+  # their critical path. In the light lane `lab` it is the run, with `lint-static` and, when the
+  # viewer may be touched, `lab-view`.
   lab:
     needs: gate
-    if: ${{ !cancelled() && ((needs.gate.outputs.light != 'true' && (github.ref == 'refs/heads/main' || contains(github.ref, 'lab') || contains(github.head_ref, 'lab'))) || needs.gate.outputs.lab == 'true') }}
+    if: ${{ !cancelled() && needs.gate.outputs.lab != 'false' }}
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ vars.CI_RUNNER && 90 || 30 }}
     steps:
@@ -393,10 +406,11 @@ jobs:
         run: cargo xtask warm-target seal --target crates/scx-lab/target
 
   # The case lab's solidcore comparison (PF5730): its own workspace, which links the pin. Apart from
-  # the lab job, so the lab's own build never needs the pin; on lab branches and the gates only.
+  # the lab job, so the lab's own build never needs the pin; on the gates and where the changed
+  # paths reach it (`pin` of the lane step), never on main or in a light lane.
   lab-pin:
     needs: gate
-    if: ${{ !cancelled() && needs.gate.outputs.light != 'true' && (startsWith(github.ref, 'refs/heads/ci/gate-') || contains(github.ref, 'lab') || contains(github.head_ref, 'lab')) }}
+    if: ${{ !cancelled() && needs.gate.outputs.pin != 'false' }}
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ vars.CI_RUNNER && 120 || 45 }}
     steps:
@@ -413,13 +427,13 @@ jobs:
   # The case lab's viewer (PF5719, crates/scx-lab-view, its own workspace): clippy natively, for
   # the browser and for Windows, its tests (a case built and meshed for drawing), and the browser
   # build (both binaries trunk bundles, from the crate's directory so its .cargo/config.toml
-  # applies). Beside the lab job, on the same runs; in the light lanes whenever `view` says so.
+  # applies). Beside the lab job; `view` of the lane step says when.
   # Its default feature `pin` (PF5889) links scx-lab-pin and so the pin: the pin is checked out
   # (cargo reads its manifests even with the feature off), the browser build links the pin into
   # its worker, and the build without it (`--no-default-features`) is checked too.
   lab-view:
     needs: gate
-    if: ${{ !cancelled() && ((needs.gate.outputs.light != 'true' && (github.ref == 'refs/heads/main' || contains(github.ref, 'lab') || contains(github.head_ref, 'lab'))) || needs.gate.outputs.view == 'true') }}
+    if: ${{ !cancelled() && needs.gate.outputs.view != 'false' }}
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ vars.CI_RUNNER && 90 || 30 }}
     steps:
