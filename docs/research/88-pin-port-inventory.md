@@ -143455,4 +143455,6 @@ arc of an ellipse) the rolling ball's path is not along the edge. The pin builds
   eight ways; three circles 2e-6 and 5e-6 apart under Prove, Defer and Sample. `edges.rs`: what admits a group.
 - sampled: no new site (`Owed::JoinMatch` and `Owed::JoinedGap`, both prove+sample). retries: none. slow-downs: a foot and a
   normal for each sheet of a group, and for a curved one the gap search a pair has (SD393 under Prove); nothing where no
-  edge has two partners. A group lists only its own pairs.
+  edge has two partners. `N` lines of three flat sheets each, stitched in one call (instructions, the call alone; main joins
+  none of them): 1 line, main 0.37M, here 0.43M; 400 lines, 220M and 241M; 1,600 lines, 939M and 1,032M. It grows with the
+  lines: a group lists its own pairs, and is not looked for among all pairs (1,554M at 1,600 lines so).
