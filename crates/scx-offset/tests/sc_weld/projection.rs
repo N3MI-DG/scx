@@ -5,16 +5,15 @@
 
 use core::f64::consts::PI;
 
-use scx_brep::{Brep, Document};
+use scx_brep::Brep;
 use scx_make::{Span, Turn, extrude, revolve};
 use scx_num::fmath;
 use scx_num::frame::Frame;
-use scx_num::math::Affine;
 use scx_num::vector3d::Vec3;
 use scx_offset::Thicken;
 use scx_planar::{Region, Segment, Sense};
 
-use super::{along, apart, column, dish_zone, line, over_disc};
+use super::{along, apart, column, dish_zone, line, moved, moving, over_disc};
 use crate::sc_b12::{common, copy_faces, cut, frame, mm, near, p2, p3, sound, thick, vol, with_cx};
 
 /// The radii of the zones across a centre line for a width `d`.
@@ -231,16 +230,8 @@ fn a_ring_projection_on_a_tube_is_a_shell_between_cylinders() {
         let turn = Turn::Partial { from: 0.0, to: 1.0 };
         revolve(&region, &f, turn, cx).unwrap().body
     });
-    let turn =
-        Affine::rotation(p3([0.0; 3]), Vec3::new(1.0, 2.0, 3.0), 37f64.to_radians()).unwrap();
-    let map = Affine::translation(Vec3::new(10.0, -20.0, 5.0)) * turn;
-    let moved = {
-        let doc = Document::default();
-        let mut draft = sheet.edit();
-        draft.transform(&map, &doc).unwrap();
-        let bytes = scx_record::encode(&draft.finish(&doc).unwrap().0).unwrap();
-        scx_record::decode(&bytes, &doc, scx_record::Limits::default()).unwrap()
-    };
+    let map = moving();
+    let moved = moved(&sheet, &map);
     let v = map.apply_vec(Vec3::new(u[0], u[1], u[2]));
     let places = [
         ("as made", &sheet, [0.0; 3], u),
