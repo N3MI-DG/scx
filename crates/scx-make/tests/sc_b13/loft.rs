@@ -394,6 +394,66 @@ fn a_loft_whose_wall_lies_back_on_its_cap_is_refused() {
     }
 }
 
+/// Two rectangles whose near sides are `h` apart, the second's corners over the first
+/// (PF3287, t2's control on batch 1222mF): 20 x 20 on the plane of normal (0.6, 0.8, 0) through
+/// the origin, and 20 x 10 on the plane of normal +Y through (1, 3, 0) and `h` off along the
+/// first's normal. With `h` over the zone the loft is a solid, the ruled one on its corners;
+/// with `h` under it, or through the first, its wall lies on the cap and it is refused. The
+/// first's frame moved `5 r` along its own plane, its rectangle moved back, is the same sketch:
+/// the same corners, and the same answer. A height over that frame's origin rounds by 7e-9 at
+/// `r = 2^25`, more than `h` clears the zone by.
+#[test]
+fn a_loft_section_whose_frame_is_far_off_in_its_plane_is_judged_where_it_is() {
+    use scx_make::loft::{LoftError, LoftRefusal};
+    let (n, z) = ([0.6, 0.8, 0.0], [0.0, 0.0, 1.0]);
+    let made = |r: f64, h: f64| {
+        let first = frame([-4.0 * r, 3.0 * r, 0.0], n, z);
+        let second = frame([1.0 + 0.6 * h, 3.0 + 0.8 * h, 0.0], [0.0, 1.0, 0.0], z);
+        let sections = [
+            Section::new(
+                first,
+                super::rect([-10.0, 5.0 * r - 10.0], [10.0, 5.0 * r + 10.0]),
+            ),
+            Section::new(second, super::rect([-10.0, -5.0], [10.0, 5.0])),
+        ];
+        with_cx(|cx| loft(&sections, &Loft::new(), cx)).map(|m| m.body)
+    };
+    let corners = |b: &Brep| {
+        let mut at: Vec<_> = b.vertices().map(|v| v.point().to_array()).collect();
+        at.sort_by(|p, q| p.partial_cmp(q).unwrap());
+        at
+    };
+    for r in [2f64.powi(20), 2f64.powi(25), 2f64.powi(31)] {
+        let over = |r: f64| 1e-5 + 0.75 * r * 2f64.powi(-51);
+        let h = over(r);
+        let (home, far) = (made(0.0, h).unwrap(), made(r, h).unwrap());
+        assert_eq!(corners(&home), corners(&far), "{r}");
+        let a = [[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]]
+            .map(|[x, y]| Vec3::new(0.8 * y, -0.6 * y, x));
+        let b = [[-10.0, -5.0], [10.0, -5.0], [10.0, 5.0], [-10.0, 5.0]]
+            .map(|[x, y]| Vec3::new(1.0 + 0.6 * h + y, 3.0 + 0.8 * h, x));
+        let want = ruled_volume(&a, &b);
+        for (b, what) in [(&home, "at home"), (&far, "far off")] {
+            clean(b, &format!("{what} {r}"));
+            assert!(rel(volume(b), want) < 1e-9, "{what} {r}: {}", volume(b));
+        }
+        for h in [5e-6, 0.0, -1.0] {
+            for r in [0.0, r] {
+                let e = made(r, h).err();
+                assert!(
+                    matches!(
+                        e,
+                        Some(scx_make::MakeError::Loft(LoftError::Refused(
+                            LoftRefusal::BackOnCap { .. }
+                        )))
+                    ),
+                    "{r} {h}: {e:?}"
+                );
+            }
+        }
+    }
+}
+
 /// Three 20 x 10 rectangles, the first two sharing a side (0 and 45 degrees about it), the
 /// third's off it by `z` (PF3287): the skin through them leaves the shared side and comes back
 /// to it before it goes on to the third, so its wall there lies on itself. Refused by name; the
