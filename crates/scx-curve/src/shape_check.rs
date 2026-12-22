@@ -94,7 +94,6 @@ use scx_num::Resolution;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Decision, DecisionSite, Licence, Proofs};
 use scx_num::consts::ZONE_DEFAULT;
-use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath::hypot;
 use scx_num::interval::Ivl;
@@ -902,49 +901,11 @@ impl ShapeCheck {
             .then_some((from, Curve::Nurbs(Arc::new(local))))
     }
 
-    /// Whether the stored numbers stop the curve at end `end` along a straight line: the end's
-    /// control point twice, then two more on one line through it, the first of them not at it,
-    /// all four of weight 1 with their homogeneous points the same numbers. Decided exactly,
-    /// with no tolerance.
-    ///
-    /// The curve read is the homogeneous one, which is what is evaluated: a weight other than 1
-    /// rounds its products, and four points in line can then stand for a curve that does not
-    /// stop. With the four weights 1 the first three derivatives of the weight are zero there
-    /// and those of the curve are combinations of the third and the fourth point less the
-    /// end's. So `C'`, `C'' x C'''` and [`EndJet`]'s `A` and `A' x A''` are zero there exactly,
-    /// whatever the knots.
+    /// Whether the stored numbers stop the curve at end `end` along a straight line
+    /// ([`stops_straight`](crate::straight_stop::stops_straight), exact). [`EndJet`]'s `A` and
+    /// `A' x A''` are then zero there exactly.
     fn stops_straight(&self, end: usize) -> bool {
-        let pts = self.curve.points();
-        let n = pts.len();
-        // the third derivative at an end reads the first four points; a quadratic has none
-        if self.curve.degree() < 3 || n < 4 {
-            return false;
-        }
-        let index = |k: usize| if end == 0 { k } else { n - 1 - k };
-        let at = |k: usize| pts.get(index(k));
-        let as_stored = |k: usize| match (self.curve.weights(), self.curve.weighted_points()) {
-            (None, None) => true,
-            (Some(w), Some(q)) => w.get(index(k)) == Some(&1.0) && q.get(index(k)) == at(k),
-            _ => false,
-        };
-        if !(0..4).all(as_stored) {
-            return false;
-        }
-        let (Some(a), Some(b), Some(c), Some(d)) = (at(0), at(1), at(2), at(3)) else {
-            return false;
-        };
-        if a != b || a == c {
-            return false;
-        }
-        let [ax, ay, az] = *a;
-        let from_end = |&[x, y, z]: &[f64; 3]| {
-            [(x, ax), (y, ay), (z, az)].map(|(p, o)| Expansion::difference(p, o))
-        };
-        let ([cx, cy, cz], [dx, dy, dz]) = (from_end(c), from_end(d));
-        let zero = |p: &Expansion, s: &Expansion, q: &Expansion, r: &Expansion| {
-            p.mul(s).sub(&q.mul(r)).sign() == 0
-        };
-        zero(&cy, &dz, &cz, &dy) && zero(&cz, &dx, &cx, &dz) && zero(&cx, &dy, &cy, &dx)
+        crate::straight_stop::stops_straight(&self.curve, end)
     }
 
     /// Whether the limit radius at the straight stop at end `end`

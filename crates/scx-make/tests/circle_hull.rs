@@ -25,10 +25,12 @@ use scx_make::{
 };
 use scx_mass::{Mass, MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
 use scx_num::frame::{Frame, Sense};
-use scx_num::units::Length;
+use scx_num::math::Affine;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, NurbsCurve};
 use scx_surface::Surface;
 
 /// Two circles on the x axis's planes: the first in `z = 0`, the second in the plane through
@@ -213,7 +215,11 @@ fn a_hull_of_two_circles_apart_is_clean() {
 /// Nothing is found by the whole check in either mode; the only pairs left undecided are
 /// panels that meet at a turning edge, one for each at most, and only when proving.
 fn assert_clean(m: &Made<CircleHullFaces>) {
-    let b = &m.body;
+    assert_body_clean(&m.body, m);
+}
+
+/// [`assert_clean`] on `b`, `m`'s body or an image of it (which keeps its ids).
+fn assert_body_clean(b: &Brep, m: &Made<CircleHullFaces>) {
     let turns: Vec<_> = m.faces.walls[0].turns.iter().map(|t| t.edge).collect();
     for proofs in [Proofs::Sample, Proofs::Prove] {
         let c = check(b, proofs);
@@ -265,6 +271,194 @@ fn a_resting_end_is_on_one_line_exactly() {
                         assert_rests(&m.body, rim, &format!("{p:?} {tol:e}"));
                     }
                 }
+            }
+        }
+    }
+}
+
+/// Row `PF6632`: the oloid turned or moved by the body transform, which rounds every control
+/// point, still has its rims' resting ends on one line in the stored numbers, is clean in both
+/// modes, and has its volume and area. The rims' control points stand within `1e-8` mm of the
+/// map's own images, a thousandth of the resolution.
+#[test]
+fn a_turned_oloid_is_clean() {
+    let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
+    assert_image_clean(&turn);
+}
+
+/// As the turned one, turned and moved by `(900, -4000, 70)` in one map.
+#[test]
+fn an_oloid_turned_and_moved_far_is_clean() {
+    assert_image_clean(&turned_far());
+}
+
+fn turned_far() -> Affine {
+    let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
+    Affine::translation(Vec3::new(900.0, -4000.0, 70.0)) * turn
+}
+
+fn net(b: &Brep, edge: scx_brep::EdgeId) -> Vec<[f64; 3]> {
+    let scx_brep::EdgeShape::Curve {
+        curve: Curve::Nurbs(c),
+        ..
+    } = b.edge(edge).unwrap().shape()
+    else {
+        panic!("a rim is a rational curve");
+    };
+    c.points().to_vec()
+}
+
+/// A rim whose fourth control point is off the line by the last place of one coordinate is a
+/// cusp, not a stop: the transform gives each of its points the map's own image and mends
+/// nothing.
+#[test]
+fn a_mapped_cusp_stays_a_cusp() {
+    let m = hull(&OLOID.circles(), 1e-6).unwrap();
+    let rim = m.faces.walls[0].panels[0].rims[0];
+    let mut points = net(&m.body, rim);
+    let n = points.len();
+    let start = points[0] == points[1];
+    let at = if start { 3 } else { n - 4 };
+    let (end, third) = if start { (0, 2) } else { (n - 1, n - 3) };
+    // across the line: the axis along which the points beside it run least
+    let k = (0..3)
+        .min_by(|&i, &j| {
+            let run = |k: usize| (points[third][k] - points[end][k]).abs();
+            run(i).total_cmp(&run(j))
+        })
+        .unwrap();
+    points[at][k] = points[at][k].next_up();
+    let mut d = m.body.edit();
+    {
+        let g = d.edge_mut(rim).unwrap();
+        let scx_brep::EdgeShape::Curve {
+            curve: Curve::Nurbs(c),
+            interval,
+        } = &g.shape
+        else {
+            panic!("a rim is a rational curve");
+        };
+        let weights = c.weights().map(<[f64]>::to_vec);
+        let c = NurbsCurve::new(c.knot_vector().clone(), points.clone(), weights).unwrap();
+        g.shape = scx_brep::EdgeShape::Curve {
+            curve: Curve::Nurbs(std::sync::Arc::new(c)),
+            interval: *interval,
+        };
+    }
+    let b = d
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0;
+    let a = turned_far();
+    let mapped: Vec<_> = points
+        .iter()
+        .map(|&p| a.apply(Point3::from(p)).to_array())
+        .collect();
+    assert_eq!(net(&image(&b, &a), rim), mapped);
+}
+
+/// A certificate on a rim that the transform keeps covers what its resting end was moved by.
+#[test]
+fn a_kept_certificate_covers_a_mended_stop() {
+    let m = hull(&OLOID.circles(), 1e-6).unwrap();
+    let a = turned_far();
+    let bound = 1e-12;
+    let mut d = m.body.edit();
+    let rims: Vec<_> = m.faces.walls[0]
+        .panels
+        .iter()
+        .flat_map(|f| f.rims)
+        .collect();
+    for &rim in &rims {
+        d.edge_mut(rim).unwrap().accuracy = Some(std::sync::Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(bound)).unwrap(),
+            basis: Basis::Certified(Cert {
+                claim: Claim::CurveOnSurfaces,
+                bound: Length::from_mm(bound),
+                method: Method::Interval,
+                reads: Reads::NONE,
+            }),
+        }));
+    }
+    let b = d
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0;
+    let c = image(&b, &a);
+    let mut most = 0.0_f64;
+    for rim in rims {
+        let off = net(&b, rim)
+            .into_iter()
+            .zip(net(&c, rim))
+            .map(|(p, q)| (a.apply(Point3::from(p)) - Point3::from(q)).length())
+            .fold(0.0, f64::max);
+        let e = c.edge(rim).unwrap();
+        let Some(Basis::Certified(kept)) = e.accuracy().map(|r| r.basis) else {
+            panic!("a rigid motion keeps the certificate");
+        };
+        assert!(
+            kept.bound.mm() >= bound + off,
+            "{} < {off}",
+            kept.bound.mm()
+        );
+        most = most.max(off);
+    }
+    assert!(most > 0.0, "a stop was mended");
+}
+
+fn image(b: &Brep, a: &Affine) -> Brep {
+    let doc = Document::default();
+    let mut d = b.edit();
+    d.transform(a, &doc).unwrap();
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+fn assert_image_clean(a: &Affine) {
+    let m = hull(&OLOID.circles(), 1e-6).unwrap();
+    let b = image(&m.body, a);
+    assert_rims_rest(&m, &b, a);
+    let g = measure(&b);
+    assert_near(g.volume, OLOID_VOLUME, 1e-11, "volume");
+    assert_near(g.area, OLOID_AREA, 1e-11, "area");
+    assert_body_clean(&b, &m);
+}
+
+/// Every map the transform takes, and one after another, keeps the resting ends exactly.
+#[test]
+fn a_mapped_rim_still_rests() {
+    let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
+    for p in PAIRS {
+        let m = hull(&p.circles(), 1e-6).unwrap();
+        for a in [
+            turn,
+            Affine::rotation(Point3::ORIGIN, Vec3::Z, 0.7).unwrap(),
+            Affine::translation(Vec3::new(1024.0, 0.0, 0.0)),
+            Affine::reflection(Point3::ORIGIN, Vec3::new(1.0, 1.0, 0.5)).unwrap(),
+            Affine::uniform_scaling(Point3::ORIGIN, 25.4).unwrap(),
+            Affine::uniform_scaling(Point3::ORIGIN, 0.1).unwrap(),
+        ] {
+            let once = image(&m.body, &a);
+            assert_rims_rest(&m, &once, &a);
+            let twice = image(&once, &turn);
+            for f in &m.faces.walls[0].panels {
+                for rim in f.rims {
+                    assert_rests(&twice, rim, &format!("{p:?} {a:?} turned"));
+                }
+            }
+        }
+    }
+}
+
+/// `b`, the image of `m`'s body under `a`, rests where `m` does, near the map's own points.
+fn assert_rims_rest(m: &Made<CircleHullFaces>, b: &Brep, a: &Affine) {
+    for f in &m.faces.walls[0].panels {
+        for rim in f.rims {
+            assert_rests(b, rim, &format!("{a:?}"));
+            for (p, q) in net(&m.body, rim).into_iter().zip(net(b, rim)) {
+                let off = (a.apply(Point3::from(p)) - Point3::from(q)).length();
+                assert!(off <= 1e-8, "{a:?}: a control point moved by {off:e}");
             }
         }
     }

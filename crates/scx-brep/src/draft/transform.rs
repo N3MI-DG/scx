@@ -62,6 +62,11 @@
 //!   every frame origin, control point or placement exactly, [`exact_image`]), and is
 //!   otherwise kept as the claim on each surface ([`Claim::CurveOnSurfaces`]), certified.
 //!
+//! - **Ends at rest (row PF6632).** An edge's NURBS curve that stops at an end along a straight
+//!   line (its end control point twice, the next two on one line through it, exactly) stops so
+//!   in the image too: rounded on their own the points would make a cusp there, whose radius
+//!   falls to zero. [`Curve::transformed_within`] puts them back on one line and says how far
+//!   the curve moved, which every kept certificate that reads the curve takes.
 //! - **Refit (04 row 128, FT6).** A cylinder, cone, sphere or torus under a map that is not
 //!   a similarity has no image of its kind. Its face becomes the exact NURBS image
 //!   `to_nurbs(box)` mapped by its control points, over the box of the face's uses (their
@@ -334,7 +339,7 @@ impl Rounding {
         if r.own == 0.0 {
             kept
         } else {
-            (kept + r.own) * (1.0 + gamma(1.0))
+            (kept + r.own) * (1.0 + gamma(2.0))
         }
     }
 }
@@ -344,9 +349,10 @@ impl Rounding {
 struct Reach {
     /// How far the geometry the images are built from reaches (module docs, Accuracy).
     at: f64,
-    /// How far the image surface's own definition stands from the map's exact image of the
-    /// old one at the entity's points, past what `at` covers: 0 but for a placed path sweep,
-    /// whose placement is composed with the map ([`placed_error`]).
+    /// How far the images stand from the map's exact images of the old ones at the entity's
+    /// points, past what `at` covers: 0 but for a placed path sweep, whose placement is composed
+    /// with the map ([`placed_error`]), and an edge's curve that stops at an end along a
+    /// straight line, put back on one ([`EdgeImage::moved`]).
     own: f64,
 }
 
@@ -681,6 +687,9 @@ pub(super) struct EdgeImage {
     pub(super) shape: EdgeShape,
     pub(super) accuracy: Option<Arc<Recorded>>,
     pub(super) shift: ParamShift,
+    /// How far the image curve was moved past the map's own rounding
+    /// ([`Curve::transformed_within`]).
+    pub(super) moved: f64,
 }
 
 #[derive(Default)]
@@ -833,37 +842,18 @@ impl Draft {
         };
 
         // Make every new record first: nothing is written unless all are made.
-        let mut reaches = None;
-        let vertices = records(&self.t.vertices, patch.map(|p| &p.vertices))
-            .map(|(id, v)| {
-                let overflow = || TransformError::Overflow { entity: id.into() };
-                let point = a.apply(v.point);
-                if !point.is_finite() {
-                    return Err(overflow());
-                }
-                // A vertex's claim reads its point and the ends of its edges' curves.
-                let reach = || {
-                    let point = v.point.to_vec().length() * (1.0 + gamma(4.0));
-                    let near = reaches.get_or_insert_with(|| self.certified_reaches(patch));
-                    let at = point.max(*near.get(&id)?);
-                    Some(Reach { at, own: 0.0 })
-                };
-                let accuracy = bounds.map(v.accuracy.as_ref(), id.into(), reach)?;
-                Ok((id, point, accuracy))
-            })
-            .collect::<Result<Vec<_>>>()?;
         let edges = records(&self.t.edges, patch.map(|p| &p.edges))
             .map(|(id, g)| {
                 let overflow = || TransformError::Overflow { entity: id.into() };
-                let (shape, shift) = match &g.shape {
+                let (shape, shift, moved) = match &g.shape {
                     EdgeShape::Curve { curve, interval } => {
-                        let (curve, shift) = curve
-                            .transformed(a)
+                        let (curve, shift, moved) = curve
+                            .transformed_within(a)
                             .map_err(|cause| TransformError::Curve { edge: id, cause })?;
                         let interval = shift.extent(*interval).ok_or_else(overflow)?;
-                        (EdgeShape::Curve { curve, interval }, shift)
+                        (EdgeShape::Curve { curve, interval }, shift, moved)
                     }
-                    EdgeShape::Collapsed => (EdgeShape::Collapsed, ParamShift::NONE),
+                    EdgeShape::Collapsed => (EdgeShape::Collapsed, ParamShift::NONE, 0.0),
                 };
                 // The edge's claim reads its curve and its faces' surfaces near it (row PF4190):
                 // both images' reach, and each surface image's own error. A collapsed edge has
@@ -881,6 +871,7 @@ impl Draft {
                         r.at = r.at.max(surface_reach(surface, points)?);
                         r.own = r.own.max(surface_own(surface, a, points)?);
                     }
+                    r.own += moved;
                     Some(r)
                 };
                 let accuracy = bounds.map(g.accuracy.as_ref(), id.into(), reach)?;
@@ -899,7 +890,36 @@ impl Draft {
                     shape,
                     accuracy,
                     shift,
+                    moved,
                 })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        // How far an edge that ends at a vertex was moved past the map's rounding, where any was.
+        let mut ends_moved = BTreeMap::<VertexId, f64>::new();
+        for e in edges.iter().filter(|e| e.moved > 0.0) {
+            for v in self.t.edges.get(e.id).into_iter().flat_map(|g| g.ends) {
+                let most = ends_moved.entry(v).or_insert(0.0);
+                *most = most.max(e.moved);
+            }
+        }
+        let mut reaches = None;
+        let vertices = records(&self.t.vertices, patch.map(|p| &p.vertices))
+            .map(|(id, v)| {
+                let overflow = || TransformError::Overflow { entity: id.into() };
+                let point = a.apply(v.point);
+                if !point.is_finite() {
+                    return Err(overflow());
+                }
+                // A vertex's claim reads its point and the ends of its edges' curves.
+                let reach = || {
+                    let point = v.point.to_vec().length() * (1.0 + gamma(4.0));
+                    let near = reaches.get_or_insert_with(|| self.certified_reaches(patch));
+                    let at = point.max(*near.get(&id)?);
+                    let own = ends_moved.get(&id).copied().unwrap_or(0.0);
+                    Some(Reach { at, own })
+                };
+                let accuracy = bounds.map(v.accuracy.as_ref(), id.into(), reach)?;
+                Ok((id, point, accuracy))
             })
             .collect::<Result<Vec<_>>>()?;
         let edge_image = |id: EdgeId| {
@@ -981,7 +1001,8 @@ impl Draft {
                                             let points = (near + off) * (1.0 + gamma(1.0));
                                             Some(Reach {
                                                 at: surface_reach(&f.surface, points)?,
-                                                own: surface_own(&f.surface, a, points)?,
+                                                own: surface_own(&f.surface, a, points)?
+                                                    + image.moved,
                                             })
                                         };
                                         bounds.map_use(
