@@ -39,6 +39,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
+use scx_ssi::SsiError;
 use scx_surface::blend::Section;
 
 /// The top plane's height at `x = 0`.
@@ -463,15 +464,23 @@ fn rounds_under_a_hollow_top_share_the_plane_of_the_owners_section() {
                         is(i, j) || is(j, i)
                     })
                     .unwrap_or_else(|| panic!("{what}: no rib from {foot:?} to {on_top:?}"));
-                // clean, but for the two steepest under Prove: there the general intersector does
-                // not settle the two rounds against each other beside the rib they share, where
-                // they run on into each other within the turn, as it does not under a bulging top
-                // of those slopes
-                let rounds: Vec<_> = rib.fins().map(|f| f.face).collect();
-                let open = |u: &Undecided| matches!(u, Undecided::SsiRefused { a, b, .. } if rounds.contains(a) && rounds.contains(b));
+                // clean, but for the two steepest under Prove: there the general intersector may
+                // leave one region of the two rounds open against each other beside the rib they
+                // share, where they run on into each other within the turn, as it does under a
+                // bulging top of those slopes
+                let faces: Vec<_> = rib.fins().map(|f| f.face).collect();
+                let [f, g] = faces[..] else {
+                    panic!("{what}: a rib of {} fins", faces.len());
+                };
+                assert_ne!(f, g, "{what}: a rib inside one face");
+                let one_open = matches!(
+                    found.undecided[..],
+                    [Undecided::SsiRefused { a, b, cause: SsiError::Unresolved { .. } }]
+                        if (a, b) == (f, g) || (a, b) == (g, f)
+                );
+                let steep = s == 0.3 || s == 0.15;
                 assert!(
-                    found.is_clean()
-                        || (s > 0.1 && proofs == Proofs::Prove && found.undecided.iter().all(open)),
+                    found.is_clean() || (steep && proofs == Proofs::Prove && one_open),
                     "{what}: {:?}",
                     found.undecided
                 );
