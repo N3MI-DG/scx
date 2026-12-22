@@ -143652,3 +143652,36 @@ A chamfer held from the edge whose chord crosses one of its own faces' sections 
 - sampled: `Owed::ChamferAlong` (pending), as the length: a crossing between two knots, or between two nodes where the
   cubic does not show it, is not found. retries: none. slow-downs: the read itself, `// perf:` in `trace.rs`.
 - The pin was not run on this body: the case lab cannot state it.
+
+#### PF6572 as built (2026-12-22): a flat wall's area and side are read from its sides, not their control points
+
+- Case: `loft_sheet` between the cubic (0, 0), (0.05, p), (0.95, 0), (1, 0) and the line y = 1. The control ring's area is
+  `1 - 0.475 p`, the sheet's `1 - 0.2925 p`. At `p = 2 / 0.95` the first is zero and the wall was refused `Folded`; past it
+  its sign was the wrong one, the plane was turned over, and the sheet came back Ok with a face whose loop ran clockwise
+  (its area failed `NoBox`). Pin 784a872481 builds p = 1, 2, 2.1, 2/0.95, 2.11 and 2.2 at degree 1 and 3, one face of the area
+  `1 - 0.2925 p`.
+- `grid::Wall::flatten` sums `Curve::area_part` over the curved sides (a straight side's part is its control points'), about
+  the plane's normal, and takes the sign from that sum past its own rounding. The plane's direction is the control ring's
+  area vector, or the widest pair of points from the middle where that is longer, so it does not degrade as the ring cancels.
+- `Curve::area_part` now bounds a rational NURBS curve's part too (the pin gives none): the series of `1 / w²` about the
+  middle weight, integrated term by term in Bernstein form, its rest bounded, the piece halved until the rest is below
+  rounding. Its other caller, `scx-local`'s cap plane, reads a rational side by it as well, where it refused the cap.
+- The sum counts every rounding, straight terms, the sum and the product with the normal included
+  (`loft::wall_fold::twice_area`). A rational part is read to 1e-3 first (`Curve::area_part_to`), to the last digit only where
+  that leaves the sign open. A sign it does not settle is no refusal: the wall stays the skin's piece, owing
+  `Owed::FlatWallFold`. A sum shown thinner than the zone over the wall's size is `Folded`, as before.
+  `area.rs` `settled` bounds the box from the middle it returns to its farther end.
+- A wall whose curved side passes the side opposite was built the same way, and by the pin
+  (docs/12 `loft-sheet-crosses-itself`); only four straight sides were asked whether they cross. Now `Curve::meetings` is asked
+  of each pair (not of two straight neighbours, nor of two sides whose control hulls stand apart, `wall_fold::apart`). Proved to meet at shared corners only: the wall is clear. Else a fold is looked
+  for between the meetings and along them, and proved by the winding number of the sides about a disc one zone wide
+  (`loft::wall_fold`): any count but 0 and 1, the area counted positive, is `Folded`. Where neither is proved (a touch, a pass within
+  the zone, a shared run) the wall is built and owes `Owed::FlatWallFold`, with what the meetings owe.
+- Not looked for: one side that crosses itself and comes near no other.
+- Pin route: `skin_flat_walls::flat_spline_plane_within` takes the side of the skin's normal at the middle of its domain, a
+  sample; the area's sign is proved, and is what the loop's direction needs. `replaced`, as the ledger says.
+- Cost of the whole `loft_sheet`, instructions, before and after: no curved side 110k and 105k; a wall not flat 177k and 178k; a cubic
+  whose hull stands apart from the line 156k and 185k, one whose hull touches it 156k and 326k; weights 0.5 190k and 720k, 1e3 0.15M and
+  9.2M, 1e6 0.18M and 17M, a degree 12 side of weights 1 and 1e3 by turns 0.42M and 112M; sides that touch 0.12M and 10.7M, that
+  cross (refused, was built) 0.15M to 0.24M and 8M to 10M.
+- sampled: `Owed::FlatWallFold` (pending). retries: none.
