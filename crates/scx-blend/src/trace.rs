@@ -6199,6 +6199,21 @@ fn run<R: Reach>(
                         first: Station,
                         [lims, caps]: [[f64; 2]; 2],
                         budget: &mut Budget| {
+        // row PF1992: a rail along its face's far edge is on the face, decided once
+        let along_far;
+        let held = matches!(tracer.blend.size(), DefSize::Chords(_));
+        let tracer = if held && joins.iter().all(Option::is_some) {
+            let asked = rims.asked_edges();
+            along_far = Tracer {
+                blend: tracer.blend.clone(),
+                far_edge: along_far_edge(tracer, &first, [ta, tb], asked, budget, stop)?,
+                sides: tracer.sides.clone(),
+                ..*tracer
+            };
+            &along_far
+        } else {
+            tracer
+        };
         let got = march_run::<R>(
             tracer,
             &reading,
@@ -7765,13 +7780,15 @@ fn feet_off(
 /// foot at each break of the face's other edges and at three stations between each two, each
 /// within the tolerance of such an edge, so that a wall that widens or narrows within one of its
 /// edges' pieces is met by the feet in it. A station that does not solve leaves the rail to the
-/// march.
+/// march, and so does a far edge that is asked itself (`asked`): its blend needs the wall this
+/// one would use up ([`rest`] reads such a rail off a flat face, row `PF3185`).
 // perf: two nearest-edge reads on a joined held chamfer's link; the other stations only where
 // the first foot lies on the boundary
 fn along_far_edge(
     tracer: &Tracer<'_>,
     first: &Station,
     [lo, hi]: [f64; 2],
+    asked: &[EdgeId],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<[Option<FarEdge>; 2], TraceError> {
@@ -7781,7 +7798,7 @@ fn along_far_edge(
         let mut far = |foot: Option<Point3>, budget: &mut Budget| {
             Ok(match foot {
                 Some(p) => edge_within(tracer.body, face, p, tracer.tol, budget, stop)?
-                    .filter(|x| *x != tracer.edge),
+                    .filter(|x| *x != tracer.edge && !asked.contains(x)),
                 None => None,
             })
         };
@@ -8241,20 +8258,6 @@ fn march_run<R: Reach>(
     if let Some(out) = R::solved(reading.faces, first, &tracer.blend) {
         return Ok(out);
     }
-    // row PF1992: a rail along its face's far edge is on the face, decided once
-    let along_far;
-    let tracer =
-        if matches!(tracer.blend.size(), DefSize::Chords(_)) && joins.iter().all(Option::is_some) {
-            along_far = Tracer {
-                blend: tracer.blend.clone(),
-                far_edge: along_far_edge(tracer, &first, tracer.edge_t, budget, stop)?,
-                sides: tracer.sides.clone(),
-                ..*tracer
-            };
-            &along_far
-        } else {
-            tracer
-        };
     // a station at an end of the edge (row PF2222): a foot on the boundary there is on
     let at_end = tracer.edge_t.contains(&tm);
     if let Some(face) = feet_off(tracer, reading, &first, reach, at_end, budget, stop)? {
@@ -14599,7 +14602,7 @@ mod tests {
             Section::Chord,
         )
         .unwrap();
-        let told = |outline: &[[f64; 2]]| {
+        let told = |outline: &[[f64; 2]], far_asked: bool| {
             let (body, face) = floor(outline);
             let edge = (body.face(face).unwrap().loops())
                 .flat_map(scx_brep::Loop::uses)
@@ -14621,13 +14624,21 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert!((first.feet()[0].y).abs() < 1e-9, "{:?}", first.feet());
-            along_far_edge(&t, &first, [0.0, 10.0], &mut budget, &stop).unwrap()
+            let asked: Vec<EdgeId> = (body.edges().map(|x| x.id()))
+                .filter(|_| far_asked)
+                .collect();
+            along_far_edge(&t, &first, [0.0, 10.0], &asked, &mut budget, &stop).unwrap()
         };
         let straight = [[0.0, 0.0], [10.0, 0.0], [10.0, 1.0], [0.0, 1.0]];
-        assert_eq!(told(&straight), [Some(FarEdge::Known), None]);
+        assert_eq!(told(&straight, false), [Some(FarEdge::Known), None]);
+        assert_eq!(
+            told(&straight, true),
+            [None, None],
+            "the far edge asked too"
+        );
         let bumped = |h: f64| {
             let [a, b, c, d] = straight;
-            told(&[a, [5.10, 0.0], [5.11, h], [5.12, 0.0], b, c, d])
+            told(&[a, [5.10, 0.0], [5.11, h], [5.12, 0.0], b, c, d], false)
         };
         for (h, want) in [
             (5e-6, Some(FarEdge::Sampled)),
