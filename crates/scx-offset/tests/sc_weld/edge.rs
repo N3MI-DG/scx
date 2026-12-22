@@ -511,9 +511,11 @@ fn a_cap_on_uneven_ends_fills_down_to_the_lowest() {
     };
     // where the cap's top crosses the first plate's end
     let meets = 3.0 - (r * r - fmath::powi(r - 1.5 - foot, 2)).sqrt();
+    // where that side comes up through the first plate's end, a hair short of its edge
+    let x0 = x1 - 1.5 * s * s / c;
     let want = 30.0
-        * (over(meets, 3.0, &|_| 0.0)
-            + over(3.0, x1, &side)
+        * (over(meets, x0, &|_| 0.0)
+            + over(x0, x1, &side)
             + over(x1, x2, &end)
             + over(x2, 6.0, &|_| foot));
     near("a leaning end", vol(&body), want, 1e-6);
