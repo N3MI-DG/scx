@@ -26,7 +26,7 @@ fn first_four(points: &[[f64; 3]], end: usize) -> Option<([usize; 4], [[f64; 3];
     Some((at, [a?, b?, c?, d?]))
 }
 
-/// Whether the stored numbers stop `c`, a clamped curve, at end `end` (0: start, 1: end) along a
+/// Whether the stored numbers stop `c`, clamped there, at end `end` (0: start, 1: end) along a
 /// straight line: the end's control point twice, then two more on one line through it, the first
 /// of them not at it, all four of weight 1 with their homogeneous points the same numbers.
 /// Decided exactly, with no tolerance.
@@ -36,12 +36,13 @@ fn first_four(points: &[[f64; 3]], end: usize) -> Option<([usize; 4], [[f64; 3];
 /// With the four weights 1 the first three derivatives of the weight are zero there and those of
 /// the curve are combinations of the third and the fourth point less the end's. So `C'` and
 /// `C'' x C'''` are zero there exactly, whatever the knots. A quadratic has no third derivative:
-/// its end's point twice and the third not at it, the three of weight 1, are such a stop.
+/// its end's point twice and the third not at it, the three of weight 1, are such a stop. An end
+/// whose first `p + 1` knots are not one is not at its control point, so it is none.
 pub(crate) fn stops_straight(c: &NurbsCurve<3>, end: usize) -> bool {
     let (n, degree) = (c.points().len(), c.degree());
     // the derivatives at an end up to the third read this many points
     let read = (degree + 1).min(4);
-    if degree < 2 || n < read {
+    if degree < 2 || n < read || !clamped_at(c, end) {
         return false;
     }
     let as_stored = |k: usize| {
@@ -60,6 +61,19 @@ pub(crate) fn stops_straight(c: &NurbsCurve<3>, end: usize) -> bool {
         return at(0) == at(1) && at(1) != at(2);
     }
     in_line(c.points(), end)
+}
+
+/// Whether the `p + 1` knots at end `end` are one, so the curve is at its control point there
+/// and its derivatives are the control polygon's.
+fn clamped_at(c: &NurbsCurve<3>, end: usize) -> bool {
+    let (knots, p1) = (c.knots(), c.degree() + 1);
+    let same = |k: &[f64]| k.first() == k.last();
+    if end == 0 {
+        knots.get(..p1).is_some_and(same)
+    } else {
+        let from = knots.len().checked_sub(p1);
+        from.and_then(|f| knots.get(f..)).is_some_and(same)
+    }
 }
 
 /// Whether of the first four of `points` inward from end `end` the first two are one point and
@@ -85,7 +99,8 @@ fn in_line(points: &[[f64; 3]], end: usize) -> bool {
 /// back on one line at each end where `source` stops along one ([`stops_straight`]) and the
 /// rounding took them off it. The bound of how far a control point moved, so of how far any
 /// point of the curve did at its parameter (the weights are positive and kept); 0 where nothing
-/// changed. An end whose image cannot be put on a line (its third point rounds to the end's)
+/// changed. Read once both ends are done, on the points as they are left against the map's own:
+/// with fewer than eight points the ends share some, and one may move twice. An end whose image cannot be put on a line (its third point rounds to the end's)
 /// is left as the map rounded it.
 // perf: an exact test at each end of every NURBS edge of degree 3 up, and the points put back
 // where it holds: a turned oloid 3.671M -> 3.751M instructions (+2.2%), its image turned again
@@ -95,7 +110,7 @@ pub(crate) fn restore(source: &NurbsCurve<3>, image: &mut [[f64; 3]], a: &Affine
     if source.degree() < 3 {
         return 0.0;
     }
-    let mut moved = 0.0_f64;
+    let mut mapped: Option<Vec<[f64; 3]>> = None;
     for end in [0, 1] {
         if !stops_straight(source, end) || in_line(image, end) {
             continue;
@@ -109,18 +124,23 @@ pub(crate) fn restore(source: &NurbsCurve<3>, image: &mut [[f64; 3]], a: &Affine
             continue;
         };
         let other = in_line(image, 1 - end);
+        mapped.get_or_insert_with(|| image.to_vec());
         put(image, at, line);
-        // Fewer than eight points: the two ends share some, and the first keeps them.
+        // Fewer than eight points: the two ends share some. The second may move them only where
+        // the first's stay on their line.
         if !in_line(image, end) || (other && !in_line(image, 1 - end)) {
             put(image, at, rounded);
-            continue;
-        }
-        for (p, q) in line.into_iter().zip(rounded) {
-            let off = (Point3::from(p) - Point3::from(q)).length();
-            moved = moved.max(round_up(off * (1.0 + 8.0 * f64::EPSILON)));
         }
     }
-    moved
+    let off = |(p, q): (&[f64; 3], &[f64; 3])| (Point3::from(*p) - Point3::from(*q)).length();
+    mapped.map_or(0.0, |own| {
+        let most = image.iter().zip(&own).map(off).fold(0.0, f64::max);
+        if most == 0.0 {
+            0.0
+        } else {
+            round_up(most * (1.0 + 8.0 * f64::EPSILON))
+        }
+    })
 }
 
 /// Writes `points` at the places `at`.
@@ -307,5 +327,51 @@ mod tests {
             0
         );
         assert_eq!(image, plain);
+    }
+
+    /// Seven points: the ends share the fourth, and both move it. The bound is of where it is
+    /// left, not of the larger step, and the curve is at that point at its triple knot.
+    #[test]
+    fn a_point_both_ends_move_is_charged_for_both() {
+        let knots = KnotVector::new(3, vec![0., 0., 0., 0., 0.5, 0.5, 0.5, 1., 1., 1., 1.]);
+        let points = [6.0, 6.0, 12.0, 24.0, 30.0, 36.0, 36.0].map(|x| [x, x, 0.0]);
+        let c = NurbsCurve::new(knots.unwrap(), points.to_vec(), None).unwrap();
+        assert!(stops_straight(&c, 0) && stops_straight(&c, 1));
+        let a = Affine::translation(Vec3::new(10.0 / 3.0, 4.0 / 3.0, 0.0));
+        let plain = points.map(|p| a.apply(Point3::from(p)).to_array());
+        let mut image = plain.to_vec();
+        let moved = restore(&c, &mut image, &a);
+        assert!(in_line(&image, 0) && in_line(&image, 1));
+        let at_half = |p: Vec<[f64; 3]>| {
+            let c = NurbsCurve::new(c.knot_vector().clone(), p, None).unwrap();
+            Point3::from(c.point(0.5, scx_nurbs::Approach::Above).unwrap())
+        };
+        let off = (at_half(image.clone()) - at_half(plain.to_vec())).length();
+        assert!(off > 1.5e-14, "the case no longer moves it twice: {off:e}");
+        assert!(moved >= off && moved < 2.0 * off, "{moved:e} for {off:e}");
+    }
+
+    /// The same points on knots not clamped at an end do not stop there: the curve is not at
+    /// its end's control point, and the map's own image is kept.
+    #[test]
+    fn an_end_not_clamped_is_no_stop() {
+        let points = stop(0.125, 2.0, 5.0);
+        let open = vec![-3., -2., -1., 0., 1., 2., 3., 4., 5., 5., 5., 5.];
+        let make = |p: &[[f64; 3]], knots: Vec<f64>| {
+            NurbsCurve::new(KnotVector::new(3, knots).unwrap(), p.to_vec(), None).unwrap()
+        };
+        assert!(!stops_straight(&make(&points, open.clone()), 0));
+        let shift = Affine::translation(Vec3::new(0.1, 0.2, 0.3));
+        let plain: Vec<_> = points
+            .iter()
+            .map(|&p| shift.apply(Point3::from(p)).to_array())
+            .collect();
+        assert!(!in_line(&plain, 0), "the shift's rounding breaks the line");
+        let mut image = plain.clone();
+        let moved = restore(&make(&points, open.clone()), &mut image, &shift);
+        assert_eq!((moved.to_bits(), &image), (0, &plain));
+        // the other end of the same knots is clamped, and a stop there is one
+        let back: Vec<_> = points.into_iter().rev().collect();
+        assert!(stops_straight(&make(&back, open), 1));
     }
 }

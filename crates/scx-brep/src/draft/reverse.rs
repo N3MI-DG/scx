@@ -264,6 +264,7 @@ impl Draft {
                     ))?;
                     let image = EdgeImage {
                         moved: 0.0,
+                        ends_moved: [0.0; 2],
                         id: u.edge,
                         shape: g.shape.clone(),
                         accuracy: g.accuracy.clone(),

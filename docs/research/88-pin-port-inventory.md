@@ -144905,8 +144905,13 @@ every face its NURBS image, geometry promotion disabled. scx refused `RibNeedsGe
 - **Before:** a map rounds each control point on its own, which takes a resting end's four points off their line. The end was
   then a cusp in the stored numbers, and a turned, moved or scaled oloid had 2 or 4 false `CurveShape` Radius findings.
 - **Now** (`scx-curve/src/straight_stop.rs`): where the source is a straight stop exactly (`stops_straight`), the image's four
-  points are put on one line, all on one power-of-two grid. How far any point moved goes into the kept certificates of the
-  edge, its uses and its end vertices. Any other curve keeps the map's own image.
+  points are put on one line, all on one power-of-two grid. How far any point is left from the map's own
+  image, read once after both ends (with fewer than eight points they share some, and one can move twice), is added to every
+  record that reads the curve, whatever its basis: the edge's, its uses' and its end vertices'. The charge comes
+  before a record under the resolution is dropped. The step is as coarse as the largest coordinate's numbers, so 2^36 mm out
+  along z an exact edge moves 1.4e-5 mm in x and y. So where there was no record the image's own gap is measured: a use always
+  gets it, an edge or a vertex only past the resolution. An end whose
+  knots are not clamped is no such stop. Any other curve keeps the map's own image.
 - Not covered: PF2421's three rib ends, which are not exact stops as built, so a map still breaks two of them.
 - sampled: none. retries: none. slow-downs: a turned oloid +2.2% instructions, its image turned again +2.7%.
 
@@ -144924,5 +144929,7 @@ every face its NURBS image, geometry promotion disabled. scx refused `RibNeedsGe
   further in still fails.
 - **What changes:** PF2421's three rib edges go from Passes to Undecided under Prove; Sample is unchanged. In exact arithmetic on
   the stored numbers two of the three do fall under the tolerance beside the end (5.8e-6 against 7.0e-5, and to nothing on the
-  chamfer's line against 4.3e-5), so the pass was wrong of them; the third is still falling at 1e-17.
+  chamfer's line against 4.3e-5), so the pass was wrong of them. The third reads
+  2.3e-4 at 1e-17 from the end, still falling: what lies between there and the end is not read, so this shows neither that it
+  fails nor a bound it keeps.
 - sampled: none. retries: none. slow-downs: not measured.
