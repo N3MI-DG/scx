@@ -145874,3 +145874,22 @@ unplaced.
 - Full at the last lean, 2.2 to 2.3 times (PF6790): one pair, the round against the rod's end plane, which share two edges
   before and six after. Its asks take 152242 -> 459180 units at 29.8694463 and 158487 -> 1150836 at 29.86944632 (Prove);
   every other pair is as it was, and the two rises are all of Full's to within 200 units.
+## PF6357 as built (2026-12-22), the Boolean's part: a line that leaves a patch at its corner
+
+- **Case.** A line runs along a straight side of a NURBS patch and on past the side's corner, tangent to the patch there: the crease's
+  line against the pipe of a ball rolled over it. The search past the corner could not decide at creases of 45 degrees and more.
+- `scx_surface` `nurbs_hits/rim.rs`, shared by every line against a NURBS patch. Two proofs, by intervals, in place of a search there:
+  - `clear_past`: where every control point lies within a tolerance of the back of the plane through the corner that the line crosses
+    there (at a sine `rho` of at least 1/32), the line is off the patch from `2 tol / rho` on. It says nothing of the line nearer the corner.
+  - `joined`: the contact past the corner is one with the stretch's own. The distance from line to patch is at least `rho t - sigma` (no control
+    point stands more than `sigma` ahead of the corner's plane) and at most `rho t + sigma'` (the side itself, but for its bend). Between the
+    two bounds' passes through the tolerance the distance rises wherever `c^2 + rho^2 > 1`, `c = 1 - (sigma + sigma') / tol`, so it
+    passes the tolerance once. Asked for: the side runs on far enough in the clip and in its first knot span, and every bound rounded outward.
+- Where either is not proved, the part up to the bound is searched as before, and an undecided search stays undecided.
+- Tests: `a_contact_past_a_corner_is_one_up_to_the_limit_of_its_proof` (sigma 0.105 of a tolerance passes, 0.106 does not; the limit is
+  `1 - 2 / sqrt(5)`; a side too short, and one that turns), `a_side_that_leaves_the_line_and_comes_back_is_not_one_contact` (review 1222iN's
+  net), and `tests/nurbs_hits.rs` for whole lines both ways along.
+- The rounding of the two slopes (`rise`, `rho`: one number but for it) is allowed for over every `t` from 0 to the last (review 1222kW).
+- Both proofs run on the caller's allowance and stop flag: a unit for 64 control points and one for each of the two boxes of partials, the flag
+  read with it. The first span across is read at the knot beside the clamped end, no scan.
+- sampled: none. retries: none. perf: two passes over the net's control points at each end of such a stretch.
