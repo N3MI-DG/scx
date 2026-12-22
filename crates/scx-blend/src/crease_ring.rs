@@ -459,7 +459,10 @@ const TURN_HALVINGS: u32 = 53;
 ///
 /// The budget and the stop.
 // perf: a crease with no sharp reading costs its readings once (ten each knot span, three
-// curves); one with a turn, that again for each halving
+// curves), so as many as its fit has spans: 397470 on the two arcs at lean 29.869 of a Sample
+// union, whose fits have 6612 and 6637 spans where a proved one's have 249 and 244 (row
+// PF6383). One with a turn costs that again for each halving, one or two of them in every case
+// measured
 fn cut_turn(
     draft: &mut Draft,
     edge: EdgeId,

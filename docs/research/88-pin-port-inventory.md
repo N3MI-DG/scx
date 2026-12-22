@@ -144876,16 +144876,36 @@ rounded onto the knot was read from the span past it. The integrand jumped there
 - The result has two vertices and two edges more on each such arc. At 29.869 (knee 3.2e-3 mm) the arc stays whole.
 - The check (`cross`, "Blend faces"): a round is not asked against a face where a shared edge reads as a smooth joint
   at its middle and has no proved bands (`Asked::AsIs`). A turn cut off as its own edge reads so where its middle falls
-  near the tangency (29.86944632 under Prove: undecided, `SsiRefused`). An edge the faces leave as a crease at either
-  end (`creased_at_an_end`) is no such joint, and the pair is asked on its nets. It only asks more: no finding is dropped.
+  near the tangency (29.86944632 under Prove: undecided, `SsiRefused`). An edge the faces leave as a crease at an end
+  (`creased_at_an_end`, past what the two directions may be off) is not smooth all along, and the pair is asked on its
+  nets. That is a choice of route only: the faces may still be tangent over most of the edge. Each edge answers for
+  itself (`shares_unbanded_joint`), an end that cannot be read shows nothing, and what the asks cannot settle within the
+  budget is undecided.
 - PF6104: the crescent's searches give a spent budget as spent (`crease_ring`'s
   `a_budget_short_of_the_crescent_s_searches_is_spent_not_a_refusal`).
 - Tests: scx-check `knee_sharper` (`an_edge_too_short_to_show_its_sharper_turn_is_no_true_knee`,
   `a_short_bump_on_a_long_crossing_is_no_true_knee`); scx-blend `lean_boss_round_past_rod_end`
-  (`just_below_the_dip_s_lower_transition_builds`, `a_crease_s_tight_turn_is_an_edge_of_its_own`).
+  (`just_below_the_dip_s_lower_transition_builds`, `a_crease_s_tight_turn_is_an_edge_of_its_own`); scx-check
+  `cross::crease_end` (a wall and a sheet tangent along three quarters of their edge and creased at one end: either end
+  and either way round, an end with no normal, a second unbanded edge, a crossing found, every smaller budget undecided).
 - sampled: none new (where to cut is chosen from readings; the check judges the pieces). retries: none; the halving is a
-  search for the cut, on the finished geometry. slow-downs
-  (instructions, before -> after): the blend 0.1 to 1.1% more (14.41e9 -> 14.51e9 at 29.86944632 under Prove), but 13.75e9 ->
-  14.67e9 at 29.869 under Sample, whose cause is not found; the Full check at 29.8694463 under Prove 56.3e9 -> 78.5e9, the
-  turns' faces asked; at 29.86944632 56.3e9 -> 136.1e9 under Prove, 61.3e9 -> 146.5e9 under Sample. The pin refuses
-  these blends (`TooLarge`) at 83e9 (29.869).
+  search for the cut, on the finished geometry (one or two halvings in every case measured).
+- slow-downs (instructions, best of 3 on one core, release, before -> after; the pin refuses these blends, `TooLarge`, at
+  48.1e9 at lean 29, 83.3e9 at 29.869, 86.9e9 at 29.86944632, 32.0e9 at 30.5):
+  | lean | blend, Prove | blend, Sample | Full, Prove | Full, Sample |
+  |---|---|---|---|---|
+  | 29 | 13.454e9 -> 13.465e9 | 12.463e9 -> 12.477e9 | 39.15e9, same | 40.98e9, same |
+  | 29.869 | 13.734e9 -> 13.768e9 | 13.098e9 -> 14.022e9 | 65.74e9, same | 79.04e9, same |
+  | 29.8694463 | 13.820e9 -> 13.892e9 | 12.868e9 -> 12.974e9 | 65.30e9 -> 87.48e9 | 67.75e9 -> 79.37e9 |
+  | 29.86944632 | 13.821e9 -> 13.920e9 | 12.877e9 -> 13.022e9 | 65.33e9 -> 144.99e9 | 67.87e9 -> 153.51e9 |
+  | 29.9 | 13.707e9 -> 13.740e9 | 12.758e9 -> 12.807e9 | 174.4e9, same | 199.7e9, same |
+  | 30.3 | 13.387e9 -> 13.402e9 | 11.800e9 -> 11.853e9 | | |
+  | 30.5 | 13.164e9 -> 13.173e9 | 12.043e9 -> 12.053e9 | | |
+- 29.869 under Sample, 7.1% and a work count of 26852 -> 424322: the readings, not the search. The knee is over the
+  tolerance, so nothing is cut and `cut_turn` stops after its first look. That look takes ten readings a knot span on
+  three curves, and on a Sample union the two arcs' fits have 6612 and 6637 spans (median 8.4e-6 of a parameter range of
+  0.356), against 249 and 244 on a Prove union: 397470 units of the 397470 added. The fits are the crease trace's, as
+  before this row; at 29.8694463 the same union's have 334 and 362.
+- Full at the last lean, 2.2 to 2.3 times (PF6790): one pair, the round against the rod's end plane, which share two edges
+  before and six after. Its asks take 152242 -> 459180 units at 29.8694463 and 158487 -> 1150836 at 29.86944632 (Prove);
+  every other pair is as it was, and the two rises are all of Full's to within 200 units.
