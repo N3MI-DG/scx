@@ -548,6 +548,72 @@ fn a_crossing_near_its_edge_s_start_claims_as_far_as_it_may_lie() {
     assert!(along > 2.0 * hair && along < 2.0 * hair / sine);
 }
 
+/// A crossing past a net's end, 2 tolerances along its round, is let off only by a checked
+/// crossing more than one tolerance farther on: not by one that may lie 4 along and may lie
+/// behind, whichever comes first, nor by a tie.
+#[test]
+fn only_a_checked_crossing_lets_off_one_past_a_net_s_end() {
+    let (tol, d) = (tol(), 2.0 * tol());
+    let Ahead::Within(reach) = ahead(0.0, 4.0 * tol) else {
+        panic!("told from behind")
+    };
+    assert!(reach > d + tol);
+    let mut open = Claim::<u8>::default();
+    open.within(reach);
+    assert!(!open.clears(d, tol));
+    assert_eq!((open.least(), open.contact()), (reach, None));
+    // each order: (checked station, whether it lets the crossing off)
+    for (far, clears) in [(2.0, false), (2.5, false), (3.5, true), (6.0, true)] {
+        let far = far * tol;
+        let mut first = Claim::default();
+        first.within(reach);
+        first.checked(far, 1_u8);
+        let mut last = Claim::default();
+        last.checked(far, 1_u8);
+        last.within(reach);
+        for claim in [first, last] {
+            assert_eq!(claim.clears(d, tol), clears, "{claim:?}");
+            // its contact is read though the other may lie farther
+            assert_eq!(claim.contact(), Some(1));
+            assert_eq!(claim.least(), far.max(reach));
+        }
+    }
+    // exactly one tolerance farther is a tie
+    let mut tie = Claim::default();
+    tie.checked(d + tol, 1_u8);
+    assert!(!tie.clears(d, tol));
+}
+
+/// The farther of two checked crossings gives the contact in either order; of two at one
+/// station, the first.
+#[test]
+fn the_farthest_checked_crossing_gives_the_contact() {
+    for order in [[(1.0, 'a'), (3.0, 'b')], [(3.0, 'b'), (1.0, 'a')]] {
+        let mut claim = Claim::default();
+        for (d, at) in order {
+            claim.checked(d, at);
+        }
+        assert_eq!((claim.least(), claim.contact()), (3.0, Some('b')));
+    }
+    let mut claim = Claim::default();
+    claim.checked(3.0, 'a');
+    claim.checked(3.0, 'b');
+    assert_eq!(claim.contact(), Some('a'));
+}
+
+/// A direction of no length has no sine, and the other's does not stand in for it.
+#[test]
+fn a_sine_that_is_not_known_is_not_dropped() {
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    let none = sine_between([x, Vec3::new(0.0, 0.0, 0.0)]);
+    let right = sine_between([x, Vec3::new(0.0, 1.0, 0.0)]);
+    assert_eq!(right, 1.0);
+    for sine in [lesser_sine(none, right), lesser_sine(right, none)] {
+        assert_eq!(ahead(1.0, 1e-9 / sine), Ahead::Unresolved);
+    }
+    assert_eq!(lesser_sine(right, 0.5), 0.5);
+}
+
 /// Three rounds of 1e-3 at a block's corner, on its NURBS twin: each crossing lies 1e-3 along
 /// both of its rounds. An edge that starts 6e-4 off the vertex leaves the crossing of the two
 /// others, short as it is, where it was, and only its own are less well known.

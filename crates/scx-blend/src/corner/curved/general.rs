@@ -31,7 +31,7 @@
 //! its face, trimmed ([`scx_bodyq::point_on_face`]), and the ball's other contact on its face
 //! where the round's least is taken (at the nearer of its two crossings that contact may lie
 //! past the other face's edge, or past the end of its net, the rail not being on the face yet:
-//! such a crossing is taken only where the other is resolved farther on); each of the ball's faces is at the radius
+//! such a crossing is taken only where the other is checked farther on); each of the ball's faces is at the radius
 //! from its centre and no nearer (the certified nearest point, [`Surface::invert`], so a fold
 //! or a far sheet of a face that comes nearer is refused, not read as a contact), held to
 //! that round's own radius, never the corner's largest. Where a rail meets an edge left
@@ -458,6 +458,67 @@ fn ahead(along: f64, slack: f64) -> Ahead {
     }
 }
 
+/// What the crossings of one round hold it clear of: as far as those not told from behind may
+/// lie, and the farthest that was checked, with its contact. Apart, as only the second says
+/// where a crossing is.
+#[derive(Debug, Clone, Copy)]
+struct Claim<C> {
+    /// The farthest a crossing not told from behind may lie ([`Ahead::Within`]).
+    within: f64,
+    /// The farthest checked crossing's station, and its contact.
+    checked: Option<(f64, C)>,
+}
+
+impl<C> Default for Claim<C> {
+    fn default() -> Self {
+        Self {
+            within: 0.0,
+            checked: None,
+        }
+    }
+}
+
+impl<C: Copy> Claim<C> {
+    /// Adds a crossing that may lie as far ahead as `reach`.
+    fn within(&mut self, reach: f64) {
+        self.within = self.within.max(reach);
+    }
+
+    /// Adds a crossing checked at the station `d`, its ball's contact `at`. Of two at one
+    /// station the first is kept.
+    fn checked(&mut self, d: f64, at: C) {
+        if self.checked.is_none_or(|(far, _)| d > far) {
+            self.checked = Some((d, at));
+        }
+    }
+
+    /// Whether a checked crossing lies farther on than `d` by more than `tol`. How far one not
+    /// told from behind may lie says nothing here: it may lie behind.
+    fn clears(&self, d: f64, tol: f64) -> bool {
+        self.checked.is_some_and(|(far, _)| far > d + tol)
+    }
+
+    /// The farthest checked crossing's contact.
+    fn contact(&self) -> Option<C> {
+        self.checked.map(|(_, at)| at)
+    }
+
+    /// The least setback that clears every crossing.
+    fn least(&self) -> f64 {
+        self.checked
+            .map_or(self.within, |(d, _)| d.max(self.within))
+    }
+}
+
+/// The lesser of two sines; not a number where either is not, which `f64::min` would drop.
+fn lesser_sine(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else {
+        a.min(b)
+    }
+}
+
 /// The sine of the angle between two directions; not a number where one has no length.
 fn sine_between([a, b]: [Vec3; 2]) -> f64 {
     a.cross(b).length() / (a.length() * b.length())
@@ -690,9 +751,10 @@ impl Net<'_> {
         let not_ring = SetbackError::NotRing {
             vertex: self.vertex,
         };
-        let mut least = vec![0.0_f64; parts.rounds.len()];
-        // the ball's contact with the round's other face where its least is taken
-        let mut contact: Vec<Option<(FaceId, &Side, Vec3)>> = vec![None; parts.rounds.len()];
+        // what each round is held clear of; a checked crossing carries the ball's contact with
+        // the round's other face, and the face whose rounds cross there
+        let mut claims: Vec<Claim<(FaceId, &Side, Vec3)>> =
+            parts.rounds.iter().map(|_| Claim::default()).collect();
         // a round's crossings whose ball's other contact lies past its face's net: the round,
         // how far along its edge, and the refusal should its least not come from farther on
         let mut nearer: Vec<(usize, f64, SetbackError)> = Vec::new();
@@ -786,15 +848,15 @@ impl Net<'_> {
                 // at the vertex the edges' angle; at the crossing the balls' paths', the rails'
                 // own where the faces bend
                 let paths = [pi.n.cross(pa.n), pi.n.cross(pb.n)];
-                sine_between([da, db]).min(sine_between(paths))
+                lesser_sine(sine_between([da, db]), sine_between(paths))
             };
             let slack = 1e-3 * tol + (apart + target) / sine;
-            let claims = [(ka, ra, ca), (kb, rb, cb)].map(|(k, r, c)| {
+            let ways = [(ka, ra, ca), (kb, rb, cb)].map(|(k, r, c)| {
                 let (at, d) = r.first();
                 (k, r.radius > 0.0, (c - at).dot(d) / d.length())
             });
             let mut counts = [false; 2];
-            for (counts, (k, rounded, along)) in counts.iter_mut().zip(claims) {
+            for (counts, (k, rounded, along)) in counts.iter_mut().zip(ways) {
                 if !rounded {
                     continue;
                 }
@@ -802,10 +864,7 @@ impl Net<'_> {
                     Ahead::Yes => *counts = true,
                     Ahead::Behind => {}
                     // the round is held clear of as far as the crossing may lie
-                    Ahead::Within(reach) => {
-                        let slot = least.get_mut(k).ok_or(not_ring)?;
-                        *slot = slot.max(reach);
-                    }
+                    Ahead::Within(reach) => claims.get_mut(k).ok_or(not_ring)?.within(reach),
                     Ahead::Unresolved => return Err(miss(CrossingMiss::Unresolved)),
                 }
             }
@@ -852,30 +911,28 @@ impl Net<'_> {
                     nearer.push((k, d, miss(CrossingMiss::OffDomain)));
                     continue;
                 }
-                let slot = least.get_mut(k).ok_or(not_ring)?;
-                if d > *slot {
-                    *slot = d;
-                    if let Some(at) = contact.get_mut(k) {
-                        *at = Some((side.id, f, p.p));
-                    }
-                }
+                claims
+                    .get_mut(k)
+                    .ok_or(not_ring)?
+                    .checked(d, (side.id, f, p.p));
             }
         }
-        // the crossings past a net's end claim nothing where the round's least is farther on, by
-        // more than the points are told apart by; else that least is not known
+        // the crossings past a net's end claim nothing where a checked crossing of the round is
+        // farther on, by more than the points are told apart by; else its least is not known
         for (k, d, off) in nearer {
-            if !(least.get(k).is_some_and(|l| *l > d + tol)) {
+            if !claims.get(k).is_some_and(|c| c.clears(d, tol)) {
                 return Err(off);
             }
         }
         // a round clears the corner at the farther of its two faces' crossings: there its
         // ball touches both faces. At the nearer one the rail on the other face has not yet
-        // met that face's own next edge, and the contact there may lie past it
-        for (face, f, p) in contact.into_iter().flatten() {
+        // met that face's own next edge, and the contact there may lie past it. Every contact
+        // a crossing was let off by above is among these
+        for (face, f, p) in claims.iter().filter_map(Claim::contact) {
             let miss = |why| SetbackError::NoCrossing { face, why };
             self.on_face(f, p, &miss, budget, stop)?;
         }
-        Ok(least)
+        Ok(claims.iter().map(Claim::least).collect())
     }
 
     /// Checks that `p` (from the vertex) lies on `side`'s face, inside its edges or on one.
