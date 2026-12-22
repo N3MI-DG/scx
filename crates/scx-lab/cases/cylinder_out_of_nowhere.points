@@ -1,5 +1,5 @@
 points 1
-pin 4ea5c83307
+pin 6fc7c8262c
 
 point design
   note Brett's design: half-round nose (Fillet1 full, r 10), Fillet2 9. Both kernels cap the round's end with the nose cylinder continued into the block (135353.911907). Intended: the flat ledge at z = h, 135360.308292653 (t2 zzLT); ledge area 17778.495257772. Convert by hand: area and volume are within the lab's 1e-4 of the cap's, so adopt cannot see the fix.

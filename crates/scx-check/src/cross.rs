@@ -616,8 +616,8 @@ use scx_ssi::analytic::{self, Contact, Intersection};
 use scx_ssi::general::{self, Away, Branch, CurveBound, March, OnSurface, SharedRegion, Traced};
 use scx_surface::certificate::{Analytic, Proof, on_analytic};
 use scx_surface::{
-    Aim, AlongKept, Bracket, Closed, GapError, RecognizeKinds, Short, Surface, SurfaceError,
-    curve_curve_gap, point_curve_gap, recognize_kinds,
+    Aim, Bracket, Closed, GapError, RecognizeKinds, Short, Surface, SurfaceError, curve_curve_gap,
+    point_curve_gap, recognize_kinds,
 };
 
 use crate::error::CheckError;
@@ -794,6 +794,8 @@ pub(crate) fn run_pairs_capped(
 ) -> Result<Found, CheckError> {
     let mut out = Found::default();
     let n = pairs.len();
+    // What the crease proofs of all the pairs may spend, settled before the first is asked.
+    let mut creases = budget.remaining() / CREASE_SHARE;
     // Each face's surface as the general intersector is asked it ([`as_asked`]), made at its
     // first pair that asks and kept for the rest (row PF3955): the same net in every pair, so
     // `cells` keeps a net's cells for its other pairs as it keeps a face's own surface's.
@@ -810,8 +812,8 @@ pub(crate) fn run_pairs_capped(
     // Each NURBS face's plane or cylinder where it is proved on one ([`read_as`]), read at its
     // first pair that asks and kept for the rest.
     let mut flats = BTreeMap::new();
-    // Each NURBS face's whole knot spans as the crease proof's cells read them
-    // ([`AlongKept`]), kept for its other pairs.
+    // Each NURBS face's whole knot spans and its heights as the crease proof reads them
+    // ([`band::crease::Kept`]), kept for its other pairs.
     let mut spans = BTreeMap::new();
     // Each face's speeds over a box as the corner holes size it, kept for its other pairs.
     let mut kept_speeds = band::KeptSpeeds::default();
@@ -837,7 +839,11 @@ pub(crate) fn run_pairs_capped(
         let grant = Grant::of(budget.remaining() / (n - i) as u64, cap);
         let mut sub = Budget::new(grant.units);
         let before = out.undecided.len();
-        out.asked = crate::gaps::PairAsked::default();
+        let crease = (grant.units / CREASE_SHARE).min(creases);
+        out.asked = crate::gaps::PairAsked {
+            crease,
+            ..Default::default()
+        };
         let result = pair(
             body,
             fa,
@@ -859,6 +865,7 @@ pub(crate) fn run_pairs_capped(
         );
         // Also settle work done before a cancellation in this pair.
         budget.record(sub.used().min(grant.units));
+        creases = creases.saturating_sub(crease - out.asked.crease);
         result?;
         // A charge that fails is recorded, so it leaves more used than the grant holds.
         let lost = (out.asked.short || sub.used() > grant.units).then_some(grant.limit);
@@ -869,6 +876,35 @@ pub(crate) fn run_pairs_capped(
     }
     Ok(out)
 }
+
+/// [`band::crease::plane_crease_clean`] within the units set aside for it
+/// (`PairAsked::crease`): a proof that does not come out in them leaves the pair to the search,
+/// which has the rest of the grant. Run out, it is a proof lost to the grant
+/// (`PairAsked::short`), as a band's is.
+fn crease_clean<'b>(
+    faces: [Face<'b>; 2],
+    shared: &[EdgeId],
+    zone: f64,
+    spans: &mut BTreeMap<FaceId, band::crease::Kept<'b>>,
+    budget: &mut Budget,
+    asked: &mut crate::gaps::PairAsked,
+) -> bool {
+    let share = asked.crease.min(budget.remaining());
+    let mut own = Budget::new(share);
+    let clean =
+        band::crease::plane_crease_clean(faces, shared, asked.allowed, zone, spans, &mut own);
+    asked.short |= own.used() > share;
+    let spent = own.used().min(share);
+    asked.crease -= spent;
+    budget.record(spent);
+    clean
+}
+
+/// The part of the budget the crease proofs of a check may spend, and of its grant one pair's: at
+/// most one in this many, settled before anything is asked, so that the search has as much (a
+/// choice of method). It binds under a small budget only: the proof stops at its own count of
+/// cells, some thousands of units.
+const CREASE_SHARE: u64 = 2;
 
 /// Names whose limit left a pair of faces open. A pair that lost any proof to its grant
 /// (`lost`: a charge failed, on the grant or on a part of it, whose limit is
@@ -1723,7 +1759,7 @@ fn one_surface_overlap(domain: UvDomain, ea: Extent2d, eb: Extent2d) -> Vec<anal
 /// `speeds` keeps each face's [`band::axis_speeds`] over its box as the pair asks it, by face
 /// and by whether it is read on a procedural face's definition (the bands, module doc,
 /// "Procedural faces as their nets"), for the pairs after this one; `spans` keeps each NURBS
-/// face's whole knot spans as the crease proof reads them ([`AlongKept`]) and `kept_speeds`
+/// face's whole knot spans and heights as the crease proof reads them ([`band::crease::Kept`]) and `kept_speeds`
 /// each face's speeds over a box as the corner holes size it ([`band::KeptSpeeds`]), likewise
 /// (row PF3162); `cells` each face's cells over a box as the general intersector reads them
 /// ([`general::KeptCells`], row PF3428), on each face's surface as asked, kept in `asked`
@@ -1737,7 +1773,7 @@ fn pair<'n, 'b: 'n>(
     touch: bool,
     speeds: &mut BTreeMap<(FaceId, bool), Option<band::AxisSpeeds>>,
     flats: &mut BTreeMap<(FaceId, Read), Option<Surface>>,
-    spans: &mut BTreeMap<FaceId, AlongKept<'b>>,
+    spans: &mut BTreeMap<FaceId, band::crease::Kept<'b>>,
     kept_speeds: &mut band::KeptSpeeds,
     asked: &'n AskedNets<'b>,
     cells: &mut general::KeptCells<'n>,
@@ -1938,18 +1974,22 @@ fn pair<'n, 'b: 'n>(
     {
         return Ok(());
     }
-    // A plane and a NURBS face meeting along shared edges, decided whole from the net's
-    // height over the plane (`band` module doc, "Creases on a plane"; row PF2576): before the
+    // A plane, or a net as flat as one, and a NURBS face meeting along shared edges, decided
+    // whole from the net's height over the plane (`band` module doc, "Creases on a plane"; row PF2576): before the
     // strips and bands where a shared edge's pcurve runs across the net's box (no side band
     // is proved there), else at the first ask they leave. Where a cell is left undecided the
     // pair is asked as before, with what the proof left of its grant.
     // perf: SD250 (PF2576): the cells' proof once on each plane x NURBS pair sharing an edge
     // that runs across the box or reaches an ask, in place of the crease's trace where it
-    // decides.
-    let mut creased = false;
-    if band::crease::across_the_box([a, b], &shared, allowed) {
+    // decides. PF6926: a net x net pair, one of them flat, is tried where the edge runs across
+    // the box and not at the first ask: along a side its bands decide it for less (a block's
+    // twin took twice its work with both). Reading a net's heights costs a product a control
+    // point, once a face.
+    let plane = |f: Face<'_>| matches!(f.surface(), Surface::Plane(_));
+    let mut creased = !plane(a) && !plane(b);
+    if band::crease::across_the_box([a, b], &shared, allowed, spans) {
         creased = true;
-        if band::crease::plane_crease_clean([a, b], &shared, allowed, zone, spans, budget) {
+        if crease_clean([a, b], &shared, zone, spans, budget, &mut out.asked) {
             return Ok(());
         }
     }
@@ -2617,7 +2657,7 @@ fn pair<'n, 'b: 'n>(
             // The crease proof where it was not tried before the strips (above).
             if !creased {
                 creased = true;
-                if band::crease::plane_crease_clean([a, b], &shared, allowed, zone, spans, budget) {
+                if crease_clean([a, b], &shared, zone, spans, budget, &mut out.asked) {
                     return Ok(());
                 }
             }

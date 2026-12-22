@@ -57,6 +57,7 @@ mod crescent;
 pub mod curve_sweep;
 mod error;
 mod faceface;
+mod filled;
 mod foot_along;
 mod geom;
 mod given;

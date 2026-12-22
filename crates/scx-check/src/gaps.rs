@@ -97,6 +97,9 @@ pub(crate) struct PairAsked {
     /// It lost an optional proof to a part of its grant (`cross::band::Banded::short`): left
     /// open, it is open for the grant's limit (`cross::Grant::limit`).
     pub(crate) short: bool,
+    /// The units its crease proof may spend, set before it is asked (`cross::CREASE_SHARE`), less
+    /// what that has spent.
+    pub(crate) crease: u64,
 }
 
 /// The gaps' findings and what they left undecided.

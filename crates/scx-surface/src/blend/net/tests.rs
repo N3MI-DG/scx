@@ -1840,6 +1840,70 @@ fn a_folds_onset_does_not_hang_on_the_scans_stations() {
     assert_eq!(clear.balls_fold(run(0.0, 20.0), &stop).unwrap(), None);
 }
 
+/// The rolling ball of a radius from 1 to 2 over half the turn of the top rim of a cylinder of
+/// radius 10 and height 10 whose axis stands at `x = off`, the ball inside.
+fn rim_law_round_off(off: f64) -> Blend {
+    use core::f64::consts::PI;
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let top = Point3::new(off, 0.0, 10.0);
+    let wall = Cylinder::new(
+        frame(Point3::new(off, 0.0, 0.0), z),
+        mm(10.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let law = Law::new(
+        Measure::Radius,
+        LawRound::RollingBall,
+        &[1.0, 2.0],
+        0.0,
+        1.0 / PI,
+    )
+    .unwrap();
+    Blend::new(
+        [
+            Support::new(
+                Arc::new(plane(top, z)),
+                Side::Back,
+                Curve2::Circle(Circle2::new(Frame2::WORLD, mm(8.0), Sense::Forward).unwrap()),
+            ),
+            Support::new(
+                Arc::new(Surface::Cylinder(wall)),
+                Side::Back,
+                Curve2::Line(Line2::new(Point2::new(0.0, 8.0), Vec2::new(10.0, 0.0)).unwrap()),
+            ),
+        ],
+        Curve::Circle(Circle::new(frame(top, z), mm(10.0), Sense::Forward).unwrap()),
+        Size::Law(law),
+        Section::Circle,
+    )
+    .unwrap()
+}
+
+/// Truth row (PF6858): moving a body moves its balls and changes nothing else, so a span's
+/// proved progress is the same wherever the body stands, but for the coordinates' rounding (a
+/// tenth is allowed for it). A law from 1 to 2 round half a cylinder's top, 2000 off: read about
+/// the world's origin the bound fell with the distance, and the run was cut into some forty
+/// times the spans.
+#[test]
+fn a_spans_progress_does_not_fall_far_from_the_origin() {
+    use core::f64::consts::PI;
+    let stop = Stop::new();
+    let least = |off: f64| {
+        let b = rim_law_round_off(off);
+        let seeds = super::Seeds::marched(&b, 0.0, PI, &stop).unwrap();
+        let (from, to) = (PI / 4.0, PI / 4.0 + PI / 1024.0);
+        super::progress_over(&b, from, to, &seeds)
+            .unwrap_or_else(|| panic!("no feet proved at {off}"))
+    };
+    let near = least(0.0);
+    assert!(near > 0.0, "{near}");
+    for off in [500.0, -2000.0] {
+        let far = least(off);
+        assert!(far >= 0.9 * near, "{far} at {off}, {near} at 0");
+    }
+}
+
 /// The round where a post's cavity (radius 10 about `z`) meets its ceiling `z = 10`, rounded
 /// by 6 (PF1552's one-post shell): the ball's centre runs on the circle of radius 4 at height
 /// 4, inside the ball's own radius, so the round is a spindle torus, no analytic kind.

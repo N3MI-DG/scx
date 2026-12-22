@@ -37,6 +37,7 @@ pub mod finish;
 pub mod id;
 mod inner;
 pub mod iso_face;
+mod line_piece;
 pub mod locus;
 mod made;
 pub mod need;
@@ -67,12 +68,13 @@ pub use check::{edge_too_short, least_pole_reach};
 pub use cross_proof::{CrossProof, CrossWhy, OperandFace};
 pub use document::Document;
 pub use draft::{
-    Coincident, Draft, EdgeJoin, FaceMerge, FinOrderError, Healed, Left, Refusal, ReverseError,
-    SplitError, TransformError, Why,
+    Coincident, Draft, EdgeJoin, FaceMerge, FinOrderError, Healed, Left, RadialOrder, Refusal,
+    ReverseError, SplitError, TransformError, Why,
 };
 pub use error::{Absent, TableFull};
 pub use finish::{FinishCause, GeometryCause, OrientationCause, StructureCause, Unfinished};
 pub use id::{EdgeId, Entity, EntityKind, FaceId, IdMap, RegionId, ShellId, VertexId};
+pub use line_piece::LinePiece;
 pub use locus::{Located, Locus};
 pub use part::{Contact, PartError, RegionContact, compound};
 pub use pcurve::{

@@ -14,14 +14,17 @@
 use core::f64::consts::PI;
 
 use scx_frames::gusset::MAX_SIZE;
+use scx_frames::joint_lines::{AtJoint, MemberLine, joint_point};
 use scx_frames::joint_plate::{
     Arm, CornerCut, HoleLine, HoleRoom, Number, OutlineLimits, OutlineShape, Plate, PlateError,
     PlateOutline, Strip, plate_outline,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
+use scx_num::frame::Frame;
 use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, UnitVec2};
+use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment, SegmentKind, Sense};
 
 const STRAIGHT: OutlineShape = OutlineShape {
@@ -202,6 +205,49 @@ fn straight_outlines_go_through_the_members_corners() {
     arms[0].strip = strip(0.0, 10.0, 100.0, None);
     let o = outline(&arms, &STRAIGHT).unwrap();
     assert_corners(&o.plate, &[(100.0, -40.0), (0.0, 100.0), (-100.0, -40.0)]);
+}
+
+/// Members whose lines miss one point by up to 0.3 are laid out about their joint: each runs
+/// through it or ends there within SolidCraft's 0.5, and the plate is the one of members that
+/// meet, its reaches from the joint.
+#[test]
+fn a_plate_over_members_that_miss_each_other_is_laid_from_their_joint() {
+    let member = |deg: f64, off: f64, from: f64| {
+        let u = dir(deg).as_vec();
+        let at = |t: f64| (u * t + u.perp() * off).to_point();
+        [at(from), at(900.0)]
+    };
+    let members = [
+        member(0.0, 0.3, -900.0),
+        member(45.0, -0.2, 0.0),
+        member(135.0, 0.0, 0.0),
+    ];
+    let lines = |o: Point2| {
+        let frame = Frame::new(Point3::new(o.x, o.y, 0.0), Vec3::Z, Vec3::X).unwrap();
+        members.map(|ends| {
+            let [a, b] = ends.map(|q| Point3::new(q.x, q.y, 0.0));
+            MemberLine::in_plane(&frame, a, b, 1e-6).unwrap()
+        })
+    };
+    let joint = joint_point(&lines(p(0.0, 0.0)), 0.5).unwrap();
+    let arms = lines(joint).map(|l| {
+        assert!(l.passes_within(0.5, p(0.0, 0.0)));
+        let (u, start) = match l.at_joint(0.5).unwrap() {
+            AtJoint::Through(u) => (u, None),
+            AtJoint::Ends(u) => (u, Some(0.0)),
+        };
+        Arm {
+            strip: Strip::new(u, 0.0, 100.0, start).unwrap(),
+            reach: 260.0,
+        }
+    });
+    let (got, want) = (outline(&arms, &STRAIGHT), outline(&k(), &STRAIGHT));
+    let (got, want) = (got.unwrap().plate, want.unwrap().plate);
+    let want: Vec<_> = corners(&want).iter().map(|c| (c.x, c.y)).collect();
+    assert_corners(&got, &want);
+    for arm in &arms {
+        assert_eq!(contact(&got, &arm.strip).len(), 1);
+    }
 }
 
 #[test]

@@ -1288,7 +1288,13 @@ fn progress_over(blend: &Blend, a: f64, b: f64, seeds: &Seeds) -> Option<f64> {
     let cpp = at(feet.c, 2) * Ivl::from(2.0);
     let (r, rp, rpp) = (feet.r.at(0), feet.r.at(1), feet.r.at(2) * Ivl::from(2.0));
     let a0 = cp.dot(cp) - rp * rp - r * rpp;
-    let q = controls(Layout::TwoArcs, feet, Vec3::new(0.0, 0.0, 0.0))?;
+    // about a point near the span's centres: a control point is read back from its homogeneous
+    // row through the arc's enclosed weight, which widens it by its distance from that point.
+    // About the world's origin the spans were halved the more the further the body stood from
+    // it (row PF6858). Moving to the point is interval arithmetic, so its rounding is counted
+    let o = c.map(Ivl::mid);
+    let to_c = lifted::<Ivl>(o) - c;
+    let q = controls(Layout::TwoArcs, feet, o)?;
     let mut most = f64::NEG_INFINITY;
     for h in &q {
         let [x, y, z, w] = h.map(|s| s.at(0));
@@ -1296,7 +1302,7 @@ fn progress_over(blend: &Blend, a: f64, b: f64, seeds: &Seeds) -> Option<f64> {
             return None;
         }
         let p = Vec3::new(x / w, y / w, z / w);
-        most = most.max((p - c).dot(cpp).hi);
+        most = most.max((p + to_c).dot(cpp).hi);
     }
     let lo = a0.lo - most;
     lo.is_finite().then_some(lo)

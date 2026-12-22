@@ -1624,7 +1624,10 @@ pub enum Removal {
     Closed,
     /// A face no wider than the edges either side of it reach is made one of them, the faces
     /// beside it meeting along it ([`WarningKind::LensDropped`],
-    /// [`WarningKind::StripDropped`], which name it).
+    /// [`WarningKind::StripDropped`], which name it). Also the neck a union's two solids would
+    /// be joined through, thinner than the resolution where their walls overlap: its edges are
+    /// made one point or line, and the solids meet there without being joined (PF3435,
+    /// PF6251).
     Collapsed,
     /// A narrow flat between two picked edges that are one corner, taken whole by the one
     /// round asked across that corner (a blend's rows `PF3962`, `PF4027`, `PF4029`), or by
@@ -1637,7 +1640,8 @@ pub enum Removal {
 
 /// A feature an operation left out ([`Brep::removed`]): as thinner than the resolution, or
 /// taken whole by a round ([`Removal::Rounded`]); how, over how much area, and how far that
-/// may have moved the body's volume from the exact one.
+/// may have moved the body's volume from the exact one. A transform of the whole body scales both
+/// figures with it ([`Draft::transform`](crate::Draft::transform)).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Removed {
     /// How it was left out.

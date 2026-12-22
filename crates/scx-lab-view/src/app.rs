@@ -1751,7 +1751,7 @@ impl App {
     }
 
     fn right(&mut self, ui: &mut egui::Ui) {
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        steady(ui, "report panel", |ui| {
             if self.building {
                 ui.label(RichText::new("building...").italics());
             }
@@ -2142,6 +2142,14 @@ impl App {
             (whole, None)
         };
         let aspect = f64::from(rect.width() / rect.height().max(1.0));
+        let mut camera = self.camera;
+        camera.hold(
+            [self.scene(), self.pin_scene().filter(|_| self.beside)]
+                .into_iter()
+                .flatten()
+                .map(|s| (s.centre, s.radius)),
+        );
+        self.camera = camera;
         let shift = ui.input(|i| i.modifiers.shift);
         let d = response.drag_delta();
         let (dx, dy) = (f64::from(d.x), f64::from(d.y));
@@ -2974,14 +2982,18 @@ impl eframe::App for App {
         egui::Panel::left("case")
             .default_size(280.0)
             .min_size(260.0)
-            .show(ui, |ui| self.left(ui));
+            .show(ui, |ui| steady(ui, "case panel", |ui| self.left(ui)));
         if self.editor.open && self.missing.is_none() {
             let edited = self.running.is_some();
             let mut act = None;
             egui::Panel::left("script")
                 .default_size(380.0)
                 .min_size(260.0)
-                .show(ui, |ui| act = self.editor.ui(ui, self.now, edited));
+                .show(ui, |ui| {
+                    act = steady(ui, "script panel", |ui| {
+                        self.editor.ui(ui, self.now, edited)
+                    });
+                });
             if let Some(a) = act {
                 self.edit_script(&a);
             }
@@ -3001,6 +3013,18 @@ impl eframe::App for App {
         self.picker_window(&ctx);
         egui::CentralPanel::no_frame().show(ui, |ui| self.view(ui));
     }
+}
+
+/// A side panel's contents, taking the panel's size whatever they are (PF7077, Brett 12-22).
+/// A panel remembers the size its contents took, so a longer line or a wider table made it
+/// grow, and a shorter one shrink. In here the contents wrap to the panel's width, and what
+/// does not fit scrolls, so only a drag of its edge changes a panel's size.
+fn steady<R>(ui: &mut egui::Ui, id: &str, contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    egui::ScrollArea::both()
+        .id_salt(id)
+        .auto_shrink([false, false])
+        .show(ui, contents)
+        .inner
 }
 
 /// The Report window's form: the description, then every value the report carries
@@ -3140,6 +3164,44 @@ mod tests {
         assert!(seen > 10, "only {seen} bundled points");
         // a case without points has no block
         assert_eq!(block_height(0, None), 0.0);
+    }
+
+    #[test]
+    fn a_side_panel_keeps_its_size_whatever_it_holds() {
+        // PF7077 (Brett): the panels grew and shrank with their contents.
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 800.0),
+            )),
+            ..egui::RawInput::default()
+        };
+        // a frame with contents of this size on both sides: the panels' widths
+        let frame = |wide: f32, tall: f32| {
+            let mut widths = [0.0; 2];
+            let mut out = ctx.run_ui(input.clone(), |ui| {
+                let block = |ui: &mut egui::Ui| {
+                    steady(ui, "block", |ui| {
+                        ui.allocate_exact_size(egui::vec2(wide, tall), Sense::hover());
+                    });
+                };
+                let left = egui::Panel::left("l").default_size(280.0).min_size(260.0);
+                let right = egui::Panel::right("r").default_size(340.0).min_size(320.0);
+                widths[0] = left.show(ui, block).response.rect.width();
+                widths[1] = right.show(ui, block).response.rect.width();
+            });
+            out.textures_delta.clear();
+            widths
+        };
+        frame(10.0, 10.0); // the first frame lays the panels out
+        let start = frame(10.0, 10.0);
+        assert!(start[0] >= 260.0 && start[1] >= 320.0, "{start:?}");
+        for (wide, tall) in [(900.0, 10.0), (900.0, 3000.0), (10.0, 3000.0), (10.0, 10.0)] {
+            for _ in 0..3 {
+                assert_eq!(frame(wide, tall), start, "contents {wide} by {tall}");
+            }
+        }
     }
 
     /// The shapes `overlay` paints over a 400 x 300 view, one headless frame.

@@ -113,6 +113,7 @@ use crate::overflow::{Cleared, OpenCut, OverflowPlan, RollWhy, SeamsHeld, plan_o
 use crate::rail_apart::Beside;
 use crate::retried::Retried;
 use crate::rollover::cusp::Rolled;
+use crate::setback::flat_on::normal_inside;
 use crate::touch::TouchError;
 use crate::turned_back::TurnedBack;
 use crate::{
@@ -2029,7 +2030,7 @@ fn ordinary(
             if matches!(
                 refused,
                 InsertError::Unrolled {
-                    why: RollWhy::Concave,
+                    why: RollWhy::Concave | RollWhy::FarEdge { .. },
                     ..
                 }
             ) {
@@ -2272,6 +2273,11 @@ fn scaled_to_unit_weight(
 /// wall, its contact past the groove's rim): the pin refuses it by its class
 /// (`ConcaveOverflow`) and names the largest size whose rails stay on their faces
 /// (`note_fit_on_its_faces` in `create_fillet_brep`).
+///
+/// And so is a ball rolling on its face's far edge whose round is not built
+/// ([`RollWhy::FarEdge`], row PF5502). The size named is the largest at which the rails stay on
+/// the faces asked, no far edge touched: some sizes between it and the one asked, whose balls
+/// roll on the far edge clear of what held this one back, may build too.
 // perf: such a refusal costs the fit's search and, in [`fit_named_if_built`] or [`concave_named`], one blend at
 // the fit, as the pin's does
 fn cap_refused_as_too_large(
@@ -2283,7 +2289,7 @@ fn cap_refused_as_too_large(
     if !matches!(
         refused,
         InsertError::Unrolled {
-            why: RollWhy::Cap { .. } | RollWhy::Concave,
+            why: RollWhy::Cap { .. } | RollWhy::Concave | RollWhy::FarEdge { .. },
             ..
         }
     ) {
@@ -2373,7 +2379,8 @@ fn at_named_fit(asks: &[BlendAsk], refused: &InsertError) -> Option<Vec<BlendAsk
     Some(each)
 }
 
-/// A concave round whose contact leaves its face ([`RollWhy::Concave`], row `PF6362`), named
+/// A concave round whose contact leaves its face ([`RollWhy::Concave`], row `PF6362`; one that
+/// rolls on the far edge and is not built, [`RollWhy::FarEdge`], row `PF5502`), named
 /// too large with a size below its limit only where the same request at that size is built by
 /// [`blend_with`], as the caller would ask for it; its own refusal, with where the round
 /// leaves, where no such check could be made (picks of several sizes, a size only estimated:
@@ -8474,7 +8481,7 @@ fn blend_metered(
     // comes in `create_fillet_brep` after its trace and corners refuse
     // (a lone round keeping a face's far edge, row PF3892, is not read here: the pin's check
     // reads the kept round's rails, which stay on the face)
-    if crate::outline::decided(body, &plan, asks, opts, budget, cx.stop)?.is_none()
+    if crate::outline::decided(body, &plan, asks, opts, cx.promotes(), budget, cx.stop)?.is_none()
         && let Some(refused) = crate::band_cut::cuts_the_part(body, asks, cx)?
     {
         return Err(refused);
@@ -11908,7 +11915,7 @@ fn once(
     }
     // a concave round wider than the face it rolls off, whose far edge is sharp and convex:
     // the ball rolls on that edge (row LP1-NG2), built whole; a decided roll whose region is
-    // refused falls through to the routed path owing ScxRetry (RD72, `on_edge` module docs)
+    // not built is refused (`on_edge` module docs)
     if plan
         .overflows()
         .iter()
@@ -12458,6 +12465,10 @@ fn once_routed(
                         },
                     }
                 })?;
+            // setbacks solved on nets owe their proof in either mode (row PF6266)
+            for owed in fill.hole.setbacks.iter().filter_map(|s| s.owed) {
+                cx.scratch.owe(owed, None);
+            }
             fills.push((*vertex, fill));
         }
         // the pin's convex N x N corner of more than four rounds (row PF5933): its n-sided
@@ -23203,11 +23214,24 @@ impl Insert<'_> {
         within: f64,
         budget: &mut Budget,
     ) -> Result<Option<(Curve2, f64)>, InsertError> {
-        let Some(net) = surface_net(surface) else {
-            return Ok(None);
-        };
+        match surface_net(surface) {
+            Some(net) => self.fitted_on(curve, &net, over, within, budget),
+            None => Ok(None),
+        }
+    }
+
+    /// The pcurve of `curve` over `over` fitted on the net `net` within `within`, with the
+    /// bound of its gap; `None` where none is.
+    fn fitted_on(
+        &self,
+        curve: &Curve,
+        net: &Surface,
+        over: Extent1d,
+        within: f64,
+        budget: &mut Budget,
+    ) -> Result<Option<(Curve2, f64)>, InsertError> {
         let aim = PcurveAim::within(within);
-        match spline_pcurve(curve, &net, over, aim, self.res, budget, self.stop) {
+        match spline_pcurve(curve, net, over, aim, self.res, budget, self.stop) {
             Ok(fit) => {
                 let bound = fit.bound;
                 Ok(Some((PcurveFit::Fitted(fit).curve(), bound)))
@@ -23424,6 +23448,8 @@ impl Insert<'_> {
                 None
             };
             let mut by_face: Vec<(FaceId, Vec<OnFace>)> = Vec::with_capacity(2);
+            // each use fitted on a NURBS face, with how far it is at most from its edge
+            let mut fitted: Vec<(FaceId, EdgeId, f64)> = Vec::new();
             // a spring's edges run in the loop's order, half on each half of the spring (a
             // crease's two sides, row PF5177, two edges each): the half from its first end on
             // its first face, the half that starts at the other end on the other
@@ -23466,6 +23492,17 @@ impl Insert<'_> {
                     .clone();
                 let pc = match pcurve_of(&curve, &surface, interval, self.res) {
                     Ok(pc) => pc,
+                    // a set-back corner's edge on a NURBS face (row PF6266)
+                    Err(PcurveError::NoClosedForm { .. })
+                        if matches!(surface, Surface::Nurbs(_)) =>
+                    {
+                        let approx = self.res.approx().mm();
+                        let (pc, off) = self
+                            .fitted_on(&curve, &surface, interval, approx, budget)?
+                            .ok_or_else(|| bad.clone())?;
+                        fitted.push((face, h, off));
+                        pc
+                    }
                     // a Gⁿ round's (row PT12): fitted on its net within the tolerance
                     Err(PcurveError::NoClosedForm { .. }) => {
                         self.on_net_within(
@@ -23507,6 +23544,9 @@ impl Insert<'_> {
                     touched.push(face);
                 }
             }
+            for (face, h, off) in fitted {
+                self.stands_off(face, h, off)?;
+            }
         }
         // its faces, on the sides of the face across where the normals agree
         let mut made = Vec::with_capacity(sc.fill.faces.len());
@@ -23535,13 +23575,14 @@ impl Insert<'_> {
                 };
                 let t = interval.mid();
                 let nrec = self.draft.face(*nb).ok_or_else(|| bad.clone())?.record();
-                let here = rec.surface.normal(curve.point(t), ABOVE);
-                let there = nrec.surface.normal(pc.point(t), ABOVE);
+                // from inside each surface: a round's section lies at its net's end
+                let here = normal_inside(&rec.surface, curve.point(t));
+                let there = normal_inside(&nrec.surface, pc.point(t));
                 let (Some(here), Some(there)) = (here, there) else {
                     continue;
                 };
                 let [front, back] = nrec.sides;
-                sides = Some(if Vec3::from(here).dot(Vec3::from(there)) >= 0.0 {
+                sides = Some(if here.dot(there) >= 0.0 {
                     [front, back]
                 } else {
                     [back, front]

@@ -3480,7 +3480,7 @@ fn plan_body(
                             tolerance.mm(),
                             budget,
                             stop,
-                        )) =>
+                        )?) =>
             {
                 // row PF6216: round a closed chain every face of its links is continued, not
                 // only the one along the chain: the sheet is cut by the faces beyond them, and

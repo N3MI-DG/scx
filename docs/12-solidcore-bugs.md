@@ -89,6 +89,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`loft-connector-no-edge-on-soft-column`](#loft-connector-no-edge-on-soft-column): a loft connector between two points of smooth sections gives no edge if the loft already pairs them.
 - [`loft-leave-creases-circles`](#loft-leave-creases-circles): an end angle or strength on a loft through circles creases its walls inside one face.
 - [`loft-wall-of-no-area-on-a-shared-side`](#loft-wall-of-no-area-on-a-shared-side): a loft between sections that share a side, or part of one, fails outright or builds a face of no area that its own check fails.
+- [`loft-folds-back-on-its-cap`](#loft-folds-back-on-its-cap): a loft whose section starts inside the first section's plane, or of three sections of which two share a side, is built with its wall on its own cap or on itself; its own check fails it.
 - [`edge-sweep-overlaps-its-own-face`](#edge-sweep-overlaps-its-own-face): an edge turned in place over its own face gives a body with two faces lying on each other.
 - [`ring-joined-on-its-seam-refused`](#ring-joined-on-its-seam-refused): a whole ring joined to an extrusion of its own profile circle, the extrusion's start rim on the ring's seam, is refused with an internal status.
 - [`creased-bar-turned-refused`](#creased-bar-turned-refused): a drafted (creased) bar turned 280 degrees about an axis beside it is refused with an internal status, though the pin's swept volume takes any body bounded by planes turned short of a whole turn.
@@ -312,6 +313,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`solidcore-curve-type-at-a-touch`](#solidcore-curve-type-at-a-touch): a rim along which two walls cross, touching at its middle, is labelled tangent by the pin; scx reads the other fractions and labels it crossing.
 - [`setback-corner-sharp-edges-refused`](#setback-corner-sharp-edges-refused): three concave rounds meeting at a saddle vertex with sharp convex edges between them are refused by solidcore; scx builds a smooth setback corner in which the sharp edges fade out to points.
 - [`acute-cylinder-corner-set-back-refused`](#acute-cylinder-corner-set-back-refused): a setback of 3 at an acute corner beside a cylinder is refused though it fits.
+- [`cylinder-spring-lifted-by-an-edge-s-extension`](#cylinder-spring-lifted-by-an-edge-s-extension): a set-back corner's edge on a cylinder is lifted out of the way of a notch's edge that ends millimetres short of it (row PF6818).
 - [`cylinder-spring-follows-its-origin`](#cylinder-spring-follows-its-origin): a set-back corner beside a cylinder moves up to 0.31 mm with where the cylinder's origin lies along its axis (1000 mm away), the solid being the same; scx's does not (row PF6565).
 - [`widest-wedge-bound-out-of-pieces`](#widest-wedge-bound-out-of-pieces): an unequal chamfer on a rim whose wedge varies is measured at a wedge set by the widest wedge's bound; the pin's bound runs out of pieces on a leaning hole's rim and is looser, scx's meets its gap.
 - [`union-splits-wall-on-seam-past-footprint-corner`](#union-splits-wall-on-seam-past-footprint-corner): a cylinder united with an equal one leaning out of it keeps the first's wall as two faces, split along its seam from the corner of the other's footprint; scx keeps one.
@@ -370,10 +372,14 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Truth: one solid, `2 pi r^2 H - lens H`, the lens two circular segments (x = d / 2, q = sqrt((r - x)(r + x)), area 2 (r^2 atan2(q, x) - x q) = 9.4280890061e-8): 9424.777955112526.
 - solidcore (pin 201c9b5c48, every upstream fix on): 2 lumps, check valid, volume 9424.77796076938 (the two whole cylinders). At an overlap of 2e-5 or more it builds one solid.
 - scx (main c930ea01b9): two solids sharing one edge of four fins, the same summed volume (the lens read as a touch at the coincidence reach); being fixed on PF6232 (the lens at the zone is a crossing, the 12-12 point-touch ruling).
+- The same two rods by the other operations, and a hair past the zone (pin 784a872481, every upstream fix on; the lens is `area x 60`):
+  - Overlap at the zone, intersected: empty, in both orders. Truth: the lens, one solid of 5.656853404e-6. Subtracted: the first rod whole, 4712.38898038 (truth: less the lens).
+  - Overlap 1.2e-5: united, one solid at 9424.77795333 in one order, `NotSolid` in the other; intersected, `ResultBoundsNoMaterial` in one order, 7.436126684e-6 in the other; both subtractions refused.
+  - Overlap 1.5e-5: all six refused. At 2e-5 all six build (the intersection 1.5999995e-5).
 - Turning a rod changes the answer (PF6253, pin 784a872481, every upstream fix on). Same rods, overlap 1e-5, seams turned from the line of centres by 1, 0, 5e-4, 1e-3 and 2e-3 rad: where it builds, the common part is empty, a cut is the whole rod and a union two solids; other turns fail with `Status(1001)` or `LoopLeftOpen`. At 1.05e-5 a union with both seams away from the lens is right (9424.777954683), but its common part and cuts fail with `Status(1001)`, and with both seams on the line of centres a cut is returned inside out (volume -4712.389, check invalid).
 - The same with one rod's top edge chamfered (a cone, 5 to 4 over 1; PF6645, same pin, 9 seam placings, 54 operations): 0 right at 1e-5, 11 at 1.2e-5 (the rest `Status(1001)`, `NotSolid`, `ResultBoundsNoMaterial` or an invalid body), 53 at 2e-5, all from 1e-4.
 - scx since PF6253: plain rods build the closed form at every one of those turns, in both orders. Evidence: `crates/scx-boolean/tests/seam_in_lens.rs`; research 88, "PF6253 as built, slice 1".
-- Row: PF6232, PF6253 (scx). Seen: pin 201c9b5c48, 784a872481.
+- Row: PF6232, PF6251, PF6253 (scx). Seen: pins 201c9b5c48 and 784a872481.
 
 ### `groove-two-zones-deep-lost`
 
@@ -1400,6 +1406,16 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - solidcore (ba1011fe0d, probe of `solidcore_ops::sweep::loft`): the wedge and the half-disc wedge refused `Status(1001)`; the 15 x 10 one built, volume 618.7184335382291, 6 faces, with `SmTrimmingTools` tests 3 and 4 failing ("Face Loop has bad orientation", "Face Loop has zero area") in its own check. Two triangles sharing one corner build right (166.666666666667, check clean).
 - scx: the wedges built, Full clean, the shared side's wall collapsed onto the edge the caps share (polygons through `loft::flat`'s polyhedron, curved sections through the skin with the shared corners one vertex each); the 15 x 10 one refused by name (`LoftRefusal::Folded`) before any body is made. Building it split is a post-parity row.
 - Evidence: research 88, "PF3059 as built".
+- Seen: current pin.
+
+### `loft-folds-back-on-its-cap`
+
+**A loft whose wall comes back onto its own end face, or onto itself, is built and returned; solidcore's own check calls the body invalid.**
+
+- Input: (a) a 20 x 10 rectangle on XY lofted to the same rectangle on XY turned 45 degrees about the line y = g, for g from 2e-5 to 5; (b) three 20 x 10 rectangles, the first two on planes 0 and 45 degrees about a side they share, the third at 60 or 90 degrees about a line parallel to that side and 1 to 20 below it.
+- Truth: no solid. (a) The ruled wall between the two sides on the line's side lies in the bottom cap's plane, over the cap. (b) The skin passes through the shared side twice and through the third section's side once, so it leaves the shared side and comes back to it: the wall lies on itself. At g = 0 and at g < 0 the loft of two is a solid (the wedge, 707.10678118655 at g = 0).
+- solidcore: builds both; the bodies' volumes are the same as scx built before, and its check (SMLib's) reports them invalid.
+- scx: refused by name before any body is made, `LoftRefusal::BackOnCap` for (a) and `LoftRefusal::SectionsMeet` for (b) (`sc_b13::loft`, row `PF3287`). A sweep asked for with its folds keeps them at the bends it marks (`Loft::with_folds`). It built both too until then, and its Full check failed them (`FacesCross`, `EdgesOverlap`; `CurveShape`).
 - Seen: current pin.
 
 ### `pins-beside-block-union-turned-frame-wrong`
@@ -3932,6 +3948,17 @@ Evidence: scx-blend tests/setback_insert.rs `a_setback_just_past_the_rails_cross
 
 Evidence: a probe of each kernel, 12-22; the formula alone gives the same 0.308256. Current pin.
 
+### `cylinder-spring-lifted-by-an-edge-s-extension`
+
+**A set-back corner's edge on a cylinder (the spring) is lifted out of the way of another edge's extension past its own ends.**
+- Input: the disc of radius 10, z 0 to 10, less `x > 4`, with a notch 0.16 wide and 0.45 deep cut in the cylinder from x 0.96, 1 or 6 high from the bottom; the three edges at (4, sqrt 84, 10) rounded 2.5, 3 and 2, a setback of 6 asked there.
+- Truth: the notch's uprights end at its roof, below the spring, so nothing is in the spring's way and it needs no lift.
+- solidcore (54472e42f5, traced): the first spring is found "not clear" of the two uprights, read from z -1234567 to 1234567 (from -7407402 to 7407402 at roof 6), and is lifted by 0.009558977: 2254.457644177 (roof 1) and 2254.104163209 (roof 6). With the notch at x -6 the first spring is kept.
+- Cause: `blend_corner/setback.rs` `spring_trims` cuts an edge's curve to the edge's interval only where `include_incident` is set; the first spring's test does not set it. The code is the same at 4ea5c83307.
+- scx: keeps the first spring, 0.0047 mm^3 apart.
+
+Evidence: a traced copy of the pin, 12-22.
+
 ### `acute-cylinder-corner-set-back-refused`
 
 **At an acute corner beside a cylinder the pin refuses a setback that fits.**
@@ -6412,6 +6439,17 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - What a user sees: the underside weld along the chord is listed short.
 - scx (PF5076): `scx_frames::joint_plate::Plate::overhangs` takes each side edge as far as the plate reaches: 49.024.
 - Evidence: scx-frames `tests/joint_plate.rs` `a_side_edge_runs_as_far_as_the_plate`.
+- Row: none (scx right). Seen: SolidCraft 54472e42f5, pin 784a872481.
+
+### `pin-joint-of-members-nearly-in-line`
+
+**SolidCraft refuses a joint plate ("members must meet at one point") where a chord is drawn in two halves a hair out of line, because the halves' own lines meet far from the joint.**
+- Input (`cad_geom::plate_layout::{meets_mean, lines_pass_near}`, tolerance 0.5): lines from (0, 0) to (1000, 0), from (0, 1e-5) to (-1000, 3e-5), and from (0, 0) to (0, 800).
+- Truth: all three pass within 1e-5 of the origin.
+- SolidCraft (54472e42f5, as at the pin 784a872481, run): the joint is (166.67, 3.3e-6), 166.67 from the branch, so refused. The mean weighs the halves' meeting at (500, 0) like the two real ones; halves in line to within 1e-9 are skipped.
+- scx (PF5076; Brett, D106, 12-22): `scx_frames::joint_lines::joint_point` is the point within the tolerance of every line whose squared distances from them sum least: (0, 5e-6). Where every line passes through one point the two agree. Where three do not, the joint moves (y = 0, x = 0 and x + y = 3: (0.75, 0.75), the pin's (1, 1)), by more than the lines miss each other where two of them are nearly parallel: research 88 "PF5076 as built" has the measured moves. SolidCraft's mean stays as `mean_of_meetings`, for joints saved under it.
+- The limit is 0.5 for every member, equality included, with no allowance for rounding: a joint past it by a rounding is refused, though the pin's mean passes it in some orders of its members (Brett, D110, 12-22; 2 of 320,000 joints made to touch the limit).
+- Evidence: scx-frames `tests/joint_lines.rs` `a_chord_in_two_halves_nearly_in_line_keeps_its_joint`, `a_split_chord_that_leans_a_hair_keeps_its_joint`, `two_joints_the_mean_passes_by_a_rounding_are_apart_in_every_order`.
 - Row: none (scx right). Seen: SolidCraft 54472e42f5, pin 784a872481.
 
 ### `pin-hole-beside-an-arc-refused`
