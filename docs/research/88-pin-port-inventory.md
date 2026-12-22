@@ -143417,3 +143417,26 @@ arc of an ellipse) the rolling ball's path is not along the edge. The pin builds
   A slab that is refused its move owes `PinRetry` and leaves the moved faces to answer, as its other steps do.
 - retries: the pin's fall-through (`PinRetry`). sampled: none. slow-downs: an equal chamfer reads the kinds of the faces
   beside its edges' ends (`// perf:` at the site).
+
+
+#### PF6572 as built (2026-12-22): a flat wall's area and side are read from its sides, not their control points
+
+- Case: `loft_sheet` between the cubic (0, 0), (0.05, p), (0.95, 0), (1, 0) and the line y = 1. The control ring's area is
+  `1 - 0.475 p`, the sheet's `1 - 0.2925 p`. At `p = 2 / 0.95` the first is zero and the wall was refused `Folded`; past it
+  its sign was the wrong one, the plane was turned over, and the sheet came back Ok with a face whose loop ran clockwise
+  (its area failed `NoBox`). Pin 784a872481 builds p = 1, 2, 2.1, 2/0.95, 2.11 and 2.2 at degree 1 and 3, one face of the area
+  `1 - 0.2925 p`.
+- `grid::Wall::flatten` sums `Curve::area_part` over the curved sides (a straight side's part is its control points'), about
+  the plane's normal, and takes the sign from that sum past its own rounding. The plane's direction is the control ring's
+  area vector, or the widest pair of points from the middle where that is longer, so it does not degrade as the ring cancels.
+- `Curve::area_part` now bounds a rational NURBS curve's part too (the pin gives none): the series of `1 / w²` about the
+  middle weight, integrated term by term in Bernstein form, its rest bounded, the piece halved until the rest is below
+  rounding. Its other caller, `scx-local`'s cap plane, reads a rational side by it as well, where it refused the cap.
+- A wall whose curved side passes the side opposite was built the same way, and by the pin
+  (docs/12 `loft-sheet-crosses-itself`); only four straight sides were asked whether they cross. The sides are now asked
+  where they meet (`Curve::meetings`), and one that is on opposite sides of the other before and after such a place
+  is `Folded`. A touch, or a pass of no more than the zone, is not.
+- Not looked for: one side that crosses itself, and a side that leaves the wall exactly at a corner of two others.
+- Pin route: `skin_flat_walls::flat_spline_plane_within` takes the side of the skin's normal at the middle of its domain, a
+  sample; the area's sign is proved, and is what the loop's direction needs. `replaced`, as the ledger says.
+- sampled: none. retries: none.

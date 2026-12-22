@@ -992,8 +992,9 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Input: `loft_sheet` at degree 1 through the line from (0, 0, 0) to (10, 0, 0) and the line from (10, 0, 5) to (0, 0, 5).
 - Truth: the sheet is flat and shaped like a bow tie. Its rulings all pass through (5, 0, 2.5), so it is no face, and its signed area is 0.
 - solidcore: returns a body of one face with an area of 7e-15. Its own check finds two faults in it.
-- scx: refuses it (`LoftRefusal::Folded`).
-- Evidence: `scx-make/tests/loft_sheet.rs::bad_sections_are_refused`; research 88, "PF123 slice 1 as built".
+- The same with a curved side (PF6572): the cubic (0, 0), (0.05, p), (0.95, 0), (1, 0) to the line y = 1 passes over the line from p = 9/4. solidcore builds one face whose area is the difference of the two parts, `|1 - 0.2925 p|` (0.32725 at p = 2.3, 0.1225 at p = 3).
+- scx: refuses them (`LoftRefusal::Folded`).
+- Evidence: `scx-make/tests/loft_sheet.rs::bad_sections_are_refused`, `a_bulge_past_the_line_opposite_is_folded`; research 88, "PF123 slice 1 as built" and "PF6572 as built".
 - Seen: current pin.
 
 ### `slid-edge-self-crossing-unchecked`
