@@ -147112,6 +147112,9 @@ sampled: none. retries: none. pin-shape: none.
   before a corner names what the run leaves, as each names the run's wall.
 - A profile moved to the path's start, carried back along it, or swept as its mirror image keeps the numbers of the profile given
   (`Region::through` on the moved region), and its walls keep that profile's order also where the profile was given clockwise.
+- A profile facing back along the path is swept as its mirror image. `skin::mapped` kept an arc's sense there, but the image's own normal then
+  faces down, so an ellipse arc came out bulging to the other side of its chord, on main too. The sense is now read from above
+  (`a_mirrored_arc_runs_through_the_images_of_its_points`); a plain sweep mirrors a circle's arc in closed form and was right.
 - **Refusals name the segment given** wherever one is named: a joined taper through the merged run and then the region (a run by its last
   segment on the side before a corner, its first on the side after), a sweep of a merged or moved profile, a prism, a revolve and its cavity,
   a blended revolve, and a planar fault inside any of them. Two pieces of one segment that fault each other give that segment twice.
@@ -147127,6 +147130,11 @@ sampled: none. retries: none. pin-shape: none.
 - sampled: none. retries: none. slow-downs: none measured where nothing is split (`Region::new`, 10,000 segments, best of
   5 to 20: lines 17.75 ms before and 17.72 after, ellipse arcs 293 and 299). A split arc costs what its pieces do: ten arcs held as twenty
   pieces take 7 ms, 6 on the commit before given the same pieces.
-- Open, not from this change: the contact check of two conics that meet takes longer the farther they lie from the origin. The same ten arcs
-  take 24 ms at 100 mm, 156 at 1 m and 303 at 5 m before, and 26, 161 and 268 after. A profile with thousands of split arcs is slow for it.
+- The contact check of two conics that meet took longer the farther they lie from the origin (PF7039, on main too). A piece was enclosed
+  as `sum w B p / sum w B`, two enclosures that know nothing of one another, so its box was as wide as its range times the size of the
+  coordinates. It is now enclosed from its first control point, a cubic too, and its box has the curve's own size anywhere. The ten arcs
+  held as twenty pieces, before and after: 6.0 and 1.3 ms at the origin, 58 and 1.3 at 100 mm, 253 and 1.3 at 1 m, 986 and 1.3 at 5 m.
+  Test: `a_curve_far_out_is_enclosed_as_one_at_the_origin` (scx-planar `general.rs`).
+- Open (PF7040): a taper is refused (`Seam`) at a closing corner next to an ellipse arc held as one, since only a circle's arc has rows to be
+  cut there (`arc_rows`). The pin builds these, leaning in and out, with tangent and with round corners. An arc given as conics is cut.
   solidcore bugs: none.
