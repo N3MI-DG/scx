@@ -524,7 +524,10 @@ fn box_sphere_cap_rounds_that_run_into_each_other_meet_in_a_sharp_line() {
         }
         for r in [touch, touch + 5e-7] {
             let want = sharp_blend(r, s, "round");
-            let (v, faces) = built(BOX_SPHERE_CAP, &[("R", Value::Num(r)), ("s", Value::Num(s))]);
+            let (v, faces) = built(
+                BOX_SPHERE_CAP,
+                &[("R", Value::Num(r)), ("s", Value::Num(s))],
+            );
             assert!((v - want).abs() <= 1e-6, "R {r} s {s}: {v} {want}");
             assert_eq!(faces, 20, "R {r} s {s}");
         }
