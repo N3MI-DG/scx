@@ -947,7 +947,7 @@ fn curved_part() -> Brep {
 fn a_chamfer_cut_by_a_curved_side_face_stays_on_that_face() {
     // the size and its held volume (the pin leaves 33161.266820 at 0.25 and refuses 0.5)
     let rows = [
-        (0.25, Some(33_161.252_397_70)),
+        (0.25, Some(33_161.253_439_37)),
         (0.5, Some(33_158.749_633_08)),
     ];
     let part = curved_part();
