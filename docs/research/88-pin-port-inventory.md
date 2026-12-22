@@ -147114,13 +147114,51 @@ upright round at a constant height, so its round never had the radius asked (1.2
   (`Leaver::unresolved`). That reach is a local estimate and only proposes where to look: the signs at the window's ends, the root
   and the crossings' order are still checked.
 - **Sampled knots.** A sampled net's knot takes its series only to the coefficients it stores (`net::sampled_order`).
+- **The corner's fill.** `concave_nxn` names the fill before any face is made: the exact G1 fill's conditions are solved first, and where
+  finite data do not fit them the corner is the pin's fill.
+- **"Do not fit"** is proved (`algebra::conditions`), the same way in every mode; a failed solve alone is
+  `mixed_conditions_undecided`, a refusal, and so is a field that is missing or no number (`mixed_field_undefined`).
+  - First order: the target stands farther than the bound from every combination of the stored columns, by exact minors.
+  - Twists: they cannot meet the tolerance in the common tangent plane. The two sides at a corner are tangent to one plane there
+    and their ribbons lie in it; the stored directions leave it by a rounding (7e-16 of their length), so the stored six reach
+    every direction with terms 1e6 to 1e8 long. The condition is posed in the plane, for the solve and for the exclusion alike,
+    and an accepted solution meets the bound in the exact plane and on the stored rows, read outward (the frame the solve runs
+    in is rounded, and its residual accepted a miss 5e-15 past the bound).
+  - Two sides share a plane only where each side's three columns span one whatever their errors, and hold the other side's within
+    that side's errors, read both ways. The errors (`algebra::image_errors`) are how far `c`, `c'` and `S_u` stand from the exact
+    ones of a patch whose points are known to one unit in the last place of its largest coordinate. No bound on a side (the side on
+    `T`, a field turned onto its neighbour) shares a plane only exactly. Otherwise the stored rows are all there is.
+  - One corner is enough. A shared `k` is one number: its own column keeps its part off the plane, and only the values every corner
+    allows count.
+  - It says nothing of the stored table, which has a solution, nor that no smooth patch joins the sides.
+- **How near the bound.** The PF2845 bodies miss the twists' bound by 1.02, 1.18, 1.67 and 1.23 at one corner; the first-order
+  tables miss theirs by 1.5 to 117.
+- **The ask named.** Each pass over a shortened list of asks names its refusal by the caller's list (`insert::asks_as_given`)
+  before a fit is tried on that ask: with the uprights asked first, the curves' refusal named the uprights.
+- **Ribs.** A join's rib is read for slipping at its pcurve's image, not at equal parameters, and also where it is run back along
+  its edge. Where no fit is proved the slipped line stays, as the pin's, for the gap check to judge.
+- **Cut stations.** A station's plane can hold another ball, across a small upright round. A station found a cut is judged again by
+  the ball grown from the edge, from 1/2^10 of the size by the root of 2 (`Judge::edges_own_keeps`).
+- **Seeds past a run's end.** At `r` 0.5, `k` 0.25 Prove refused `Undecided` at a station 1.7e-4 off its root. The march's last
+  span there is 2.1e-15 long, and `leave::seed` read its cubic 1.6e-6 past it: the controls' last bits times (8e8)^3, a start up
+  to 5e11 off the rail. Past a span the seed now goes on along the tangent, as the march's own.
+- **A crossing's window.** The same blend was then refused `Rib`. A run traced again up to the crossing it ended at has a bracket
+  about 3e-16 wide there; the window doubled from that width six times stayed inside the 7e-13 the station encloses its foot to, so
+  no sign was proved and the leave was refused `NoCrossing`. Where a sign at an end is undecided the window now opens by the width
+  of the value's enclosure over its rate along the rail, both the station's own, and no farther than the trace's tolerance
+  (`Leaver::unresolved`). That reach is a local estimate and only proposes where to look: the signs at the window's ends, the root
+  and the crossings' order are still checked.
+- **Sampled knots.** A sampled net's knot takes its series only to the coefficients it stores (`net::sampled_order`).
 - **The ball folds.** The ball's centre needs `2 r <= 25 - 16 sqrt 2 + k (sqrt 2 - 1)`; its round folds before that, where `r`
   times the centre curve's curvature on the corner's diagonal is 1. The largest that rolls without folding: 0.616 at `k` 0.25, 0.861 at 0.5, 1.139
   at 1, 1.325 at 1.5. Above it the blend is refused `BallFolds`: scx does not build it there.
-- **A gap, open** (row PF7108). Between the folding and the size at which no ball stands at the corner, `r <= (25 - sqrt 2 half) / (3 - sqrt 2)`
-  with every edge at one size, a sound body exists: the rounds trimmed against each other in a crease. The pin builds it where `r`
-  times the curvature is little over 1 (volume within 2e-4 of the opening by the ball at six settings, 16.5 / 0.75: 6993.9837). At 1.7 to
-  3.2 times its volume is 0.0015 to 0.9 over. scx built a body of another volume at all nine (0.03 to 8.0 over); it refuses them now.
+- **A gap, open** (row PF7108). Past the folding, up to the size at which no ball stands at the corner,
+  `r <= (25 - sqrt 2 half) / (3 - sqrt 2)` with every edge at one size, a sound body exists: each corner round crosses itself inside its own
+  section, on the corner's diagonal plane, and is cut there in a crease that dies out before both rails. The pin does not build it: at nine settings its
+  corner rounds are folded, no crease in them, and its check passes the body (docs/12 `pin-torus-box-corner-folded-round`). Its volume is the folded
+  round's: within 1e-4 of the truth where `r` times the curvature is little over 1, 0.0016 to 0.9 over at 1.7 to 3.2 times. scx built a body of another
+  volume at all nine (0.03 to 8.0 over); it refuses them now. Past that size the rounds from the two sides of a corner still cross, round a neck, up to
+  1.239 at half 16.5 (row PF7132); beyond it the ring is four pieces.
 - **The size named.** A refusal of one ask's ball names that ask's size; it is built once beside the other asks as asked
   (`insert::at_named_fit`), where every ask was taken down together, or none was tried when their sizes differed.
 - **Every edge in one ask** (row PF7081). The uprights shrink with the curves, so the ball folds again at the size named, and names a
