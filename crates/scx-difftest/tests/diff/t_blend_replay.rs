@@ -3502,10 +3502,10 @@ fn round_lobe(bulge: f64, removed: Option<(f64, f64)>) -> Out {
 
 fn lobed_discs(cs: &mut Vec<Case>) {
     let r = 0.5;
-    // mm3 off the closed form: the pin's own bound (`(removed - want).abs() <= 1e-6`) for the
-    // sampled rail of a Sample run (3.3e-8 off at bulge 49.5), 1e-8 for the certified one
+    // mm3 off the closed form: 1e-7 for the sampled rail of a Sample run (at most 3.3e-8 off, at
+    // bulge 49.5), 1e-8 for the certified one. The pin's own test allows 1e-6
     let tol = if matches!(crate::proofs::proofs(), scx_brep::op::Proofs::Sample) {
-        1e-6
+        1e-7
     } else {
         1e-8
     };

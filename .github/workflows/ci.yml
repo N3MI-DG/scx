@@ -359,7 +359,9 @@ jobs:
   # (`SCX_DIFFTEST_PROOFS=sample`, tests/diff/proofs.rs), against the count files with the lines of
   # `*_sample.txt` over them. A call that Prove builds and Sample does not is a named gap with its
   # row (`SAMPLE_KNOWN`); the job fails when another call is lost and when a named one is mended.
-  # It runs on main, on every merge gate and on branches with `fast-mode` in the name. It mounts
+  # What it is held to as a whole is `*_sample_approved.txt`, which `difftest` checks on every full
+  # run. It runs on main, on every merge gate and on branches with `fast-mode` in the name: ask for
+  # one before landing a change to a count file, a Sample file or how they are compared. It mounts
   # `difftest`'s build disk and never writes it; it ends before `tests` does.
   # The case lab (PF5698, crates/scx-lab, its own workspace): clippy and its tests, the gate
   # points among them. It runs on main, on every merge gate, and on any branch or pull request whose
@@ -522,7 +524,9 @@ jobs:
 
   # The Sample census (rows PF4740 and PF6399): the tests of `fast` blessing the `*_sample.txt`
   # files, then what changed in them, printed to the log and the step summary with both sides'
-  # volumes above it: what to read, and to commit, when a change moves a Sample landing. Opt-in:
+  # volumes above it: what to read, and to commit, when a change moves a Sample landing. The
+  # `*_sample_approved.txt` files are written after them, so the difference also shows the calls
+  # that moved under both modes. Opt-in:
   # only on branches with `sample-census` in the name. It never blocks the run
   # (`continue-on-error`); it fails when a file changed. It mounts `difftest`'s build disk and
   # never writes it.
@@ -561,9 +565,13 @@ jobs:
           SCX_BLESS_BLEND_REPLAY: "1"
           SCX_BLESS_RIG: "1"
         run: cargo nextest run -p scx-difftest --no-fail-fast --success-output final -E 'test(/_progress$/)'
+      - name: Write what the Sample run is then held to
+        env:
+          SCX_APPROVE_SAMPLE: "1"
+        run: cargo nextest run -p scx-difftest --success-output final -E 'test(=proofs::the_sample_expectations_are_the_approved_ones)'
       - name: The census, what the Sample files change to
         run: |
-          git diff --no-color --unified=0 -- 'crates/scx-difftest/tests/diff/*_sample.txt' > census.diff
+          git diff --no-color --unified=0 -- 'crates/scx-difftest/tests/diff/*_sample.txt' 'crates/scx-difftest/tests/diff/*_sample_approved.txt' > census.diff
           { echo '### Sample census (PF6399)'; echo '```'; head -c 900000 census.diff; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           echo "census: - is the committed Sample line, + this run's"
           cat census.diff

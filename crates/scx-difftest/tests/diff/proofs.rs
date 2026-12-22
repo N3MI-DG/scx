@@ -13,6 +13,17 @@
 //! unseen: a line that gets less far than Prove's is refused by [`Counts::bless`] unless the call
 //! is in [`SAMPLE_KNOWN`], with the row that mends it.
 //!
+//! **What was approved.** A call without a Sample line inherits its Prove line, so blessing the
+//! count file alone also changes what the Sample run is held to: a call that built under both
+//! and is now refused under both, or whose line is gone, would leave both files in agreement.
+//! `<suite>_sample_approved.txt` is therefore the whole expectation, every call on the line a
+//! Sample run must land it on, and [`the_sample_expectations_are_the_approved_ones`] (on every
+//! full CI run) fails on any call that changed, went or came. No bless writes it. Read what the
+//! test prints, then run that test with [`APPROVE`]`=1` and commit the files.
+//!
+//! **What it does not show.** A body with `Basis::Deferred` records and no Sampled one lands on
+//! the line of a proved build: a build that only defers is not told apart here.
+//!
 //! The checks the drivers judge a result by run under Prove whatever the operation's proofs
 //! (`checks::checked`, t_fillets' `keeps_contract`): a check in a Sample cx takes a use recorded
 //! `Basis::Deferred` as stated and lists it in `Findings::unchecked` (row PF3242), so it would
@@ -30,6 +41,10 @@ use scx_num::budget::Stop;
 
 /// The variable that picks the proofs.
 pub const VAR: &str = "SCX_DIFFTEST_PROOFS";
+
+/// The variable that approves the Sample expectations ([`Counts::approved`]) as the count and
+/// Sample files on disk now give them. Apart from every bless variable, which leaves them alone.
+pub const APPROVE: &str = "SCX_APPROVE_SAMPLE";
 
 /// The variable that turns on the op-only mode of the cost tooling (`coord/pin-cost.sh`), and
 /// picks the proofs it runs under: `sample` (SolidCraft's default), `prove` or `defer`. Set,
@@ -192,9 +207,13 @@ pub struct Counts {
     /// The Sample file's path and its blessed text: the lines that differ from the count file's.
     pub sample_file: &'static str,
     pub sample: &'static str,
+    /// The approved file's path and its text: every call on the line Sample is held to.
+    pub approved_file: &'static str,
+    pub approved: &'static str,
 }
 
-/// A [`Counts`] of the files `<name>_count.txt` and `<name>_sample.txt` beside this one.
+/// A [`Counts`] of the files `<name>_count.txt`, `<name>_sample.txt` and
+/// `<name>_sample_approved.txt` beside this one.
 macro_rules! counts {
     ($name:literal) => {
         $crate::proofs::Counts {
@@ -213,6 +232,13 @@ macro_rules! counts {
                 "_sample.txt"
             ),
             sample: include_str!(concat!($name, "_sample.txt")),
+            approved_file: concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/diff/",
+                $name,
+                "_sample_approved.txt"
+            ),
+            approved: include_str!(concat!($name, "_sample_approved.txt")),
         }
     };
 }
@@ -258,10 +284,15 @@ impl Counts {
     }
 
     fn under_sample(&self) -> String {
-        let mut moved = lines(self.sample);
+        self.over(self.text, self.sample)
+    }
+
+    /// The count lines `text` with the Sample lines `sample` and the suite's known gaps over them.
+    fn over(&self, text: &str, sample: &str) -> String {
+        let mut moved = lines(sample);
         moved.extend(self.gaps().map(|g| (g.key, g.lands)));
         let mut out = String::new();
-        for l in self.text.lines() {
+        for l in text.lines() {
             let (key, was) = l.split_once(' ').unwrap_or((l, ""));
             let _ = writeln!(out, "{key} {}", moved.get(key).unwrap_or(&was));
         }
@@ -361,6 +392,43 @@ fn lost(suite: &str, prove: &str, sample: &str) -> Vec<String> {
         .collect()
 }
 
+/// How the Sample expectations `now` differ from the `approved` ones, a message each: a call that
+/// lands another way, one gone and one new. Empty only where the two texts are the same.
+fn unapproved(suite: &str, approved: &str, now: &str) -> Vec<String> {
+    if approved == now {
+        return Vec::new();
+    }
+    let (was, is) = (lines(approved), lines(now));
+    let mut out = Vec::new();
+    for (key, w) in &was {
+        match is.get(key) {
+            None => out.push(format!("{suite}: {key} is gone, approved as `{w}`")),
+            Some(l) if l != w => {
+                let less = if reach(l) < reach(w) {
+                    " and GETS LESS FAR"
+                } else {
+                    ""
+                };
+                out.push(format!(
+                    "{suite}: {key} is now held to `{l}`{less}, approved as `{w}`"
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    for (key, l) in is.iter().filter(|(key, _)| !was.contains_key(*key)) {
+        out.push(format!("{suite}: {key} is new, on `{l}`"));
+    }
+    if out.is_empty() {
+        out.push(format!(
+            "{suite}: the same calls in another order, or one listed twice: {} lines, {} approved",
+            now.lines().count(),
+            approved.lines().count()
+        ));
+    }
+    out
+}
+
 /// A driver's settings: a budget of `limit` units, under [`proofs`].
 #[must_use]
 pub fn settings(limit: u64) -> Settings {
@@ -440,6 +508,85 @@ fn no_sample_line_hides_a_lost_build() {
     }
 }
 
+/// Every call the Sample run is held to, and the line it is held to, is the one approved
+/// ([`Counts::approved`]): a Prove bless cannot change it unread. With [`APPROVE`] set to `1` it
+/// writes the approved files instead, from the count and Sample files on disk, and prints what
+/// that changes.
+#[test]
+fn the_sample_expectations_are_the_approved_ones() {
+    let approve = std::env::var_os(APPROVE);
+    assert!(
+        approve.as_ref().is_none_or(|v| v == "1"),
+        "{APPROVE} must be `1`, not {approve:?}"
+    );
+    let mut changed = Vec::new();
+    for c in SAMPLED_SUITES {
+        if approve.is_none() {
+            changed.extend(unapproved(c.suite, c.approved, &c.under_sample()));
+            continue;
+        }
+        let read = |p: &str| std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{p}: {e}"));
+        let now = c.over(&read(c.file), &read(c.sample_file));
+        for l in unapproved(c.suite, &read(c.approved_file), &now) {
+            eprintln!("approved under Sample: {l}");
+        }
+        super::bless::write(c.approved_file, now);
+    }
+    assert!(
+        changed.is_empty(),
+        "{} calls are held to another line under Sample than the approved one. Read each, check \
+         it on a `fast-mode` CI request, then run this test with {APPROVE}=1 and commit \
+         *_sample_approved.txt:\n{}",
+        changed.len(),
+        changed.join("\n")
+    );
+}
+
+/// A Prove bless that takes a call's build away under both modes, or drops its line, agrees with
+/// the Sample file and loses nothing against Prove: only the approved lines show it.
+#[test]
+fn a_prove_bless_cannot_hide_a_sample_move() {
+    let was = "a built truth pin=built -\nb built pin=built -\nc built pin=built -\n";
+    let c = Counts {
+        suite: "selftest",
+        file: "",
+        text: was,
+        sample_file: "",
+        sample: "a built sampled pin=built owed=PinRetry\n",
+        approved_file: "",
+        approved: "a built sampled pin=built owed=PinRetry\nb built pin=built -\nc built pin=built -\n",
+    };
+    let held = |text: &str| unapproved(c.suite, c.approved, &c.over(text, c.sample));
+    assert!(held(was).is_empty(), "{:?}", held(was));
+
+    // b built under both modes and is refused under both
+    let refused = was.replace("b built pin=built -", "b unsupported x pin=built");
+    assert!(lost(c.suite, &refused, c.sample).is_empty());
+    assert_eq!(
+        held(&refused),
+        [
+            "selftest: b is now held to `unsupported x pin=built` and GETS LESS FAR, approved as `built pin=built -`"
+        ]
+    );
+
+    // b's line, inherited from Prove, is removed
+    let removed = was.replace("b built pin=built -\n", "");
+    assert!(lost(c.suite, &removed, c.sample).is_empty());
+    assert_eq!(
+        held(&removed),
+        ["selftest: b is gone, approved as `built pin=built -`"]
+    );
+
+    // and a call added, a line twice, and two calls exchanged
+    assert_eq!(
+        held(&format!("{was}d built pin=built -\n")),
+        ["selftest: d is new, on `built pin=built -`"]
+    );
+    assert_eq!(held(&format!("{was}c built pin=built -\n")).len(), 1);
+    let swapped = "a built truth pin=built -\nc built pin=built -\nb built pin=built -\n";
+    assert_eq!(held(swapped).len(), 1);
+}
+
 /// Under Sample a call reads its Sample line or its known gap's, every other its Prove line,
 /// in the count file's order; and what counts as a lost build.
 #[test]
@@ -450,6 +597,8 @@ fn a_sample_run_reads_the_count_file_with_its_own_lines_over_it() {
         text: "a built truth pin=built -\nb built pin=built -\nc refused x\n",
         sample_file: "",
         sample: "b built pin=built owed=TraceMargin\n",
+        approved_file: "",
+        approved: "",
     };
     assert_eq!(
         c.under_sample(),

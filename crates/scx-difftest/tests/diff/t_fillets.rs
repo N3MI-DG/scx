@@ -1031,9 +1031,11 @@ fn verdict(c: &Call, l: &Land) -> Verdict {
 
 /// The calls with no truth that the pin refuses and scx builds proved: `(case, call, volume)`,
 /// scx's volume under Prove with nothing Sampled. A Sampled build of one is judged by it, in the
-/// place of the pin's.
+/// place of the pin's. That is a comparison with Prove only: no truth and no pin volume stands
+/// behind it, so `sampled` on such a line says that the two modes agree, not that either is right.
 const PROVED_VOLUMES: &[(&str, usize, f64)] = &[
-    // the pin: too large, it builds at a radius of 3.7148749999989743. Sample's is 1.7e-8 off
+    // the pin: too large, it builds at a radius of 3.7148749999989743. Compared with Prove only:
+    // Sample's 29812.248313 is 0.000498 mm3 off, 1.67e-8 of it
     (
         "17224-fillet-three-rim-edges-of-a-sphere-cut-by-a-cylinder-r6",
         5,
