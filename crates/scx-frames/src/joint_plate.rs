@@ -1313,9 +1313,9 @@ impl Plate {
     ///
     /// For each of `nearer` in turn every part is cut into what lies past its left side, past
     /// its right side, and behind its start between its sides; parts are listed in that order, none
-    /// of them empty. Up to `3^n` of them for `n` strips: the work is a budget unit a segment of
-    /// every part cut. A part is one region, convex where the plate is; one of more regions is
-    /// what the plate's own notches leave of it.
+    /// of them empty. Up to `3^n` of them for `n` strips: the work is a budget unit for each
+    /// segment and each line it is cut by, the member's own first. A part is one region, convex
+    /// where the plate is; one of more regions is what the plate's own notches leave of it.
     ///
     /// # Errors
     ///
@@ -1339,6 +1339,8 @@ impl Plate {
             at: at(own.dir, x, 0.0),
             out,
         }));
+        stop.check()?;
+        budget.charge((self.edge().len() * body.len()) as u64)?;
         let mut parts = vec![clip_all(self.edge(), &body, zone)];
         for q in nearer {
             let mut outside = Vec::with_capacity(3);
