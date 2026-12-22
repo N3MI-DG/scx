@@ -255,9 +255,9 @@ fn an_exact_body_s_volume_states_no_gap() {
 }
 
 /// Every edge of a rounded body that a use stands off by more than rounding has a record, so
-/// the volume closes it. Under Prove the record is at least what the use stands off by. Under
-/// Sample it need not be: a rail of the tee's round records 1.1e-15 and stands 1.2e-7 off. The
-/// volume closes that strip at the width it finds, so it holds its poses above.
+/// the volume closes it, and the record is at least what the use stands off by. Under Sample
+/// the tee's four rails, their nets' rows 1.2e-7 and 2.0e-7 off the cylinders, recorded the
+/// rounding of a closed form (1.1e-15), which every reader but the volume trusts (row PF6788).
 #[test]
 fn a_rounded_body_s_edges_record_their_gaps() {
     for proofs in [Proofs::Prove, Proofs::Sample] {
@@ -288,8 +288,7 @@ fn a_rounded_body_s_edges_record_their_gaps() {
                         .chain(e.accuracy())
                         .map(|r| r.acc.length().mm())
                         .reduce(f64::max);
-                    let holds = far <= 1e-12
-                        || rec.is_some_and(|r| far <= r || matches!(proofs, Proofs::Sample));
+                    let holds = far <= 1e-12 || rec.is_some_and(|r| far <= r);
                     assert!(
                         holds,
                         "{what}, {proofs:?}: {:?} on {:?} stands {far:e} off, {rec:?} recorded",

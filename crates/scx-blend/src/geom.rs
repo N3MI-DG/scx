@@ -110,9 +110,9 @@ use scx_surface::blend::{
 };
 use scx_surface::{
     Aim, BlendSurface, Closed, Contact, CurveKind, CurveSurfaceHit, Definition, GapError, NetProof,
-    PcurveAim, PcurveError, PcurveFitError, Plane, Procedural, ProceduralError, Short, Surface,
-    SurfaceError, SurfaceKind, TOL_GAP_GAIN, knot_span_sample_params, pcurve_edge_gap, pcurve_of,
-    pcurve_of_projection, pcurve_through, spline_pcurve,
+    PcurveAim, PcurveError, PcurveFitError, Plane, Procedural, ProceduralError, Short, Standing,
+    Surface, SurfaceError, SurfaceKind, TOL_GAP_GAIN, knot_span_sample_params, pcurve_edge_gap,
+    pcurve_of, pcurve_of_projection, pcurve_standing, pcurve_through, spline_pcurve,
 };
 
 use crate::closed::{Pole, constant2, constant3};
@@ -578,8 +578,10 @@ impl FaceRail {
     }
 
     /// A certified upper bound on the distance from the curve to the lift of the support's
-    /// pcurve at the same parameter: `0` for a closed form (one lifted again where the rail
-    /// was run on carries its certified gap over the new span, above 0), the traced rail's bound plus the
+    /// pcurve at the same parameter: `0` for a closed form on its curve to rounding, its gap
+    /// for one near it on an analytic round or a sampled net (row PF6788; on any other net `0`,
+    /// its use's gap being the insert's to measure; one lifted again where the rail
+    /// was run on carries its certified gap over the new span), the traced rail's bound plus the
     /// net's for a traced one on a net, the certified gap of a projection (row `EC2c`),
     /// `None` where the net is not certified.
     #[must_use]
@@ -5649,7 +5651,17 @@ impl Ctx<'_> {
             return self.on_offset(s.rail(), face, curve, over, traced, swap);
         }
         if let Ok(pc) = pcurve_of(curve, s.surface(), over, self.res) {
-            return Ok((pc, true, Some(0.0)));
+            // the closed form is the curve's projection, held to the approximation tolerance:
+            // the net's row need not lie on the support. On a sampled net the use is recorded
+            // from here, so its gap is read here (row PF6788); on any other the use goes
+            // unrecorded to the insert's look between the samples, which measures it
+            // (`Insert::owe_between`)
+            let gap = if sampled {
+                self.closed_gap(s.surface(), &pc, curve, over, traced, face, budget)?
+            } else {
+                0.0
+            };
+            return Ok((pc, true, Some(gap)));
         }
         // the pin's uv curve under a net (`FilletSection::build` with `replace_rails`): the
         // Hermite of the stations' feet on the net's own knots, so the pcurve and the net's
@@ -5717,6 +5729,33 @@ impl Ctx<'_> {
             Err(e) => Err(e),
         };
         self.placed(face, reach, got)
+    }
+
+    /// The same-parameter gap of a closed form `pc` to a sampled net's row `curve` on `surface`,
+    /// by the two arms a traced rail's is read by ([`Self::on_support`]): read at stations with
+    /// the pin's gain under Sample and Defer, enclosed and certified under Prove, and where a
+    /// station reads it past the reach.
+    // perf: one point pair per knot span half and even station of the rail; under Prove one
+    // certified gap search (row PF6788)
+    #[allow(clippy::too_many_arguments)]
+    fn closed_gap(
+        &self,
+        surface: &Surface,
+        pc: &Curve2,
+        curve: &Curve,
+        over: Extent1d,
+        traced: Option<f64>,
+        face: FaceId,
+        budget: &mut Budget,
+    ) -> Result<f64, GeomError> {
+        let reach = traced.unwrap_or(0.0) + self.tol;
+        if !matches!(self.proofs, Proofs::Prove)
+            && let Some(gap) = sampled_gap(surface, pc, curve, over, reach)
+        {
+            return Ok(TOL_GAP_GAIN * gap);
+        }
+        enclosed(surface, pc, curve, over, reach, budget, self.stop)
+            .map_err(|e| self.off(face, reach, e))
     }
 
     /// The feet at the net's exact station `t` (row PF5616) and their derivative read on
@@ -5842,16 +5881,21 @@ impl Ctx<'_> {
         reach: f64,
         got: Result<(Curve2, f64), Off>,
     ) -> Result<(Curve2, bool, Option<f64>), GeomError> {
-        match got {
-            Ok((pc, gap)) => Ok((pc, false, Some(gap))),
-            Err(Off::Gap(at_least)) => Err(GeomError::RailOff {
+        got.map(|(pc, gap)| (pc, false, Some(gap)))
+            .map_err(|e| self.off(face, reach, e))
+    }
+
+    /// The refusal of a rail on `face` whose gap was not proved within `reach`.
+    fn off(&self, face: FaceId, reach: f64, why: Off) -> GeomError {
+        match why {
+            Off::Gap(at_least) => GeomError::RailOff {
                 edge: self.edge(),
                 face,
                 reach,
                 at_least,
-            }),
-            Err(Off::Exhausted(e)) => Err(GeomError::Exhausted(e)),
-            Err(Off::Stopped) => Err(GeomError::Stopped),
+            },
+            Off::Exhausted(e) => GeomError::Exhausted(e),
+            Off::Stopped => GeomError::Stopped,
         }
     }
 
@@ -5871,8 +5915,19 @@ impl Ctx<'_> {
         budget: &mut Budget,
     ) -> Result<(Curve2, bool, Option<f64>), GeomError> {
         budget.charge(1)?;
-        if let Ok(pc) = pcurve_of(curve, s.surface(), over, self.res) {
-            return Ok((pc, true, Some(0.0)));
+        if let Ok((pc, standing)) = pcurve_standing(curve, s.surface(), over, self.res) {
+            let gap = match standing {
+                Standing::Exact => 0.0,
+                // the form of a curve near this one, within the approximation tolerance
+                // perf: one certified gap search, only where the samples show a gap past
+                // rounding (row PF6788)
+                Standing::Near => {
+                    let reach = self.run.bound() + self.tol;
+                    enclosed(s.surface(), &pc, curve, over, reach, budget, self.stop)
+                        .map_err(|e| self.off(face, reach, e))?
+                }
+            };
+            return Ok((pc, true, Some(gap)));
         }
         // a still ball's circle inside a NURBS round's domain (row PF896): the iso curve the
         // run's own pcurve is
