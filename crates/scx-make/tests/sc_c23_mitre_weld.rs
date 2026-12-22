@@ -66,7 +66,7 @@ struct Place {
 }
 
 impl Place {
-    fn turned(at: Place) -> Self {
+    fn turned(e: f64, psi: f64) -> Self {
         Self { e, psi, on: 0.0 }
     }
 
