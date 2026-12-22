@@ -144284,7 +144284,8 @@ The whole check of the hull of two circles ended in 17 s in place and not in 30 
   whole. The intersector's edge solves then swept the joint box by box at the resolution, work that grows with the joint's length
   over the resolution. It ended early only where a box at the corner was refused, which rounding decides.
 - **Now:** at a corner whose control point both nets hold twice (`corner::rests_at`, exact, so the same wherever the body
-  lies) the finest band is kept, as at a collapsed side, and its short run is left to the asks.
+  lies) the finest band is kept, as at a collapsed side, and its short run is left to the asks. The test reads the
+  corner only: a pair may also rest along the whole shared edge, and the pieces kept are proved either way.
 - **A stop:** one pair of faces spends at most `PAIR_WORK` (2^24) units, whatever the check's budget. Past it the pair is
   `Why::Ceiling` (row PF6377; `Why::Exhausted` before it), its faces named, and the other pairs are checked.
 - Pin: none to compare; its check asks no pair of faces.
@@ -145043,3 +145044,54 @@ end. Past that end the cubic runs on into the crescent, and the two are one piec
 runs into the far piece and the walls part by 1.56e-4 there, so it is no touch and stays traced and
 refused (row PF6725). At 1e-4 inside the cone it is unfinished
 (row PF6787).
+
+## PF6392 as built (2026-12-22): the hull of two circles
+
+`scx_make::hull_of_circles(&[Circle; 2], tolerance, cx)` (`scx-make/src/circle_hull/`). Beyond the pin, which has no such op.
+
+- **Made:** the line common to the two planes cuts both discs and neither chord holds the other, interleaved or apart: four ruled panels, 8 edges, 6 vertices, no flat face. The oloid is one.
+- **Refused, by shape and place** (`Unsupported::CircleHull`): both discs flat, one disc flat, a chord inside the other, a circle touching the line, chords ending at one point, parallel planes (`loft_hull` makes those). `Refusal::CircleHull`: a circle not above the resolution, one plane, a tolerance not proved.
+- **Matching:** every direction in which the two supports are equal, in closed form. The origin is halfway between the hull's ends on the line, so one sweep covers the whole band; the module doc proves that the support is positive and that each contact runs one way.
+- **Faces:** rational of degree 6 by 1. Each rim lies on its circle but for two control points beside its resting end; the pairing is fitted by cubics, bounded over every span by Taylor models with outward rounding (`HullFit::within`).
+- **Oloid, r = 10, tolerance 1e-6 mm:** volume 3052.418468424382 (closed form 3052.4184684243749), area 1256.6370614359184 (400 pi), 57 spans; the whole check is clean in both modes, with four pairs of panels undecided when proving.
+- **Resting ends:** a rim's contact stands still where the ruling is tangent to its circle, and its edge has zero speed there. A small slope instead makes the panel's corner a `FlatCorner` finding as soon as it passes the section tolerance (measured). The first four control points inward are stored on one line exactly, with weight 1: the end twice, then whole multiples of one step on a power-of-two grid that holds every coordinate, so `C'' x C'''` is zero in the stored numbers and in their floating-point derivatives. Rounded control points gave a real cusp of `5e-15` to `3e-12` of `|D2| |D3|` in exact arithmetic (3 to 56 spans), which the shape check found. What the four points move is bounded and counted in `HullFit::within`. No threshold of the shape check changed; its sampled arm (PF4439) now passes what the certified arm proves clear beside a slowed end (PF2421), where the sampled search found the rounding of its own reading. **Open:** a later turn or move of the body rounds the points again, and the check then finds `CurveShape` Radius at the resting ends (measured on the rims: turned, all four; moved, two).
+- **STEP:** the reader took a rational spline that is a circle for the circle (PF1123); a spline that stops at an end now stays the spline, since the circle's angle has no smooth pcurve on a face written on the spline's parameter.
+- **sampled:** none. **retries:** none (spans are halved by their own proved bound). **slow-downs:** none, a new op; the whole check of the oloid took 16 s to 28 s in Sample on a loaded machine.
+
+## PF6632 as built (2026-12-22): a transform keeps an edge's resting end
+
+- **Before:** a map rounds each control point on its own, which takes a resting end's four points off their line. The end was
+  then a cusp in the stored numbers, and a turned, moved or scaled oloid had 2 or 4 false `CurveShape` Radius findings.
+- **Now** (`scx-curve/src/straight_stop.rs`): where the source is a straight stop exactly (`stops_straight`), the image's four
+  points are put on one line, all on one power-of-two grid. How far any point is left from the map's own
+  image is read once after both ends (with fewer than eight points they share some, and one can move twice). The step is as
+  coarse as the largest coordinate's numbers, so 2^36 mm out along z an exact edge moves 1.4e-5 mm in x and y, and the map's own
+  rounding of z parts a vertex from its edge's end by 1.5e-5. So the image's record of each entity that reads the curve (the
+  edge, its uses, the vertices at its ends) is decided by the source's record:
+  a record a similarity carried exactly takes both images' rounding and the move, whatever its basis, as a certificate does;
+  any other record is scaled, takes the move, and is no less than the image's gap, measured;
+  no record becomes what the map makes of the resolution, and is no less than the image's gap, measured (a use always gets that,
+  an edge or a vertex with none only past the resolution). A pcurve made again keeps to the scaled reaches and one move.
+  An end whose
+  knots are not clamped is no such stop. Any other curve keeps the map's own image.
+- Not covered: PF2421's three rib ends, which are not exact stops as built, so a map still breaks two of them.
+- sampled: none. retries: none. slow-downs: a turned oloid +2.2% instructions, its image turned again +2.7%.
+
+## PF6634 as built (2026-12-22): sampling reads a straight stop's limit radius
+
+- At an exact straight stop the Sample arm of the radius test reads the limit radius at the end itself, so a stop whose limit is
+  under the tolerance fails (it passed before, on main too, for a quartic stop of bend 200 and 1000).
+- sampled: the existing site (`Owed::SampledCurveMinimum`). retries: none. slow-downs: not measured.
+
+## PF6654 as built (2026-12-22): proving does not pass an end that only rounds to a stop
+
+- **Before:** `limit_start` (PF2421) began a little way in and proved nothing of the piece before it, so Prove passed a quadratic
+  far from the origin whose radius at the turn is under the tolerance.
+- **Now:** an exact stop is proved from the end itself, or fails; an end that only rounds to one is Undecided there. A tight turn
+  further in still fails.
+- **What changes:** PF2421's three rib edges go from Passes to Undecided under Prove; Sample is unchanged. In exact arithmetic on
+  the stored numbers two of the three do fall under the tolerance beside the end (5.8e-6 against 7.0e-5, and to nothing on the
+  chamfer's line against 4.3e-5), so the pass was wrong of them. The third reads
+  2.3e-4 at 1e-17 from the end, still falling: what lies between there and the end is not read, so this shows neither that it
+  fails nor a bound it keeps.
+- sampled: none. retries: none. slow-downs: not measured.
