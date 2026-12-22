@@ -148444,7 +148444,9 @@ nothing is united.
   face of the bend (`Wall::Buried` there) and one on each leg.
 - **Which bends** (`sweep/mitred.rs`, from the path and the profile, before anything is built): a turn under a half turn, a line either
   side joined smoothly, no hole reaching the axis, the outer loop one stretch at every height past it, and each leg longer than the
-  mitres at its ends by over the resolution. Past a quarter turn hole and stretch are read from `-e cos T` short of the axis: a leg's
+  mitres at its ends by over the resolution and holding the other leg's corner beside the bend, `e sin T` along it (past a
+  shorter leg's end that corner is swept too, and stands out behind the first profile: 1.0e-4 mm3 over the mitre's at radius 2, turn 1,
+  `e` 0.01, both legs 1e-4 past it). Past a quarter turn hole and stretch are read from `-e cos T` short of the axis: a leg's
   strip past the axis runs that far into the other leg, and fills a hole there (volume 0.2288 over the mitre's at radius 2, turn 2,
   `e` 0.5, the pin's too); those keep the union. Any reach over rounding; the band in which the pin turns the edge in place is not used
   for these. Others keep their route: a free curve across the axis, shorter legs, a bend the path starts in.

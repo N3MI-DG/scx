@@ -9338,12 +9338,11 @@ fn strip_in_hole(e: f64, theta: f64, short: f64) -> f64 {
 }
 
 /// Row `PF5371`, the same rule on other sections and legs: a round bar, a hole short of the axis,
-/// legs of different lengths and legs hardly longer than the mitre.
+/// legs of different lengths and legs that just hold the other leg's corner.
 #[test]
 fn a_mitred_bend_holds_for_a_round_a_hole_and_short_legs() {
     let mut faults = Vec::new();
     for (radius, theta, e) in [(8.0, 0.2, 1e-3), (2.0, 1.0, 1e-2), (1000.0, 0.05, 1.6e-2)] {
-        let k = fmath::tan(0.5 * theta);
         // a round bar of radius 3, its far cap `e` high
         let c = 3.0 - e;
         let round = Region::new(
@@ -9391,7 +9390,7 @@ fn a_mitred_bend_holds_for_a_round_a_hole_and_short_legs() {
                 ));
             }
         }
-        let long = 1.01 * e * k + 2e-5;
+        let long = 1.01 * e * fmath::sin(theta) + 2e-5;
         for legs in [[10.0, 2.0], [long, 10.0]] {
             let made =
                 bend_between_legs(&region(core::slice::from_ref(&outer)), radius, theta, legs);
@@ -9417,12 +9416,13 @@ fn a_mitred_bend_holds_for_a_round_a_hole_and_short_legs() {
     );
 }
 
-/// Row `PF5371`: both legs hardly longer than the mitre past the axis, by `over`: the two walls
-/// past it are then `over` long. From over the resolution on the bend is built, sound and to the
-/// truth, also where the two leave each other's plane by less than it. A leg that ends where its
-/// mitre does, short of it, or past it by no more than the resolution leaves no wall there to
-/// build: the bend is not mitred but swept by sides as before, and is refused by name (but for two
-/// such legs at a small radius, open in row `PF6905`).
+/// Row `PF5371`: legs `over` longer than the mitre past the axis, `e tan(theta / 2)`. The other
+/// leg's corner beside the bend lies `e sin(theta)` along the leg, which is farther up to a
+/// quarter turn. A leg that holds it is mitred, sound and to the truth. Past a shorter leg's end
+/// the corner stands out behind the profile's first place, so the mitre is not all the profile
+/// sweeps: the bend is swept by sides as before, and is refused by name or is the swept solid,
+/// that corner with it (its volume here; its faces are open in row `PF6905`, and so is all of it
+/// for two legs at a small radius that end within the resolution of their mitre).
 #[test]
 fn a_mitred_bends_legs_run_past_their_mitres() {
     let mut faults = Vec::new();
@@ -9434,7 +9434,7 @@ fn a_mitred_bends_legs_run_past_their_mitres() {
             [radius - 6.0, 3.0],
         ])]);
         for (over, both) in [
-            -1e-3, -9e-6, 0.0, 9e-6, 1.1e-5, 3e-5, 5e-5, 1e-4, 1e-3, 1e-2,
+            -1e-3, -9e-6, 0.0, 9e-6, 1.1e-5, 3e-5, 5e-5, 1e-4, 1e-3, 3e-3, 1e-2,
         ]
         .iter()
         .flat_map(|&o| [(o, true), (o, false)])
@@ -9447,6 +9447,31 @@ fn a_mitred_bends_legs_run_past_their_mitres() {
                 format!("radius {radius}, theta {theta}, e {e:e}, over {over:e}, both {both}");
             let legs = [leg, if both { leg } else { 10.0 }];
             let made = bend_between_legs(&section, radius, theta, legs);
+            let corner = e * fmath::sin(theta);
+            if over > 1e-5 && leg < corner {
+                // the triangle of the other leg past this leg's end: its corner, and where the end
+                // cuts that leg's outer side and its end by the bend
+                let (outer, inner) = (e - over * fmath::tan(theta), leg / fmath::tan(theta));
+                let past = 0.5 * (corner - leg) * (outer - inner);
+                let truth = mitred_volume(
+                    6.0 * (6.0 + e),
+                    108.0,
+                    3.0 * e * e,
+                    theta,
+                    legs[0] + legs[1],
+                ) + 6.0 * past * if both { 2.0 } else { 1.0 };
+                match made {
+                    Err(MakeError::Unsupported(_) | MakeError::Refused(_)) => {}
+                    Ok(m) => {
+                        let volume = measure_to(&m.body, 1e-13).unwrap().volume;
+                        if (volume - truth).abs() > 1e-9 {
+                            faults.push(format!("{what}: {volume} vs {truth}, past the end"));
+                        }
+                    }
+                    Err(other) => faults.push(format!("{what}: {other:?}")),
+                }
+                continue;
+            }
             if over <= 1e-5 {
                 // both legs so short at the small radius still come out of the union of the
                 // sides, with faults (row `PF6905`)

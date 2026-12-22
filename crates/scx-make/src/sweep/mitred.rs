@@ -11,6 +11,12 @@
 //! profile past it is swept along the two legs alone, met on the plane through the axis that
 //! halves the turn, and the part short of it as before.
 //!
+//! That body is all the profile sweeps only where the first leg also holds the second's own corner
+//! beside the bend, `r sin T` along the first, and the other way round: the mitre leaves that
+//! corner to the other leg. Up to a quarter turn it lies farther along than the mitre reaches, and
+//! past the end of a shorter leg it stands out behind the profile's first place. Such a leg is not
+//! taken.
+//!
 //! Over a turn of more than a quarter each leg's strip past the axis also runs on into the other
 //! leg short of the axis, by up to `-r cos T` (at the bend's own end). There the profile must be
 //! solid at that height too, or the strip fills a hole of the other leg or stands out of its near
@@ -143,7 +149,8 @@ pub(super) fn one_stretch(outer: &[Segment], d: (f64, f64), at: f64, pad: f64) -
 /// turn between two lines joined to it smoothly; the profile reaches past its axis by more than
 /// rounding, there as [`one_stretch`] at every height with no hole reaching the axis (from as far short of it
 /// as the legs' strips run over a turn of more than a quarter, module docs); and each
-/// leg is longer than its mitres, those at both its ends, by over the resolution. A leg as long
+/// leg is longer than its mitres, those at both its ends, by over the resolution, and holds the
+/// corner of the leg across each bend (module docs). A leg as long
 /// as its mitres, or longer by no more than that, is not taken: the wall left on it past the
 /// axis would be a face no wider than the resolution. A free curve that crosses the axis is not
 /// taken either.
@@ -161,7 +168,7 @@ pub(super) fn mitres(
         _ => None,
     };
     let outer = profile.outer().segments();
-    let mut out: Vec<Option<f64>> = bends
+    let mut out: Vec<Option<[f64; 2]>> = bends
         .iter()
         .enumerate()
         .map(|(i, b)| {
@@ -190,10 +197,10 @@ pub(super) fn mitres(
                 .all(|h| walls::reach(h.segments(), b.toward, zone) < solid_from - close.max(pad));
             let held = outer.iter().all(|s| holds(s, b, (close, pad), t, zone));
             (short && held && one_stretch(outer, b.toward, solid_from, pad))
-                .then(|| past * fmath::tan(0.5 * t))
+                .then(|| [past * fmath::tan(0.5 * t), past * fmath::sin(t)])
         })
         .collect();
-    // each leg holds the mitres at its ends
+    // each leg holds the mitres at its ends, and the corner of the other leg at each
     let tight: Vec<usize> = (0..n)
         .filter(|&j| {
             let ends = [(j + n - 1) % n, (j + 1) % n].map(|i| {
@@ -203,9 +210,10 @@ pub(super) fn mitres(
                     .copied()
                     .flatten()
                     .filter(|_| beside)
-                    .unwrap_or(0.0)
+                    .unwrap_or([0.0; 2])
             });
-            line(Some(j)).is_some_and(|l| l - ends.iter().sum::<f64>() <= zone)
+            let [a, b] = ends;
+            line(Some(j)).is_some_and(|l| l - (a[0] + b[0]) <= zone || l < a[1].max(b[1]))
         })
         .collect();
     for j in tight {
@@ -217,7 +225,7 @@ pub(super) fn mitres(
             }
         }
     }
-    out
+    out.into_iter().map(|m| m.map(|[mitre, _]| mitre)).collect()
 }
 
 /// Whether the walls can hold segment `s` of the outer loop at a mitred bend of turn `t`: a free
