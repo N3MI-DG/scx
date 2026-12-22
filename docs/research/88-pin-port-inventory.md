@@ -144874,18 +144874,19 @@ Where a budget runs out before the rims are queued, the search proves no floor a
 the queue's least for one, and an empty queue for a body without a boundary (`thin.rs`,
 `any_budget_too_small_is_a_short_answer`).
 
-Sampled: none. Retries: none. Slow-downs, in seconds on CI beside main's gate of the same base:
+Sampled: none. Retries: none. Slow-downs, each test alone on one core, least of three runs (dev profile; instructions, then seconds):
 
 | test (scx-offset but the last) | main | here |
 |---|---|---|
-| a ring projection's band of two lumps on a tube | 9.1 | 23.2 |
-| a body revolved from one spline | 17.2 | 26.8 |
-| an eighth in builds | 14.3 | 23.7 |
-| a lemon from an apex to an apex | 11.7 | 19.3 |
-| a fully rounded block hollows (two tests) | 0.4, 0.5 | 1.7, 1.7 |
-| a chamfered tray's corner cones | 0.7 | 2.3 |
-| a torus by a rim round the tube (scx-boolean) | 0.6 | 1.6 |
+| a ring projection's band of two lumps on a tube | 93.3 G, 4.6 | 244.1 G, 11.6 |
+| a body revolved from one spline | 172.8 G, 8.5 | 270.6 G, 14.5 |
+| an eighth in builds | 151.9 G, 8.7 | 243.2 G, 14.7 |
+| a lemon from an apex to an apex | 119.1 G, 6.5 | 195.0 G, 10.9 |
+| a fully rounded block hollows, at the origin | 4.3 G, 0.3 | 16.6 G, 0.9 |
+| the same far from it | 4.7 G, 0.3 | 17.0 G, 0.9 |
+| a chamfered tray's corner cones | 6.0 G, 0.5 | 22.4 G, 1.4 |
+| a torus by a rim round the tube (scx-boolean) | 5.8 G, 0.5 | 17.2 G, 1.0 |
 
-All tests together take 1 % more. The ring and the four short ones are past twice their time. Over half of the ring's is `contains_uv` of the witnesses'
+On CI, before the arcs' last fix, all tests together took 1 % more. The ring and the four short ones are past twice their count. Over half of the ring's is `contains_uv` of the witnesses'
 feet, on cylinder faces trimmed by section curves in the wall's chart. Trying the edges in the order of their boxes did not
 help. Open: fewer rounds a witness, or a cheaper side of a trim.
