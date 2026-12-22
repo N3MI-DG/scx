@@ -164,6 +164,33 @@ pub enum TaperDefect {
 }
 
 impl TaperError {
+    /// The error, which names segments as `region` holds them, naming the segments given.
+    pub(crate) fn as_given(self, region: &scx_planar::Region) -> Self {
+        let name = |at: SegmentRef| region.given(at).unwrap_or(at);
+        let pair = |between: [SegmentRef; 2]| between.map(name);
+        match self {
+            Self::Refused(TaperRefusal::Folds { segment }) => Self::Refused(TaperRefusal::Folds {
+                segment: name(segment),
+            }),
+            Self::Unsupported(TaperUnsupported::GeneralCurve { segment }) => {
+                Self::Unsupported(TaperUnsupported::GeneralCurve {
+                    segment: name(segment),
+                })
+            }
+            Self::Unsupported(TaperUnsupported::Seam { between }) => {
+                Self::Unsupported(TaperUnsupported::Seam {
+                    between: pair(between),
+                })
+            }
+            Self::Unsupported(TaperUnsupported::Undecided { between }) => {
+                Self::Unsupported(TaperUnsupported::Undecided {
+                    between: pair(between),
+                })
+            }
+            e => e,
+        }
+    }
+
     /// The kind.
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {

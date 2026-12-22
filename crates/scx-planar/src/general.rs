@@ -1394,25 +1394,9 @@ const CURVATURE_GAP: f64 = 1e-7;
 /// as the pin's body tolerance by [`Segment::is_straight`].
 #[must_use]
 pub fn one_wall_across(a: &Segment, b: &Segment, zone: f64) -> bool {
-    let (Some(da), Some(db)) = (a.derivatives(1.0, 2), b.derivatives(0.0, 2)) else {
+    let Some([(ta, sa, la), (tb, sb, lb)]) = wall_joint(a, b) else {
         return false;
     };
-    let (&[ta, sa], &[tb, sb]) = (da.as_slice(), db.as_slice()) else {
-        return false;
-    };
-    let (la, lb) = (ta.length(), tb.length());
-    if !(la > 0.0 && lb > 0.0 && la.is_finite() && lb.is_finite()) {
-        return false;
-    }
-    // apart by more than the angle (or a NaN): a corner
-    let dot = ta.x * tb.x + ta.y * tb.y;
-    let least = fmath::cos(WALL_JOINT_DEGREES.to_radians()) * la * lb;
-    if dot
-        .partial_cmp(&least)
-        .is_none_or(core::cmp::Ordering::is_lt)
-    {
-        return false;
-    }
     let free_form = |s: &Segment| {
         matches!(s, Segment::Cubic { .. } | Segment::Bezier(_)) && !s.is_straight(zone)
     };
@@ -1424,6 +1408,35 @@ pub fn one_wall_across(a: &Segment, b: &Segment, zone: f64) -> bool {
     let (ka, kb) = (curvature(ta, sa, la), curvature(tb, sb, lb));
     let gap = CURVATURE_GAP * (1.0 + ka.abs().max(kb.abs()));
     (ka - kb).abs() <= gap
+}
+
+/// Whether one swept wall goes on across the joint from `a`'s end to `b`'s start where the two
+/// are pieces of one segment ([`crate::SourceMap::goes_on`], PF6690): they meet at one point,
+/// each with a speed there, their tangents one way ([`one_wall_across`]'s G1 rule). The
+/// curvature is not asked. The cut is not the caller's, and a conic whose far end was moved by
+/// `d` turns by up to `2 d / v^2` more or less at the cut (`v` its speed there), past
+/// [`CURVATURE_GAP`] on a small ellipse.
+#[must_use]
+pub fn one_wall_over_cut(a: &Segment, b: &Segment) -> bool {
+    a.end() == b.start() && wall_joint(a, b).is_some()
+}
+
+/// The first two derivatives and the speed either side of the joint from `a`'s end to `b`'s
+/// start; `None` where they cannot be read, a speed is none, or the tangents are apart by more
+/// than [`WALL_JOINT_DEGREES`].
+fn wall_joint(a: &Segment, b: &Segment) -> Option<[(Vec2, Vec2, f64); 2]> {
+    let (da, db) = (a.derivatives(1.0, 2)?, b.derivatives(0.0, 2)?);
+    let (&[ta, sa], &[tb, sb]) = (da.as_slice(), db.as_slice()) else {
+        return None;
+    };
+    let (la, lb) = (ta.length(), tb.length());
+    if !(la > 0.0 && lb > 0.0 && la.is_finite() && lb.is_finite()) {
+        return None;
+    }
+    // apart by more than the angle (or a NaN): a corner
+    let dot = ta.x * tb.x + ta.y * tb.y;
+    let least = fmath::cos(WALL_JOINT_DEGREES.to_radians()) * la * lb;
+    (dot >= least).then_some([(ta, sa, la), (tb, sb, lb)])
 }
 
 /// Whether the joint from `a`'s end to `b`'s start is smooth for walls moved off the

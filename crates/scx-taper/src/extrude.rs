@@ -89,9 +89,11 @@ pub struct TaperFaces {
     /// an event below split the section), none when the walls close to an apex or a ridge
     /// at or below it.
     pub ends: Vec<FaceId>,
-    /// The wall of each segment, `[loop][segment]`: loop 0 is the outer loop and loop
-    /// `1 + k` hole `k`, each segment at its index as given to [`Region::new`].
-    pub walls: Vec<Vec<FaceId>>,
+    /// The walls of each segment, `[loop][segment]`: loop 0 is the outer loop and loop
+    /// `1 + k` hole `k`, each segment at its index as given to [`Region::new`]. One wall, but
+    /// for a segment the region holds as several pieces ([`scx_planar::SourceMap`], an ellipse
+    /// arc split to end at its joint): a sloped wall a piece, first to last as given.
+    pub walls: Vec<Vec<Vec<FaceId>>>,
     /// Each wall a corner rule inserted, with the segment whose end it continues (or, for
     /// the tangent piece at an arc's start, the segment it starts); for a corner that
     /// opens above an event, the segment of the region below whose wall it continues.
@@ -186,33 +188,33 @@ pub fn extrude_joined(
     if taper.angle == 0.0 || !joins.iter().flatten().any(|&j| j) {
         return drafted(region, joins, frame, span, taper, cx);
     }
-    let runs = scx_make::straight_runs(region, joins)
+    // By the region's pieces, which the merged region is rebuilt from; put back below.
+    let runs = scx_make::straight_runs(region, &scx_make::joins_of_region(region, joins))
         .map_err(|why| TaperError::Refused(TaperRefusal::Runs { why }))?;
-    let made = drafted(&runs.region, &[], frame, span, taper, cx)?;
-    if !runs.any_merged() {
-        return Ok(made);
-    }
-    let Made { body, faces } = made;
+    let Made { body, faces } = drafted(&runs.region, &[], frame, span, taper, cx)?;
     let walls = core::iter::once(region.outer())
         .chain(region.holes())
         .enumerate()
         .map(|(l, lp)| {
-            (0..lp.segments().len())
+            let built = (0..lp.segments().len())
                 .map(|i| {
                     runs.merged(l, i)
                         .and_then(|m| faces.walls.get(l).and_then(|w| w.get(m)))
-                        .copied()
+                        .cloned()
                         .ok_or(TaperError::Defect(TaperDefect::Plan))
                 })
-                .collect::<Result<Vec<_>, _>>()
+                .collect::<Result<Vec<_>, _>>()?;
+            let given = lp.sources().by_given(built).into_iter();
+            Ok(given.map(|of| of.concat()).collect::<Vec<_>>())
         })
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect::<Result<Vec<_>, TaperError>>()?;
     let corners = faces
         .corners
         .iter()
         .map(|&(at, f)| {
             let segment = runs
                 .last_given(loop_index(at.in_loop), at.segment)
+                .and_then(|b| region.in_loop(at.in_loop)?.sources().given_of_built(b))
                 .ok_or(TaperError::Defect(TaperDefect::Plan))?;
             Ok((SegmentRef { segment, ..at }, f))
         })
@@ -272,7 +274,8 @@ fn drafted(
     {
         let mark = cx.scratch.owed_mark();
         let mut b = Build::new(doc, place, draft.slope(), apart, tol)?;
-        let faces = general::solid(&mut b, region, taper.corner, cx)?;
+        let faces =
+            general::solid(&mut b, region, taper.corner, cx).map_err(|e| e.as_given(region))?;
         for &(owed, f) in &b.owed {
             cx.scratch.owe(owed, Some(f.into()));
         }
@@ -310,10 +313,16 @@ fn straight(
         faces: TaperFaces {
             start: f.start,
             ends: vec![f.end],
-            walls: f.walls,
+            walls: one_each(f.walls),
             corners: Vec::new(),
         },
     })
+}
+
+/// Each segment's one wall as its list of them.
+fn one_each(walls: Vec<Vec<FaceId>>) -> Vec<Vec<Vec<FaceId>>> {
+    let each = |l: Vec<FaceId>| l.into_iter().map(|f| vec![f]).collect();
+    walls.into_iter().map(each).collect()
 }
 
 /// How a stage ends.
@@ -878,7 +887,7 @@ impl Build<'_> {
         Ok(TaperFaces {
             start,
             ends,
-            walls,
+            walls: one_each(walls),
             corners,
         })
     }

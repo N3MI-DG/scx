@@ -541,6 +541,7 @@ fn tubes(
 /// ([`one_curve_kinds`]: free-form segments of one degree); `None` for a loop with no run.
 #[must_use]
 pub fn skin_runs(profile: &Region, joins: &[Vec<bool>]) -> Vec<Option<Vec<bool>>> {
+    let joins = crate::pieces::joins_of_region(profile, joins);
     loops_of(profile)
         .enumerate()
         .map(|(l, (lp, turned, _))| {
@@ -562,7 +563,8 @@ pub fn skin_runs(profile: &Region, joins: &[Vec<bool>]) -> Vec<Option<Vec<bool>>
 pub fn chain_skin_runs(chain: &Polycurve, joins: &[bool]) -> Option<Vec<bool>> {
     let stored = chain.segments();
     let from: Vec<usize> = (0..stored.len()).collect();
-    let mut runs = section_joins(stored, joins, false, &from)?;
+    let joins = crate::pieces::joins_of_chain(chain, joins);
+    let mut runs = section_joins(stored, &joins, false, &from)?;
     if let (false, Some(first)) = (chain.closed(), runs.first_mut()) {
         *first = false;
     }

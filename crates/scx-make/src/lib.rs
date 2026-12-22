@@ -51,6 +51,7 @@ pub mod loft;
 mod nurbs_form;
 mod nurbs_solid;
 mod patch;
+mod pieces;
 mod polyhedron;
 mod prism;
 mod radial;
@@ -119,6 +120,7 @@ pub use patch::{
     gordon_across, iso_fill, loft_curves, loft_curves_across, n_sided, n_sided_curvature,
     n_sided_tangent, stands_as_height_field,
 };
+pub use pieces::{error_of_region, joins_of_chain, joins_of_region};
 pub use polyhedron::{PolyhedronFaces, PolyhedronFault, polyhedron};
 pub use prism::{PrismFaces, prism};
 pub use radial::{RadialCone, RadialFaces, radial};

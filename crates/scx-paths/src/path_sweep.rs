@@ -562,6 +562,16 @@ impl<'a> Carried<'a> {
         }
     }
 
+    /// Whether it holds a segment given as several pieces, which join into one wall.
+    fn is_split(self) -> bool {
+        match self {
+            Carried::Region(r) => core::iter::once(r.outer())
+                .chain(r.holes())
+                .any(|l| l.sources().is_split()),
+            Carried::Chain(c) => c.sources().is_split(),
+        }
+    }
+
     /// The farthest it reaches from its plane's origin.
     fn reach(self) -> f64 {
         match self {
@@ -762,7 +772,9 @@ fn swept(
     // first (PF2632), a chain's not (the pin's sheet sweep joins free-form pieces only).
     let merged;
     let (profile, kept) = match profile {
-        _ if frame.controlled() || !joins.iter().flatten().any(|&j| j) => (profile, Vec::new()),
+        _ if frame.controlled() || !(profile.is_split() || joins.iter().flatten().any(|&j| j)) => {
+            (profile, Vec::new())
+        }
         Carried::Region(region) => match scx_make::merged_straight(region, &joins)? {
             Some(m) => {
                 merged = m;

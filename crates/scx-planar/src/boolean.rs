@@ -618,7 +618,11 @@ impl Prov {
         for &s in self.counts.keys() {
             let i = s as usize;
             let Some(&src) = table.get(i) else { continue };
-            if out.last() == Some(&SegmentSource { whole: false, ..src })
+            if out.last()
+                == Some(&SegmentSource {
+                    whole: false,
+                    ..src
+                })
                 || out.last() == Some(&src)
             {
                 continue;

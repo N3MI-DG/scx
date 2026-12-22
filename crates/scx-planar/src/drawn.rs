@@ -368,8 +368,20 @@ impl Region {
             .into_iter()
             .map(|(_, l)| Region::lobe(l, res))
             .collect();
+        // numbers of the given segments along each loop, one for a run of pieces of one
+        let runs = |l: &Vec<SegmentRef>| {
+            let mut at = 0;
+            l.iter()
+                .enumerate()
+                .map(|(i, s)| {
+                    let on = i.checked_sub(1).and_then(|b| l.get(b)) == Some(s);
+                    at += usize::from(i > 0 && !on);
+                    at
+                })
+                .collect()
+        };
         Ok(Drawn {
-            region,
+            region: region.marked(main_from.iter().map(runs).collect()),
             from: main_from,
             lobes,
             lobe_from,

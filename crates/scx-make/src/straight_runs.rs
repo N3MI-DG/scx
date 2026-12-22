@@ -51,7 +51,8 @@ impl StraightRuns {
 }
 
 /// `region` with each run that `joins` names (as [`crate::extrude_joined`] reads them:
-/// `joins[l][i]` where segment `i` of loop `l`, as given, goes on segment `i - 1`) merged into
+/// `joins[l][i]` where segment `i` of loop `l`, as given, goes on segment `i - 1`; a segment the
+/// region holds as several pieces counts as that many, [`crate::joins_of_region`]) merged into
 /// one line where its lines carry on one another straight ([`continues_straight`], the pin's
 /// bar). Every other joint stays: an arc, a circle and a free-form piece keep their own
 /// segments, as the pin's taper keeps them (it joins no free-form pieces).

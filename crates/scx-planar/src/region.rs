@@ -666,6 +666,18 @@ impl Region {
         self
     }
 
+    /// The region with the segments of each loop that share an entry of `same` (by loop, in the
+    /// order given) marked as pieces of one ([`SourceMap::goes_on`]), still numbered apart.
+    pub(crate) fn marked(mut self, same: Vec<Vec<usize>>) -> Self {
+        let own = core::iter::once(&mut self.outer).chain(&mut self.holes);
+        for (l, same) in own.zip(same) {
+            if same.windows(2).any(|w| matches!(w, [a, b] if a == b)) {
+                l.sources = l.sources.clone().marked(same);
+            }
+        }
+        self
+    }
+
     /// Per hole, it was given counter-clockwise and was reversed.
     #[must_use]
     pub fn holes_reversed(&self) -> &[bool] {
@@ -1018,12 +1030,12 @@ pub fn touching_pairs(
     let mut touching: Vec<(SegmentRef, SegmentRef)> = contacts(&loops, r, &[])
         .into_iter()
         .filter(|&(c, _, _)| c == Contact::Touching)
-        .map(|(_, a, b)| {
-            match as_given(PlanarError::Touching { a, b }, &loops, &from) {
+        .map(
+            |(_, a, b)| match as_given(PlanarError::Touching { a, b }, &loops, &from) {
                 PlanarError::Touching { a, b } => (a, b),
                 _ => (a, b),
-            }
-        })
+            },
+        )
         .collect();
     touching.sort_unstable();
     touching.dedup();

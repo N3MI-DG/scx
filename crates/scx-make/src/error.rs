@@ -394,6 +394,13 @@ pub enum Unsupported {
         /// The segment.
         at: SegmentRef,
     },
+    /// An extrusion of a segment the region holds as several pieces
+    /// ([`scx_planar::SourceMap`]) whose walls do not go on across a cut as one: the result
+    /// names one wall for each segment given.
+    SplitWall {
+        /// The segment given.
+        at: SegmentRef,
+    },
     /// A sweep's helix piece in a path with a corner or a closed path, or carrying an
     /// oblique plain profile: its walls are not of an analytic kind, the procedural path
     /// sweep's net along a helix does not certify in reasonable time (three turns of a unit
@@ -618,6 +625,7 @@ impl MakeError {
             Self::Refused(Refusal::Turn { .. }) => "turn",
             Self::Unsupported(Unsupported::SpindleTorus { .. }) => "spindle_torus",
             Self::Unsupported(Unsupported::EllipseTouch { .. }) => "ellipse_touch",
+            Self::Unsupported(Unsupported::SplitWall { .. }) => "split_wall",
             Self::Refused(Refusal::Path(_)) => "path",
             Self::Refused(Refusal::Placement { .. }) => "placement",
             Self::Refused(Refusal::MitreCrossing { .. }) => "mitre_crossing",
@@ -805,6 +813,13 @@ impl fmt::Display for MakeError {
             ),
             Self::Unsupported(Unsupported::SpindleTorus { at }) => {
                 write!(f, "{at} revolves to a spindle torus, which is not made yet")
+            }
+            Self::Unsupported(Unsupported::SplitWall { at }) => {
+                write!(
+                    f,
+                    "segment {} of {} is held in pieces whose walls do not make one",
+                    at.segment, at.in_loop
+                )
             }
             Self::Unsupported(Unsupported::EllipseTouch { at }) => {
                 write!(
@@ -1089,6 +1104,7 @@ impl scx_brep::Located for Unsupported {
             | Self::JoinedRun { .. }
             | Self::SpindleTorus { .. }
             | Self::EllipseTouch { .. }
+            | Self::SplitWall { .. }
             | Self::HelixPiece { .. }
             | Self::CornerOnArc { .. }
             | Self::EndsOverlap(..)
