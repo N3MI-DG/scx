@@ -175,6 +175,41 @@ fn a_target_beside_an_arcs_axis_is_stationed_along_it() {
     }
 }
 
+/// A straight spline run at an uneven speed (t2 review 1222aT, section 2): `x = 1e-5 t + t^2`
+/// over the unit parameter, whose second derivative lies along it and moves no plane. A target
+/// over `x` is stationed at `x` from the slow end and `1.00001 - x` from the other; past
+/// either end the edge is cut whole or not at all.
+#[test]
+fn a_station_does_not_follow_the_parameters_speed() {
+    let len = 1.000_01;
+    let slow = NurbsCurve::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        vec![[0.0, 0.0, 0.0], [5e-6, 0.0, 0.0], [len, 0.0, 0.0]],
+        None,
+    )
+    .unwrap();
+    let curve = Curve::from(slow);
+    let t = tol();
+    let (ahead, back) = (
+        round(curve.clone(), [0.0, 1.0], true),
+        round(curve, [0.0, 1.0], false),
+    );
+    for side in [0.0, 3.0] {
+        let over = |x: f64| Point3::new(x, side, -side);
+        for x in [0.0, 1e-9, 4e-6, 1e-4, 0.1, 0.5, 1.0, len] {
+            let (a, b) = (at(&ahead, over(x)), at(&back, over(x)));
+            assert!((a - x).abs() <= 1e-2 * t, "over {x}: {a}");
+            assert!((b - (len - x)).abs() <= 1e-2 * t, "over {x}, back: {b}");
+        }
+        for past in [10.0 * t, 1.0] {
+            assert_eq!(ahead.station(over(len + past), t), Along::PastEnd);
+            assert_eq!(back.station(over(len + past), t), Along::Behind);
+            assert_eq!(ahead.station(over(-past), t), Along::Behind);
+            assert_eq!(back.station(over(-past), t), Along::PastEnd);
+        }
+    }
+}
+
 /// A far-centred arc passing beside the coordinates' origin is read from its centre: its points'
 /// rounding is the centre's and the radius's, however small their own coordinates. At a radius
 /// of `1e9` that is within the resolution and the station is found; at `1e11` it is past it,
