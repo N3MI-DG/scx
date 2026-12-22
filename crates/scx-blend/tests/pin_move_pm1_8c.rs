@@ -1203,8 +1203,9 @@ fn a_ledge_twin_whose_roll_over_does_not_build_keeps_its_refusal() {
 /// The pin's `a_stair_whose_riser_overhangs_the_wall_still_refuses_its_corner`: the riser runs
 /// out past the slab's wall, so the edge between them is concave and no ledge's seam. The
 /// vertex has four edges, a convex and a concave round meeting there, and the pin refuses it
-/// up front (`MIXED_CORNER_OF_FOUR_EDGES`, #10876); so does scx, before either pass (row
-/// `PF2332`; before it scx refused only at the convex round's end cap).
+/// (`MIXED_CORNER_OF_FOUR_EDGES`, #10876); so does scx (row `PF2332`; before it scx refused only
+/// at the convex round's end cap). The corner is a notch (row `PF5493`), whose Roll-over does not
+/// build here, so the corner's refusal stands.
 #[test]
 fn a_stair_whose_riser_overhangs_the_wall_still_refuses_its_corner() {
     let b = op(
@@ -1217,7 +1218,7 @@ fn a_stair_whose_riser_overhangs_the_wall_still_refuses_its_corner() {
     assert!(
         matches!(
             got,
-            Err(InsertError::MixedOfFourEdges { edges, rolled: None, .. })
+            Err(InsertError::MixedOfFourEdges { edges, .. })
                 if edges == [convex, concave]
         ),
         "{got:?}"

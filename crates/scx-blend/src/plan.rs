@@ -6656,6 +6656,22 @@ fn beyond_the_end(
         t
     };
     let end = if join == s { t } else { s };
+    // each rail of the run before crosses a side edge of its support at the chain's end
+    // ([`side_crossing`], asked of the traced run below): a support with no edge there but the
+    // end link has none to cross, and the chain is not traced for it (row PF5493: a notch's
+    // second pass, whose end arc leaves the rib's side behind)
+    let Some(run) = body.edge(before.edge()) else {
+        return Ok(None);
+    };
+    let has_side = |support: FaceId| {
+        body.vertex(end).is_some_and(|v| {
+            v.edges()
+                .any(|x| x.id() != link && x.fins().any(|f| f.face == support))
+        })
+    };
+    if !run.fins().all(|f| has_side(f.face)) {
+        return Ok(None);
+    }
     let trace = match crate::trace::trace_past_end(
         body,
         chain,

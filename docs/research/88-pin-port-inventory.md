@@ -143025,3 +143025,17 @@ the curve's end. It is a hit only where that distance is proved at most the tole
 enclosures' upper bound, or, where the enclosures leave it open, by the two points in exact rational arithmetic
 (`nurbs_hits/exact_gap.rs`, a line or NURBS curve). Otherwise, or for a run with no such box, it is `Undecided` at that end;
 no floating-point foot and no `uv` of the piece stands in. Nothing in scx-boolean changed.
+## PF5493 as built (2026-12-22): the corner Roll-over at a notch
+
+- Case: a rib on a block whose slope starts on the block's edge, the slope's convex edge and the rib's concave foot
+  rounded in one call. Four edges meet at the slope's foot: the two asked, the seam under the slope (sharp, concave)
+  and the block's own edge (sharp, convex). scx refused `blend_mixed_of_four_edges`; the pin builds it (#23148).
+- Port: `rollover::classify_roll_over`'s `Notch` and `EndToEndNotch` as `rollover::notch::notches`, and
+  `notch_chain_rolls_over` as `chain_rolls_over`, both beside the cusp and the ledge in the one two-pass
+  `rollover::cusp::roll`. The corner is read from the plan and its routes before either round is drawn; the pin tries
+  the Roll-over once its one call has refused.
+- End to end (a wall flush with a plate's notch) scx refused `RailsCross`, so a notch is read at such a corner too.
+- Volumes: the corner's fill is derived apart from both kernels for slopes 6:2, 5:3 and 6:1.5 (canal integral over its
+  normal sections); at 45 degrees it is the pin's figure, which the same integral meets to 6e-8 r^3.
+- The refusal of a riser that overhangs the slab's wall (`pin_move_pm1_8c`) stands; it now carries why its Roll-over
+  did not build.
