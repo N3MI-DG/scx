@@ -1403,7 +1403,8 @@ impl Shoot<'_> {
     ) -> Result<(Point3, Vec3), GeodesicOffsetError> {
         let start = self.leaving_along(foot, d, w)?;
         let mut steps = FIRST_STEPS;
-        let mut last = self.derivs(self.integrate(start, steps)?.0, (0.0, 0.0))?.p;
+        let (first, _) = self.integrate(start, steps)?;
+        let mut last = self.derivs(first, (0.0, 0.0))?.p;
         while steps < MAX_STEPS {
             steps *= 2;
             let (end, (a, b)) = self.integrate(start, steps)?;
