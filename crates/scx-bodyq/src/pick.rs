@@ -250,6 +250,9 @@ fn face_hits(
     let entity = Entity::Face(face.id());
     let reach = aperture + coincidence(body, face.accuracy());
     let found = ray_meets(body, face, ray, budget, stop)?;
+    let crossed = found
+        .iter()
+        .any(|h| matches!(h, CurveSurfaceHit::Point { .. }));
     let before = out.len();
     let mut runs: Vec<Extent1d> = Vec::new();
     for h in found {
@@ -293,9 +296,16 @@ fn face_hits(
     if out.len() > before {
         return Ok(());
     }
-    // No crossing: the ray's dips toward the surface itself, else its nearest approach to the
-    // boundary.
-    let dips = dip_toward_surface(body, face, ray, reach, budget, stop)?;
+    // No crossing inside the face: the ray's dips toward the surface itself, else its nearest
+    // approach to the boundary. A line meets a sphere or a cylinder at most twice and lies
+    // inside it between, so a ray that crosses it comes nearest it only at those crossings,
+    // which lie outside the face, or at its ends: only its ends are looked at.
+    let convex = matches!(face.surface(), Surface::Sphere(_) | Surface::Cylinder(_));
+    let dips = if crossed && convex {
+        ends_by_face(face, ray, reach, budget, stop)?
+    } else {
+        dip_toward_surface(body, face, ray, reach, budget, stop)?
+    };
     if !dips.is_empty() {
         out.extend(dips.into_iter().map(|(depth, distance, at)| RayPicked {
             entity,
@@ -449,6 +459,25 @@ fn square_to(d: Vec3) -> Vec<Vec3> {
             e * scx_num::fmath::cos(a) + f * scx_num::fmath::sin(a)
         })
         .collect()
+}
+
+/// The ray's ends within `reach` of `face` (on its region): each with its depth, its distance and
+/// its foot.
+fn ends_by_face(
+    face: Face<'_>,
+    ray: &Ray,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(f64, f64, Point3)>, BodyqError> {
+    let mut out = Vec::new();
+    for t in [0.0, ray.len] {
+        let foot = face_foot(face, ray.at(t), budget, stop)?;
+        if foot.side != Some(UvSide::Outside) && foot.distance <= reach {
+            out.push((t, foot.distance, foot.point));
+        }
+    }
+    Ok(out)
 }
 
 /// The ray's nearest approaches to a sphere, cylinder, cone or torus face's own surface, where
