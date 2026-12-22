@@ -8,9 +8,14 @@
 //! sample, `σ` the use's sense. Taken in the fins' order, the counter-clockwise gaps from
 //! each direction to the next add up to a whole number of turns: one turn when the order
 //! is right, more when it is not. The check sums lower bounds on the gaps and refuses
-//! only when they prove a second turn, so a refusal is a proof, but for a pair ordered by its
-//! bends where those are an estimate ([`crate::radial_tie::Lens`]): there the build does not take an
-//! order the estimate it goes by itself says is wrong. A gap it cannot bound counts as nothing.
+//! only when they prove a second turn: [`GeometryCause::RadialOrder`]. A gap it cannot bound counts
+//! as nothing.
+//!
+//! A pair ordered by its bends where those are an estimate ([`crate::radial_tie::Lens`]) proves
+//! nothing of the turn. A second sum takes each such pair at its best, its faces one just past the
+//! other. Where that sum proves a second turn too, the order is wrong whichever way those pairs lie.
+//! Where only the first does, the build still does not take an order that the estimate it goes by
+//! says is wrong, and refuses it as that: [`GeometryCause::RadialOrderEstimated`].
 //!
 //! Each direction is known within its *spread*: the normal is taken at the lift, which
 //! stands within the use's reach and the edge's of the true edge, so it is off by at most
@@ -81,8 +86,8 @@ struct Leaving {
 enum Order {
     /// One turn: the order is right, by an estimate that owes a proof or by none.
     Right(Option<Owed>),
-    /// Proved more than one turn.
-    Wrong,
+    /// More than one turn: proved, or by an estimate that owes a proof and not without it.
+    Wrong(Option<Owed>),
     /// Neither proved.
     Undecided,
 }
@@ -124,7 +129,14 @@ fn edge_order(
         let s = lo + (hi - lo) * f;
         match sample(t, res, id, curve, s, re, fins) {
             Order::Right(owed) => return Ok(owed),
-            Order::Wrong => return Err(GeometryCause::RadialOrder { edge: id, at: s }),
+            Order::Wrong(None) => return Err(GeometryCause::RadialOrder { edge: id, at: s }),
+            Order::Wrong(Some(owed)) => {
+                return Err(GeometryCause::RadialOrderEstimated {
+                    edge: id,
+                    at: s,
+                    owed,
+                });
+            }
             Order::Undecided => {}
         }
     }
@@ -216,6 +228,8 @@ fn order(tan: Vec3, leaving: &[Option<Leaving>]) -> Order {
     let n = leaving.len();
     // Bounds on the sum of the counter-clockwise gaps.
     let (mut lower, mut upper) = (0.0, 0.0);
+    // The lower bound with each pair that an estimate orders at its best.
+    let mut best = 0.0;
     let mut undecided = false;
     let mut owed = None;
     for (i, a) in leaving.iter().enumerate() {
@@ -246,10 +260,12 @@ fn order(tan: Vec3, leaving: &[Option<Leaving>]) -> Order {
         } else {
             (n > 2).then(|| crate::radial_tie::spread_tied(most, pair, rho))
         };
-        owed = owed.or_else(|| rests.and_then(crate::radial_tie::Lens::owed));
+        let estimate = rests.and_then(crate::radial_tie::Lens::owed);
+        owed = owed.or(estimate);
         if theta.abs() > spread && !lens {
             let gap = if theta > 0.0 { theta } else { theta + TAU };
             lower += (gap - spread).max(0.0);
+            best += (gap - spread).max(0.0);
             upper += gap + spread;
             continue;
         }
@@ -267,10 +283,16 @@ fn order(tan: Vec3, leaving: &[Option<Leaving>]) -> Order {
         if bends > a.bend_spread + b.bend_spread {
             // `b` just past `a`.
             lower -= shift;
+            best -= shift;
             upper += tie + shift;
         } else if -bends > a.bend_spread + b.bend_spread {
-            // `b` just before `a`: all but a whole turn.
+            // `b` just before `a`: all but a whole turn; at best, `b` just past `a`.
             lower += TAU - tie - shift;
+            best += if estimate.is_some() {
+                -shift
+            } else {
+                TAU - tie - shift
+            };
             upper += TAU + shift;
         } else {
             undecided = true;
@@ -280,7 +302,7 @@ fn order(tan: Vec3, leaving: &[Option<Leaving>]) -> Order {
     #[allow(clippy::cast_precision_loss)]
     let slack = TAU * gamma(2 * n + 4);
     if lower > TAU + slack {
-        Order::Wrong
+        Order::Wrong(owed.filter(|_| best <= TAU + slack))
     } else if !undecided && upper < 2.0 * TAU - slack {
         Order::Right(owed)
     } else {
@@ -321,10 +343,10 @@ mod tests {
         let ring = [flat(Y, 0.0), flat(Z, 0.0), flat(-Y, 0.0), flat(-Z, 0.0)];
         assert_eq!(order(X, &ring), Order::Right(None));
         let swapped = [flat(Y, 0.0), flat(-Y, 0.0), flat(Z, 0.0), flat(-Z, 0.0)];
-        assert_eq!(order(X, &swapped), Order::Wrong);
+        assert_eq!(order(X, &swapped), Order::Wrong(None));
         // Reversing the whole ring turns it the other way: three turns' worth of gaps.
         let back = [flat(-Z, 0.0), flat(-Y, 0.0), flat(Z, 0.0), flat(Y, 0.0)];
-        assert_eq!(order(X, &back), Order::Wrong);
+        assert_eq!(order(X, &back), Order::Wrong(None));
     }
 
     #[test]
@@ -339,7 +361,7 @@ mod tests {
             flat(-Z, 0.0),
             None,
         ];
-        assert_eq!(order(X, &wrong), Order::Wrong);
+        assert_eq!(order(X, &wrong), Order::Wrong(None));
     }
 
     /// The world plane, and a unit cylinder along x lying on it, touching along the x axis.
@@ -371,14 +393,16 @@ mod tests {
         let right = [Some(up), Some(roll), Some(down)];
         assert_eq!(order(X, &right), Order::Right(None));
         let wrong = [Some(roll), Some(up), Some(down)];
-        assert_eq!(order(X, &wrong), Order::Wrong);
+        assert_eq!(order(X, &wrong), Order::Wrong(None));
     }
 
     /// Row PF6831: a cylinder that leaves a plane's edge a thousandth of a radian below it and bends
     /// back over it, the lens between them 5e-7 thick, is past the plane by its bend. By a proof on
-    /// the cylinder; the same wall of no known form is as right, and owes one.
+    /// the cylinder; the same wall of no known form is as right, and owes one. Listed the other way
+    /// round it is wrong, by that proof or by that estimate; and by a proof on either wall where the
+    /// rest of the ring is wrong too.
     #[test]
-    fn an_order_read_by_an_estimated_lens_is_right_and_owes_its_proof() {
+    fn an_order_read_by_an_estimated_lens_owes_its_proof_right_or_wrong() {
         let (plane, cyl) = plane_and_cylinder();
         let rho = 1e-6;
         let up = leaves(&plane, Point2::new(0.0, 0.0), Sense::Forward, X, rho).unwrap();
@@ -395,7 +419,16 @@ mod tests {
             let right = [Some(up), Some(roll), Some(down)];
             assert_eq!(order(X, &right), Order::Right(owed));
             let wrong = [Some(roll), Some(up), Some(down)];
-            assert_eq!(order(X, &wrong), Order::Wrong);
+            assert_eq!(order(X, &wrong), Order::Wrong(owed));
+            // Two more fins the wrong way round: over a turn however the wall lies.
+            let worse = [
+                Some(roll),
+                Some(up),
+                flat(-Z, 0.0),
+                Some(down),
+                flat(Z, 0.0),
+            ];
+            assert_eq!(order(X, &worse), Order::Wrong(None));
         }
         // Row PF6972: tangent to the plane, within the spread, the same bend orders it.
         roll.d = Y;
@@ -404,7 +437,16 @@ mod tests {
             let right = [Some(up), Some(roll), Some(down)];
             assert_eq!(order(X, &right), Order::Right(owed));
             let wrong = [Some(roll), Some(up), Some(down)];
-            assert_eq!(order(X, &wrong), Order::Wrong);
+            assert_eq!(order(X, &wrong), Order::Wrong(owed));
+            // Two more fins the wrong way round: over a turn however the wall lies.
+            let worse = [
+                Some(roll),
+                Some(up),
+                flat(-Z, 0.0),
+                Some(down),
+                flat(Z, 0.0),
+            ];
+            assert_eq!(order(X, &worse), Order::Wrong(None));
         }
         // Ahead of the plane by its direction too, it needs no lens and owes nothing.
         roll.d = Y * cos + Z * sin;

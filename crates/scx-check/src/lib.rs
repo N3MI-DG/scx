@@ -67,7 +67,8 @@
 //! Anything else is [`Breach::NonManifoldEdge`] (an odd count, or a count under two) or
 //! [`Breach::EdgeNotRadial`] (the angles, the sectors, or a pair proved to pass through
 //! zero along the edge), naming the edge; a certificate that cannot close (a piece it
-//! cannot cut finer, the budget) is [`ContractError::EdgeUndecided`]. Only edges of more
+//! cannot cut finer, the budget), or angles out of order by an estimate of the bends and by
+//! nothing else, is [`ContractError::EdgeUndecided`]. Only edges of more
 //! than two fins are tested, so a body without one costs what it did.
 //!
 //! **Closed** follows from 2 and 3 with finish: two fins per edge, both faces bounding the
@@ -266,7 +267,8 @@ fn solid_volume(body: &Brep, shells: &BTreeMap<ShellId, SignedVolume>) -> Ivl {
 /// [`ContractError::Broken`] naming the first test the body fails, at its lowest id;
 /// [`ContractError::Undecided`] for a face whose region the loops' area cannot sign;
 /// [`ContractError::EdgeUndecided`] for a radial edge whose order along it the certificate
-/// cannot close;
+/// cannot close, or whose order rests on an estimate that the body does not note, or that reads
+/// it as wrong;
 /// [`ContractError::Mass`] when the certified sign cannot be finished (a sign still
 /// undecided at its cap, the budget, the stop flag).
 pub fn contract(body: &Brep, cx: &mut Cx<'_>, contacts: Contacts) -> Result<Proved, ContractError> {
@@ -683,13 +685,15 @@ fn structure(
         if contacts == Contacts::Radial && fins > 2 && fins % 2 == 0 {
             match radial(e, zone) {
                 Ring::InOrder => {}
-                Ring::Estimated(owed) if !notes(body.noted(), owed) => {
+                // whatever the body notes: a note is the whole body's, and names neither this
+                // edge nor the way the estimate went (row PF6831)
+                Ring::Estimated(_) => {
                     return Err(ContractError::EdgeUndecided {
                         edge: e.id(),
                         why: Why::Tangent,
                     });
                 }
-                Ring::Estimated(_) | Ring::Out => {
+                Ring::Out => {
                     return broken(Breach::EdgeNotRadial { edge: e.id() });
                 }
             }

@@ -1706,6 +1706,92 @@ mod tests {
         }
     }
 
+    /// Row PF6831: beside a cone and a cylinder touching along the edge, whose tie is read by their
+    /// sides ([`super::sides`]), a sheet a thousandth of a radian behind a plane that bends past it
+    /// is read by its bends all the same: listed before the plane it is out of order, by a proof on a
+    /// cylinder and by an estimate on a surface of no known form. By its directions it was in order.
+    #[test]
+    fn a_lens_beside_a_tie_is_read_by_its_bends() {
+        use super::{Finding, Found, Pair, Proofs, Scope, Undecided, Why, settle, sides};
+        use scx_curve::{Curve2, Line, Line2};
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::units::Length;
+        use scx_num::vector2d::{Point2, Vec2};
+        use scx_num::vector3d::{Point3, Vec3};
+        use scx_surface::{Cone, Cylinder, Surface};
+
+        let body = kinked::finish(generate(Kind::Touching, 0, 1).unwrap().draft);
+        let edge = body.edges().find(|e| e.fins().len() == 4).unwrap();
+        let zone = body.resolution().zone().mm();
+        // the ruling through (0, 4, 0) of a cone of radius 4 to 1 over a height of 6, and a
+        // cylinder outside it on that ruling
+        let axis = Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let slope = -scx_num::fmath::atan(0.5);
+        let cone = Cone::new(axis, Length::from_mm(4.0), slope, Sense::Forward).unwrap();
+        let s5 = 5.0f64.sqrt();
+        let along = Vec3::new(0.0, -1.0 / s5, 2.0 / s5);
+        let out = Vec3::new(0.0, 2.0 / s5, 1.0 / s5);
+        let start = Point3::new(0.0, 4.0, 0.0);
+        let frame = Frame::new(start + out, along, out).unwrap();
+        let cylinder = Cylinder::new(frame, Length::from_mm(1.0), Sense::Forward).unwrap();
+        let (cone, cylinder) = (Surface::Cone(cone), Surface::Cylinder(cylinder));
+        let line = Curve::Line(Line::new(start, along).unwrap());
+        let ruling =
+            |u: f64| Curve2::Line(Line2::new(Point2::new(u, 0.0), Vec2::new(0.0, 1.0)).unwrap());
+        let on_cone = ruling(0.25);
+        let on_cylinder = ruling(0.5);
+        for (quadric, says) in [(Some(0.0), (true, false)), (None, (false, true))] {
+            let mut w = Edgewise::new(edge, zone).unwrap();
+            (w.curve, w.lo, w.hi) = (&line, 1.0, 4.0);
+            for (leg, (surface, pc)) in
+                (w.legs.iter_mut()).zip([(&cone, &on_cone), (&cylinder, &on_cylinder)])
+            {
+                (leg.surface, leg.pc, leg.sense) = (surface, pc, Ivl::from(1.0));
+            }
+            for (leg, bend) in w.legs.iter_mut().skip(2).zip([1.0, 0.0]) {
+                (leg.leave.bend, leg.leave.kmax) = (bend, bend);
+                leg.leave.quadric = if bend == 0.0 { Some(0.0) } else { quadric };
+            }
+            w.pairs = [0.0, 2.0, 1e-3, -2.001]
+                .into_iter()
+                .enumerate()
+                .map(|(a, theta)| Pair {
+                    a,
+                    b: (a + 1) % 4,
+                    theta,
+                    spread: 1e-5,
+                })
+                .collect();
+            let contact = Length::from_mm(zone);
+            let read = sides::tie_angles(&w, contact).unwrap();
+            assert_eq!(read, [1e-5, 2.0, -1e-3, -2.001], "{quadric:?}");
+            let (mut out, mut budget) = (Found::default(), Budget::unlimited());
+            settle(
+                &w,
+                edge,
+                zone,
+                contact,
+                Scope::Full,
+                Proofs::Prove,
+                &mut budget,
+                &mut out,
+            );
+            let found = (out.list.iter()).any(|f| matches!(f, Finding::RadialOrder { .. }));
+            let open = (out.undecided.iter()).any(|u| {
+                let Undecided::RadialOrder { why, .. } = u else {
+                    return false;
+                };
+                *why == Why::Tangent
+            });
+            assert_eq!((found, open), says, "{quadric:?}");
+        }
+    }
+
     /// PF4171: the ball's normal box over a band of latitude about a pole
     /// ([`ball_normal_about_axis`]) holds `sense (p - o)` at every point of the band, the
     /// direction of the ball's unit normal there ([`scx_surface::Sphere::normal`]), poles

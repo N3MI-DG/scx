@@ -147018,7 +147018,7 @@ the curve, so a net that is flat only along the edge passes, and nothing changes
   - the Boolean's fold of two sections (`walls_in_order`) is the sampled decision `WallsOrder` already, whose proof owed names the lens tie.
 - Not covered: directions within their spread are ordered by their bends with the same allowance (`bend_spread`, the contract's `slack`),
   an estimate on a torus, NURBS or procedural surface that no reader records.
-- Tests: scx-brep `a_cones_bend_moves_by_less_than_its_allowance_where_it_is_still`, `an_order_read_by_an_estimated_lens_is_right_and_owes_its_proof`;
+- Tests: scx-brep `a_cones_bend_moves_by_less_than_its_allowance_where_it_is_still`, `an_order_read_by_an_estimated_lens_owes_its_proof_right_or_wrong`;
   scx-stitch `a_sheet_ordered_by_an_estimated_lens_owes_its_proof`.
 - sampled: `LensBends` (pending). retries: none. slow-downs: scx-check reads each untied pair's lens once more on an edge of three or more fins.
 - Pin route: none, the pin has no such rule.
@@ -147034,7 +147034,7 @@ the curve, so a net that is flat only along the edge passes, and nothing changes
 - Recorded as PF6831 does: by `Draft::radial_order` (so `order_fins` and the Boolean's `sole_links`) and by the finish, at body level. The
   contract takes such an order only from a body that notes it. Full decides such a pair by the faces' sections, or leaves it undecided, and
   lists nothing new.
-- Tests: the one above, and scx-brep `an_order_read_by_an_estimated_lens_is_right_and_owes_its_proof`.
+- Tests: the one above, and scx-brep `an_order_read_by_an_estimated_lens_owes_its_proof_right_or_wrong`.
 - sampled: `LensBends` (pending). retries: none. slow-downs: one closed form a tied pair on an edge of three or more fins, at the order, the
   finish and the contract. Pin route: none, the pin has no such rule.
 
@@ -147045,12 +147045,18 @@ the curve, so a net that is flat only along the edge passes, and nothing changes
   the contract's `structure` answered `Broken(EdgeNotRadial)` before `along` reads the body's note.
 - scx-check: such a ring is `Undecided::RadialOrder` (`Why::Tangent`), under every mode, where the fins may turn once with the estimated pairs
   read the other way (`may_turn_once`). A ring out of order whichever way they lie, or by a lens proved on quadrics, is found as before.
-- The contract: `is_radial` is `ring` and answers `InOrder`, `Estimated(owed)` or `Out`. An estimated one is `EdgeUndecided` on a body with no
-  note of it, and `Broken` on one that notes it, whose own order rests on the same estimate. So for a lens and for faces within their spread
-  (PF6972). Bends that part by no more than their slack stay `Broken`: the contract asks for an order.
+- The contract: `is_radial` is `ring` and answers `InOrder`, `Estimated(owed)` or `Out`. An estimated one is `EdgeUndecided`,
+  whatever the body notes (review 1222oQ): a note is the whole body's, and names neither the edge nor the way the estimate went there. So for a
+  lens and for faces within their spread (PF6972). An order found right by an estimate still needs the note. Bends that part by no more than
+  their slack stay `Broken`: the contract asks for an order.
 - A mixed ring: `sides::tie_angles` and `ball::tie_angles` read an untied pair by its directions though it was a lens; they read it by the lens
   rule now, as the untied ring does. `sections::tie_angles` reads every pair past the band and needs no estimate.
-- The finish still refuses an order its estimate says is wrong, as the build orders by the same one; its module doc says so.
+- The finish still refuses an order its estimate says is wrong, as the build orders by the same one, but says which it is. `check::radial::order`
+  keeps a second lower bound on the turn with each estimated pair at its best (one face just past the other, less the lens's shift of its
+  neighbour's gap). Over a turn by that one too, it is `GeometryCause::RadialOrder`, a proof as before. Over a turn by the first alone, it is
+  `GeometryCause::RadialOrderEstimated` (`radial_order_estimated`) with the edge, the parameter and the proof owed.
 - Tests: scx-check `a_ring_out_of_order_by_an_estimated_lens_is_undecided` (beside the quadric control, three modes),
-  `an_order_wrong_by_an_estimate_alone_is_not_proved_wrong` (lens and spread), and on a body, `an_order_wrong_by_an_estimated_lens_is_undecided`.
+  `an_order_wrong_by_an_estimate_alone_is_not_proved_wrong` (lens and spread), `a_lens_beside_a_tie_is_read_by_its_bends` (the mixed ring), and on
+  bodies, `an_order_wrong_by_an_estimated_lens_is_undecided` (the finish's two causes, the contract with and without the note, Full) and
+  `a_note_from_another_edge_decides_no_order`; scx-brep `an_order_read_by_an_estimated_lens_owes_its_proof_right_or_wrong`.
 - sampled: none added. retries: none. slow-downs: none on an order found right. Pin route: none, the pin has no such rule.

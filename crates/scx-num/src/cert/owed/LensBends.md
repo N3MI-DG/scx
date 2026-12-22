@@ -7,8 +7,8 @@ whose curvature is not small against the reach (`Leave::still`). It is noted at 
 the build orders the fins (`Draft::order_fins`), where a Boolean joins shells by the order, and
 where the finish finds the order right by it; scx-check lists the edge in `Findings::unchecked`, and
 its contract takes the order only from a body that carries the note. An order that is wrong by such a
-pair alone is no proof either: scx-check leaves the edge undecided, and so does the contract on a body
-without the note.
+pair alone is no proof either: scx-check and its contract leave the edge undecided, whatever the body
+notes, and the finish refuses it as `GeometryCause::RadialOrderEstimated`, not as `RadialOrder`.
 The same order of two faces that leave within their spread (`scx_brep::radial_tie::spread_tied`, row
 PF6972) owes it wherever a lens of the gap read and the spread is not proved to be under the reach.
 Owed: a bound on the second derivative of each face's section over the lens, and on its bend within
