@@ -3373,6 +3373,9 @@ fn a_long_smooth_chain_proves_each_seam_once_and_runs_out_by_name() {
             "{limit} of {all}: {err}"
         );
         assert_eq!(err.kind(), ErrorKind::Exhausted);
+    }
+}
+
 /// Row `PF6909`: the leaning plane patch `(0, 0) (10, 0) (6, 8) (16, 8)` as a net whose far
 /// weights differ, both slanting sides picked: its straight foot and top are lengthened at both
 /// ends. Each side gains the strip `10 x d` square to it. At its sharp corner a moved side is
