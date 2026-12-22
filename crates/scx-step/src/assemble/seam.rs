@@ -990,8 +990,22 @@ impl Assembler<'_> {
         ab: [usize; 2],
     ) -> Option<(Perpendicular, Blocked)> {
         let frame = Perpendicular::of(surface)?;
+        Some((
+            frame,
+            self.hull_about(&frame, &poles(surface), loops, points, ab),
+        ))
+    }
+
+    /// [`Self::hull`] about `frame`, the surface's poles `poles`.
+    fn hull_about(
+        &self,
+        frame: &Perpendicular,
+        poles: &[Pole],
+        loops: &[Vec<(EdgeId, Sense)>],
+        points: &[VertexId],
+        ab: [usize; 2],
+    ) -> Blocked {
         let tol = self.allowance();
-        let poles = poles(surface);
         let mut arcs = Vec::new();
         for &v in points {
             match self.point_of(v) {
@@ -1003,7 +1017,7 @@ impl Assembler<'_> {
             }
         }
         for (li, l) in loops.iter().enumerate() {
-            let pieces = self.pieces_of(&frame, l, tol);
+            let pieces = self.pieces_of(frame, l, tol);
             if !ab.contains(&li) {
                 arcs.extend(pieces.iter().map(Piece::blocked));
                 continue;
@@ -1030,7 +1044,7 @@ impl Assembler<'_> {
                 );
             }
         }
-        Some((frame, Blocked { arcs }))
+        Blocked { arcs }
     }
 
     /// How many whole turns loop `l` makes round `frame`'s `z` axis, anticlockwise about it

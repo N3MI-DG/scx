@@ -273,7 +273,10 @@ pub use spindle::{SpindlePart, SpindleView, TorusPart};
 pub use spline_circle::{SplineCircle, spline_circle};
 pub use stall::Stall;
 pub use surface::{IsoU, NormalBend, Surface, SurfaceJets, principal_mean_and_gap};
-pub use swept_quadric::{Swept, SweptCurve, SweptError, extruded, parameter_of, revolved};
+pub use swept_quadric::{
+    Crossing, RevolvedHalf, Swept, SweptCurve, SweptError, axis_offset, conic_centre, extruded,
+    parameter_of, revolved, revolved_halves,
+};
 pub use tangent_field::{CurveEnd, TangentField, TangentFieldError};
 pub use torus::Torus;
 pub use trim_image::{ImageBound, ImageRefusal, KNOT_RANGE_SLACK, certify_image, certify_stretch};
