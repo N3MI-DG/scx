@@ -184,6 +184,54 @@ impl Work<'_, '_> {
                 })
             })
         });
+        // Only a retained squeeze can fold its rails. Opposite short
+        // sides of a narrow wall can both be candidates and both stay:
+        // the section test then decides each span at the body zone.
+        for &(e, v0, v1) in &out.squeezed {
+            let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+            let p0 = *vertices.get(&v0).ok_or_else(|| absent(v0.into()))?;
+            let p1 = *vertices.get(&v1).ok_or_else(|| absent(v1.into()))?;
+            // Two parallel rails running in the same direction from
+            // this short side would be folded onto one another by
+            // the squeeze. The end of a thin strip is not an apex.
+            for face in edge.fins().map(|fin| fin.face) {
+                let ray = |v, p| {
+                    let mut edges = body
+                        .vertex(v)?
+                        .edges()
+                        .filter(|x| x.id() != e && x.fins().any(|u| u.face == face));
+                    let rail = edges.next()?;
+                    if edges.next().is_some()
+                        || !matches!(
+                            rail.shape(),
+                            EdgeShape::Curve {
+                                curve: Curve::Line(_),
+                                ..
+                            }
+                        )
+                    {
+                        return None;
+                    }
+                    let far = if rail.start().id() == v {
+                        rail.end()
+                    } else {
+                        rail.start()
+                    };
+                    let q = vertices
+                        .get(&far.id())
+                        .copied()
+                        .unwrap_or_else(|| far.point());
+                    let dir: Vec3 = q - p;
+                    (dir.length() > self.tol).then_some(dir)
+                };
+                if let (Some(a), Some(b)) = (ray(v0, p0), ray(v1, p1))
+                    && a.dot(b) > 0.
+                    && a.cross(b).length() <= 128. * f64::EPSILON * a.length() * b.length()
+                {
+                    return Err(super::gap(vec![face]).into());
+                }
+            }
+        }
         // Squeezes that share a vertex chain into one point (two short edges at a corner,
         // each closing onto it): each merges the vertices its ends have become so far, as the
         // pin's `squeeze_closed_edge` squeezes one edge after another on the body as it then
