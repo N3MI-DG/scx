@@ -212,6 +212,40 @@ fn the_runner_passes_a_point_that_matches_and_regresses_one_that_does_not() {
     );
 }
 
+/// A point where nothing is to be built (PF6665) holds while scx refuses by the name given,
+/// whatever the pin built; a body, or a refusal of another name, regresses it. Its line reads
+/// back, and a lab refusal is no kernel's.
+#[test]
+fn a_refused_point_holds_only_by_its_refusal() {
+    let refused = |name: &str| {
+        Expect::Refused(scx_lab::points::Refused {
+            name: name.to_string(),
+            bug: "a-slug".to_string(),
+        })
+    };
+    // the cube of side 0 is refused; the pin "built" one of 8
+    let source = CUBE.replace("min: 0.5", "min: 0.0");
+    let empty = |name: &str, r: &str| cube(name, 0.0, cube_pin(2.0), refused(r));
+    let made = cube("made", 2.0, cube_pin(2.0), refused("any"));
+    let probe = check(&source, &file(vec![empty("probe", "any")]));
+    let name = probe
+        .first()
+        .and_then(|c| c.answer.as_ref())
+        .and_then(|a| a.not_made.as_ref())
+        .map(|n| n.2.clone())
+        .unwrap_or_else(|| unreachable!("a cube of side 0 is refused: {probe:?}"));
+    let f = file(vec![empty("holds", &name), empty("other", "any"), made]);
+    let s = check(&source, &f);
+    assert_eq!(s.first().map(|c| &c.status), Some(&Status::Holds), "{s:?}");
+    for x in s.iter().skip(1) {
+        assert!(matches!(x.status, Status::Regressed(_)), "{s:?}");
+    }
+    let text = f.to_text();
+    assert_eq!(PointFile::parse(&text).as_ref(), Ok(&f));
+    let lab = text.replace("refused any bug", "refused lab_no_edges bug");
+    assert!(lab != text && PointFile::parse(&lab).is_err());
+}
+
 #[test]
 fn a_known_failure_holds_until_it_matches_the_pin_and_then_fails_until_adopted() {
     // The pin builds the cube; the point records a failure scx no longer has (scx now builds
