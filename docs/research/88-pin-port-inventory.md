@@ -142627,6 +142627,8 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
   and the radii leave), plus `h^2 / 8` of its second derivative, `h` the widest spacing of the samples; `e`, `a`, `b`
   are differences taken near the sphere's centre, and every rounding is added. Within it the meridian stands, refused
   across a pole and ended on it, as before; the gap a use records is certified apart. Only a circle on a sphere is asked.
+  A circle about the sphere's own centre with its radius, its plane through the axis to rounding, is a meridian without
+  the bound: a sphere's own seam 5e9 out and more, where the coordinates round by more than the tolerance.
 - Boolean: a seam crossing within the resolution of a pole that stands between two walls is a place of its own
   (`Contact::off_end`), not the pole. Read only for a ball's pole (`pole_of`) whose height off both walls is exact
   and past half the zone, the walls more than the reach apart. Nearer than that, or off a tilted wall, it is still
