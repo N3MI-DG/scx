@@ -4,11 +4,11 @@
 //! turned about the axis of a torus wall and a sphere centred on it, the wall ending at flat
 //! faces along the axis.
 //!
-//! Rolled past ([`crate::EdgeOverflow::RollPast`]) the round keeps its torus, on the wall
-//! continued past its rim, and the flat faces cut it, written into the body's faces by
-//! [`crate::groove_ring`].
-//! Keeping the edges (the default) the ball is to roll on the rim where the wall runs out;
-//! until that is built the round is refused naming the size that stays on the wall.
+//! Keeping the edges (the default) the ball rolls on the rim where the wall has run out; rolled
+//! past ([`crate::EdgeOverflow::RollPast`]) the round keeps its torus, on the wall continued
+//! past its rim, and the flat faces cut it. Both are written into the body's faces by
+//! [`crate::groove_ring`]. A rim with no flat face along the axis (rounded or chamfered before)
+//! is refused, naming the size that stays on the wall.
 //!
 //! **How far.** Past the size at which the contact reaches a corner of the rim no wall is left
 //! at that corner and neither body is derived: refused, naming that size. In closed form: the

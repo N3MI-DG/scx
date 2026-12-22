@@ -278,7 +278,7 @@ impl MadeBlend {
     pub fn exact(&self) -> Option<scx_surface::blend::ExactRound> {
         match self {
             Self::Rolled(b) => b.exact(),
-            Self::OnEdge(e) => Some(e.round.clone()),
+            Self::OnEdge(e) => e.round.clone(),
         }
     }
 
@@ -313,7 +313,7 @@ pub struct EdgeRoll {
     pub(crate) spine: Curve,
     pub(crate) size: scx_surface::blend::Size,
     pub(crate) section: scx_surface::blend::Section,
-    pub(crate) round: scx_surface::blend::ExactRound,
+    pub(crate) round: Option<scx_surface::blend::ExactRound>,
 }
 
 impl EdgeRoll {
@@ -354,9 +354,9 @@ impl EdgeRoll {
     }
 
     /// The round's exact surface: the torus (circle edge) or cylinder (line edge) the ball's
-    /// arc sweeps.
+    /// arc sweeps; `None` where the edge is neither (a groove's rim, row `PF6362`: a net).
     #[must_use]
-    pub fn round(&self) -> scx_surface::blend::ExactRound {
+    pub fn round(&self) -> Option<scx_surface::blend::ExactRound> {
         self.round.clone()
     }
 }
@@ -11882,17 +11882,12 @@ fn once(
                 crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
                 return Ok(made);
             }
-            // a ball in a groove, the round's contact past the groove's rim (row PF6362): rolled
-            // past it, written into the faces it crosses ([`crate::groove_ring`]); that rim kept
-            // (the default), not built yet
+            // a ball in a groove, the round's contact past the groove's rim (row PF6362): the
+            // rim kept (the default) or rolled past, written into the faces it crosses
+            // ([`crate::groove_ring`])
             if crate::groove_rim::takes(body, plan, cx.doc.resolution().approx().mm()) {
-                if opts.edge_overflow != crate::EdgeOverflow::RollPast {
-                    return Err(InsertError::Unrolled {
-                        overflow: Box::new(overflow),
-                        why: RollWhy::Concave,
-                    });
-                }
-                let made = crate::groove_ring::roll_past(body, plan, asks, budget, cx)?;
+                let keep = opts.edge_overflow != crate::EdgeOverflow::RollPast;
+                let made = crate::groove_ring::write(body, plan, asks, keep, budget, cx)?;
                 crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
                 return Ok(made);
             }

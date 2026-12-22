@@ -111,6 +111,7 @@ mod flat_corner;
 mod foot;
 mod free_cap;
 mod geom;
+mod groove_net;
 mod groove_rim;
 mod groove_ring;
 mod groove_tip;

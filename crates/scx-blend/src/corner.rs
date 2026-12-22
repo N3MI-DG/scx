@@ -677,7 +677,8 @@ pub enum EdgeOverflow {
     /// `PF6105`, superseding `PF5959`'s switch there).
     ///
     /// A concave round is decided so only where a ball sits in a ring groove, its contact past
-    /// the groove's sharp rim (row `PF6362`): the rim is kept, a size past it refused for now.
+    /// the groove's sharp rim (row `PF6362`): the rim is kept and the ball rolls on it, up to the
+    /// size that reaches a corner of that rim.
     /// The round at a boss's foot on a flat face that runs past the block's side (rows
     /// `PF2225`, `PF3042`, `PF4458`) does not read the option: the side cuts it under either.
     #[default]

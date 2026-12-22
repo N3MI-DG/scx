@@ -167,11 +167,12 @@ fn assert_names(b: &Brep, r: f64, limit: f64, [rho, z]: [f64; 2], proofs: Proofs
     full_clean(&again.unwrap_or_else(|e| panic!("{what}: at {fits}: {e:?}")));
 }
 
-/// Picks of two sizes have no one size to name: the round past the rim keeps its own refusal,
+/// Picks of two sizes have no one size to name: the round past the rounded rim keeps its own refusal,
 /// which says where it leaves the wall.
 #[test]
 fn picks_of_two_sizes_keep_the_refusal_past_the_rim() {
     let b = body();
+    let b = round(&b, upper(&b, false), 1.0, Proofs::Sample).unwrap();
     let lower = b
         .edges()
         .filter(|e| {
@@ -190,7 +191,7 @@ fn picks_of_two_sizes_keep_the_refusal_past_the_rim() {
         size: Size::Radius(mm(r)),
         section: Section::Circle,
     };
-    let asks = [ask(upper(&b, true), 1.1), ask(lower, 0.5)];
+    let asks = [ask(upper(&b, true), 0.7), ask(lower, 0.3)];
     for proofs in [Proofs::Sample, Proofs::Prove] {
         let e = with_cx(proofs, |cx| {
             blend_with(&b, &asks, &BlendOptions::default(), cx).map(|x| x.done.body)
@@ -209,15 +210,75 @@ fn picks_of_two_sizes_keep_the_refusal_past_the_rim() {
     }
 }
 
+/// Past `35/34` the rim is kept (the default) and the ball rolls on it where the wall has run
+/// out. What it adds, by two quadratures of the exact region (the round's flux and ray slices)
+/// that agree to 4e-11. At 1.03 the run on the rim is short, and less is added than by the
+/// round rolled past.
 #[test]
-fn a_junction_round_past_the_rim_names_35_34() {
+fn past_the_rim_the_ball_rolls_on_it() {
     let b = body();
+    let base = volume(&b);
     for proofs in [Proofs::Sample, Proofs::Prove] {
-        for r in [1.03, 1.1, 1.5] {
-            assert_names(&b, r, 35.0 / 34.0, [10.0, 21.0_f64.sqrt()], proofs);
+        for (r, added) in [
+            (1.1, 11.730_144_982),
+            (1.25, 15.561_031_532),
+            (1.5, 22.969_412_883),
+        ] {
+            let got = round(&b, upper(&b, true), r, proofs)
+                .unwrap_or_else(|e| panic!("{r} {proofs:?}: {e:?}"));
+            full_clean(&got);
+            assert_rim_stands(&b, &got);
+            let v = volume(&got) - base;
+            assert!(
+                (v - added).abs() < 2e-5,
+                "{r} {proofs:?}: adds {v}, not {added}"
+            );
         }
     }
-    assert!(round(&b, upper(&b, true), 1.0294, Proofs::Sample).is_ok());
+    let first = round(&b, upper(&b, true), 1.0295, Proofs::Sample).unwrap();
+    full_clean(&first);
+    let just = round(&b, upper(&b, true), 1.03, Proofs::Sample).unwrap();
+    full_clean(&just);
+    let past = round_with(
+        &b,
+        upper(&b, true),
+        1.03,
+        EdgeOverflow::RollPast,
+        Proofs::Sample,
+    );
+    let past = past.unwrap();
+    full_clean(&past);
+    let (just, past) = (volume(&just) - base, volume(&past) - base);
+    assert!(just <= past + 1e-6 && past - just < 1e-3, "{just} {past}");
+}
+
+/// The cube's top and side faces are untouched: every rim point of `b` above z = 0 is still on
+/// an edge of `got`.
+fn assert_rim_stands(b: &Brep, got: &Brep) {
+    let curves = |b: &Brep| -> Vec<(scx_curve::Curve, scx_num::extent1d::Extent1d)> {
+        b.edges()
+            .filter_map(|e| match e.shape() {
+                scx_brep::EdgeShape::Curve { curve, interval } => Some((curve.clone(), *interval)),
+                scx_brep::EdgeShape::Collapsed => None,
+            })
+            .collect()
+    };
+    let after = curves(got);
+    for e in upper(b, false) {
+        let Some(scx_brep::EdgeShape::Curve { curve, interval }) = b.edge(e).map(|e| e.shape())
+        else {
+            panic!("a rim edge with no curve");
+        };
+        for k in 0..=8 {
+            let t = interval.min() + (interval.max() - interval.min()) * f64::from(k) / 8.0;
+            let p = curve.point(t);
+            let near = after.iter().any(|(c, over)| {
+                c.invert_within(p, Some(over), &mut Budget::unlimited(), &Stop::new())
+                    .is_ok_and(|f| f.into_foot().distance < 1e-5)
+            });
+            assert!(near, "the rim is gone at {p:?}");
+        }
+    }
 }
 
 /// With the rim rounded 1 first, the wall ends at that round's contact, at tube angle 120
@@ -264,24 +325,16 @@ fn rolled_past_the_rim_the_cube_cuts_the_round() {
 fn a_split_circle_keeps_the_rims_policy() {
     let b = body_seamed(37.0);
     assert!(upper(&b, true).len() > 1);
-    assert_names(
-        &b,
-        1.1,
-        35.0 / 34.0,
-        [10.0, 21.0_f64.sqrt()],
-        Proofs::Sample,
-    );
-    let got = round_with(
-        &b,
-        upper(&b, true),
-        1.1,
-        EdgeOverflow::RollPast,
-        Proofs::Sample,
-    )
-    .unwrap();
-    full_clean(&got);
-    let v = volume(&got) - volume(&b);
-    assert!((v - 11.742_317_757).abs() < 5e-5, "adds {v}");
+    for (keep, added) in [
+        (EdgeOverflow::KeepEdges, 11.730_144_982),
+        (EdgeOverflow::RollPast, 11.742_317_757),
+    ] {
+        let got = round_with(&b, upper(&b, true), 1.1, keep, Proofs::Sample)
+            .unwrap_or_else(|e| panic!("{keep:?}: {e:?}"));
+        full_clean(&got);
+        let v = volume(&got) - volume(&b);
+        assert!((v - added).abs() < 5e-5, "{keep:?}: adds {v}");
+    }
 }
 
 /// An edge picked away from the groove (the cube's top edge) does not let the junction's round
@@ -316,19 +369,90 @@ fn a_remote_pick_keeps_the_rims_policy() {
 /// `n = (1, -sqrt 24) / 5`, `q.n = -13/5`: `r = 45 / 25.2 = 25 / 14`. Past it no wall is left
 /// at the corners: refused naming that size.
 #[test]
-fn rolled_past_the_rims_corners_names_25_14() {
+fn past_the_rims_corners_names_25_14() {
     let b = body();
-    let e = round_with(
-        &b,
-        upper(&b, true),
-        1.8,
-        EdgeOverflow::RollPast,
-        Proofs::Sample,
-    )
-    .unwrap_err();
-    let InsertError::TooLarge { fits, .. } = e else {
-        panic!("{e:?}");
+    for how in [EdgeOverflow::KeepEdges, EdgeOverflow::RollPast] {
+        let e = round_with(&b, upper(&b, true), 1.8, how, Proofs::Sample).unwrap_err();
+        let InsertError::TooLarge { fits, .. } = e else {
+            panic!("{how:?}: {e:?}");
+        };
+        let limit = 25.0 / 14.0;
+        assert!(
+            fits < limit && limit - fits < 0.0101,
+            "{how:?}: {fits}, not {limit}"
+        );
+        let again = round_with(&b, upper(&b, true), fits, how, Proofs::Sample);
+        full_clean(&again.unwrap_or_else(|e| panic!("{how:?} at {fits}: {e:?}")));
+    }
+}
+
+/// A groove's round asked with the round of a ledge narrower than its ball, whose own far edge
+/// the option decides when it is asked alone. Asked with another edge the ledge is rolled past,
+/// as any such request is, and the groove's rim is neither a reason to keep the ledge's edge
+/// nor crossed for it. The ledge is 1 wide and 10 long, `r` 1.5: rolled past, the round's
+/// section `r - sqrt(r^2 - (r - y)^2)` over `y` in `0..1`.
+#[test]
+fn a_groove_pick_leaves_another_chains_edge_to_its_own_rule() {
+    let doc = Document::default();
+    let block = |x: f64, y: f64, z: f64, size: [f64; 3]| {
+        let at = Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+        made::block(&at, size.map(mm), &doc).unwrap().body
     };
-    let limit = 25.0 / 14.0;
-    assert!(fits < limit && limit - fits < 0.0101, "{fits}, not {limit}");
+    let step = op(
+        &block(100.0, 0.0, 0.0, [10.0, 11.0, 5.0]),
+        &block(100.0, 0.0, 5.0, [10.0, 10.0, 5.0]),
+        BooleanOp::Union,
+    );
+    let b = op(&body(), &step, BooleanOp::Union);
+    let ledge: Vec<EdgeId> = b
+        .edges()
+        .filter(|e| {
+            [e.start().point(), e.end().point()]
+                .iter()
+                .all(|p| p.x > 50.0 && (p.y - 10.0).abs() < 1e-9 && (p.z - 5.0).abs() < 1e-9)
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert_eq!(ledge.len(), 1);
+    let base = volume(&b);
+    let r = 1.5_f64;
+    let past = {
+        let under = |s: f64| 0.5 * (s * (r * r - s * s).sqrt() + r * r * (s / r).asin());
+        10.0 * (r - (under(r) - under(r - 1.0)))
+    };
+    let alone =
+        |how| volume(&round_with(&b, ledge.clone(), r, how, Proofs::Sample).unwrap()) - base;
+    let (kept, rolled) = (
+        alone(EdgeOverflow::KeepEdges),
+        alone(EdgeOverflow::RollPast),
+    );
+    assert!((rolled - past).abs() < 1e-5, "{rolled}, not {past}");
+    assert!(
+        (kept - rolled).abs() > 1e-2,
+        "the option decides: {kept} {rolled}"
+    );
+    let ask = |edges, r| BlendAsk {
+        edges,
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let both = |groove: f64| {
+        let asks = [ask(upper(&b, true), groove), ask(ledge.clone(), r)];
+        with_cx(Proofs::Sample, |cx| {
+            blend_with(&b, &asks, &BlendOptions::default(), cx).map(|x| x.done.body)
+        })
+    };
+    let got = both(1.0).unwrap();
+    full_clean(&got);
+    let v = volume(&got) - base;
+    assert!((v - 9.465_827 - past).abs() < 2e-5, "adds {v}");
+    // past the groove's rim beside another kind of chain: refused, never crossed
+    let e = both(1.1).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            InsertError::Unrolled { .. } | InsertError::TooLarge { .. }
+        ),
+        "{e:?}"
+    );
 }
