@@ -364,7 +364,8 @@ impl PlainCx {
     /// `budget` has left, then charges `budget` the work done: for a caller that holds a
     /// document, a budget and a stop and no context. Where `f` fails having run out of a step's
     /// budget ([`Scratch::overruns`]), `budget` is left past its limit: its scratch, and the
-    /// count in it, end here.
+    /// count in it, end here. Where the work noted does not take it there, it is left one unit
+    /// past, which marks it as spent and is a lower bound of the work done, not work to report.
     ///
     /// # Errors
     ///
@@ -384,7 +385,7 @@ impl PlainCx {
             &NoTrace,
         ));
         budget.record(own.scratch.charged());
-        if made.is_err() && own.scratch.overruns() > 0 {
+        if made.is_err() && own.scratch.overruns() > 0 && budget.used() <= budget.limit() {
             budget.record(budget.remaining().saturating_add(1));
         }
         made
@@ -2330,6 +2331,28 @@ mod tests {
             assert_eq!(outer.used() > outer.limit(), spent);
             drop(outer);
             assert_eq!(cx.scratch.overruns(), count);
+        }
+        // 6 of 10 spent, then a step that charges `work` on a scratch of its own and notes it
+        // or not: noted work is carried over as it is, and unnoted work leaves one unit past
+        for (work, noted, used) in [
+            (4, true, 10),
+            (5, true, 11),
+            (50, true, 56),
+            (50, false, 11),
+        ] {
+            let mut outer = Budget::new(10);
+            outer.record(6);
+            let stop = Stop::new();
+            let made = PlainCx::metered(&mut outer, &doc, &stop, |cx| {
+                let mut budget = cx.budget();
+                let made = budget.charge(work);
+                if noted {
+                    cx.scratch.note_charged(budget.used());
+                }
+                made
+            });
+            assert_eq!(made.is_err(), work > 4);
+            assert_eq!(outer.used(), used, "{work} {noted}");
         }
     }
 
