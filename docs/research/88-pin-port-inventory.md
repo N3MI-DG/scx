@@ -141824,6 +141824,33 @@ or new external dependency; determinism by plain f64 and `fmath`.
   is between two walls. An edge nearer the plane (a box resting on another) is answered from its one exact height: asked with
   feet, it raised the difftest work of four cases (`coplanar-offset-0.1c`, `-0.5c` 329 to 369; s7
   `imprint-resting-box-faces` 56 to 64, `-edges` 47 to 55).
+
+## PF6515 as built (12-22, area-blend-gaps-2): a two-distance round on a ball's circular rim
+
+- Case: a ball of radius 5 bored by a cylinder of radius 2, its rim rounded with setbacks 0.5 / 0.5 to 1 / 3; the
+  rod the bore takes out, capped by the ball; ball segments cut flat. The pin builds them since #33476; scx refused
+  `ConicNotStraight`. A plane with a cone (row PF4359, the pin's #15243) was refused the same way and builds too.
+- Port: the pin takes a sphere on a circular spine where the chamfer's offsets are read on the faces' curves
+  (`fillet_exact::analyse`). scx: `two_distance::section_held` tells a section straight on both faces from one bent
+  round the axis (a sphere with a plane, cylinder, cone or sphere, on a circular edge); beside a sphere the conic's
+  weight is read from the normals at the feet (`chamfer_section::normals_at_feet`), not at the edge.
+- Unequal setbacks in an acute wedge (row PF4358, the pin's #31223; the bored ball at 2 / 1 is one): the point whose
+  feet are the rails lies past one face, a negative offset, which scx refused `Folds`. The conic's apex is where the
+  tangents at the feet meet, so it builds (`Blend::new`, `Size::at_wedge`), and the room check reads the signed offset
+  (`fit::ball_through`). Refused only where that point lies on a face, to a millionth of the larger offset: 2 / 1 at
+  exactly 60 degrees. The pin refuses there too, at exactly zero. That is a cutoff on conditioning, not a fold: the
+  normal there is to be read from the face (row PF6626). One test, `blend::conic_offsets_hold`, decides it for either sign
+  and for offsets read on curved sections.
+- A circle's section is one all round only where the faces are about its axis, checked to the edge's recorded accuracy
+  (`two_distance::about_axis`): exact circles always are, a toleranced short arc may not be.
+- Setbacks are measured along each face (ruling D59); the pin takes the straight distance, docs/12
+  `chamfer-section-chord-setback`. Setbacks whose tangents do not meet between the feet (3 along the ball, 0.1 down
+  the bore) are refused, `ConicFolds`: the pin refuses them too, as its size (`two_offsets.rs`).
+- Tests: scx-blend `ball_rim_conic` (volumes by Pappus' integral round the meridian, the same integral with the
+  chord agreeing with the pin to 1e-9), `two_distance_conic` and `sc_d4_blend` (their PF4358 and PF4359 tests no longer
+  ignored), `size`.
+- sampled: none new. retries: none.
+
 ## PF6345 as built (12-22, area-rational-box-1): a patch whose weights differ by a hundred is boxed by its control points
 
 - Case: the side faces of the PF6329 loft under the PF6128 prototype H (degree (2, 3), one Bezier patch each) at sag 4.12

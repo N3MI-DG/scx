@@ -988,7 +988,6 @@ fn a_two_distance_fillet_of_a_cylinder_rim_adds_one_face() {
 /// and the new edges lie 1 in along the base and 2 up the side. Also the cone half of the
 /// pin's `two_distance_fillet_faces_are_exact_without_a_stored_definition_yet` (one new face).
 #[test]
-#[ignore = "PF4359: a plane and cone rim is refused ConicNotStraight"]
 fn a_two_distance_fillet_of_a_cone_rim_revolves_the_conic() {
     let (radius, height, a, b) = (10.0, 15.0, 2.0, 1.0);
     for top in [5.0, 15.0] {

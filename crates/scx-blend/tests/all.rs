@@ -12,6 +12,7 @@ mod arc_side_turn;
 mod arc_upright_turn;
 mod arm_foot_corner;
 mod ball_regular;
+mod ball_rim_conic;
 mod ball_wider;
 mod band_cut;
 mod band_strip;
