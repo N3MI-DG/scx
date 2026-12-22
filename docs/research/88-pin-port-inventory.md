@@ -142450,3 +142450,39 @@ SolidCraft's `cad_geom::{chain, run}` at 54472e42f5 (both as at the pin 784a8724
   against 0.48 where each is 0.9 of the reach, 36 at 0.3, 315 at 0.15, and at most 7.6 ms where all are much shorter than it
   (before the two closest ways were kept; not measured since). PF6589: a table over the short pieces used, the last and its sense, best and
   next way in each, would bound it; long runs are walked by recursion, as deep as they have pieces.
+
+## PF6404 as built (12-22): a ball's rim arcs blended past the size that uses up the edge between them
+
+- Case (Brett's lab report, `box_sphere_cap` R 14.2, round 1.5, arcs picked): the cube of half side 10 and a ball in
+  common. Each face's circle is cut into four arcs by the straight cube edges, which are not picked. Past a size the
+  circle's rail on its face no longer reaches the edge: no end is left to cut the round at, and the corner solve
+  answered `blend_corner_solve`. The pin answers `ContinuesInto` or `BlendFailed`.
+- Law (t2 zzUJ, body A): every circle rounded alone, all taken from the body (PF2689). Two rounds meet in a sharp crease
+  where the edge was, as the edge was sharp and not picked.
+- Route: `crease/rings.rs` `rings`, entered from `once` before any corner is judged. It reads each picked circle from its
+  plane face's loop (arcs, and the walls between them), takes the section the crease trim reads (`section`), and compares
+  the rail's radius with the signed distance to each wall, circle by circle. Where an edge is used up, the body is taken
+  less one `turned_region` a run of picked arcs (the whole turn where every arc is picked, else from wall to wall) by
+  the crease trim's `take`. A plan with no used-up unpicked edge is answered as before; no Boolean's failure picks
+  the route.
+- A round that would run on into an arc not picked is refused there: `Overflow::UsesUp { edge }` with
+  `RollWhy::RunsInto { edge }`, naming the arc.
+- The size at which the ball's triangles vanish is no limit (R 15 chamfer 2, past 1.713719).
+- Each picked arc has its `MadeFace` and is an origin of its circle's round face.
+- CI, Sample and Prove alike, no Full findings: R 14.2 round 1, 1.5, 2, 4, 4.3 and chamfer 0.1 to 2.4; R 14.5 round 1.15
+  to 2 and chamfer 0.5, 0.6; R 15 round 2.5, 3 and chamfer 1.2, 1.7, 2. Brett's setting 7720.732413355 (chamfer
+  7512.910551862), R 15 chamfer 2 7652.154258649, each its integral. 20 faces: 6 planes, 6 rounds, 8 triangles, or 12
+  once the triangles are gone. An earlier probe's 21st face was its own tool's (the ball capped at +x alone has its
+  round in two faces); this route turns each circle once.
+- Where the edge is one point (R 15 round 2.5, R 14.5 chamfer 0.5) each circle's round is four faces (38 in all), and
+  each arc's `MadeFace` names all four, not its own (open).
+- Still refused: R 14.2 round 0.2 to 0.75 (tested 0.2, 0.25, 0.3, 0.5, 0.75; `SsiPair` torus and torus, row PF6453; the
+  pin refuses those blends too); round 6 under Sample (`Nurbs` at Imprint; Prove builds 7420.859366679); and, the pin
+  building them, the sizes just below the trigger, R 14.2 round 0.15 to 0.194 and chamfer 0.08, by the corner solve
+  (`CornerError::Apart`, gap 0.044 to 0.059), not by this route.
+- Not taken: rings all of whose sharp edges are picked (R at or under `10 sqrt 2`: Brett's open question, unchanged);
+  NURBS twins (no circle or ball to read); walls not square to the plane; mixed picks.
+- Cost: op cost against the pin not measured. A plan with a pick that is not a plane and ball rim leaves on the faces
+  alone; a rim plan with no edge used up reads one section a circle (slow-down, not measured).
+- Tests: scx-blend `arcs_used_up` (one ignored: the sizes just below the trigger), scx-lab-pin `ext`, the lab points
+  `corners_collide` and `chamfer_too_big`. sampled: none new. retries: none.

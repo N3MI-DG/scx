@@ -433,6 +433,14 @@ pub enum RollWhy {
         /// The kept face.
         face: FaceId,
     },
+    /// The blend uses up the straight edge at its arc's end and would run on along the same
+    /// circle into `edge`, an arc that is not asked (row `PF6404`, the pin's
+    /// `ContinuesInto`): asking for that arc too builds it. A refusal of the asked edges, not
+    /// a step to come.
+    RunsInto {
+        /// The arc not asked.
+        edge: EdgeId,
+    },
 }
 
 impl RollWhy {
@@ -447,6 +455,7 @@ impl RollWhy {
                 | Self::StripBelowResolution { .. }
                 | Self::KeepsNothing { .. }
                 | Self::OffFace { .. }
+                | Self::RunsInto { .. }
         )
     }
 }
@@ -539,6 +548,11 @@ impl fmt::Display for RollWhy {
                  resolves; no size shown to build is named"
             ),
             Self::KeepsNothing { .. } => write!(f, "the blend keeps nothing of the body"),
+            Self::RunsInto { .. } => write!(
+                f,
+                "the blend runs on past the end of its arc into the next arc of the circle, \
+                 which is not blended"
+            ),
             Self::OffFace { .. } => {
                 write!(
                     f,
@@ -1175,7 +1189,10 @@ pub fn plan_overflow(
             Overflow::Leaves { chain, run, leave }
                 if past_nxn(body, plan, asks, chain, run, &leave) => {}
             // an end's overflow is found after the faces are solved, never in a plan
-            Overflow::Leaves { .. } | Overflow::End { .. } | Overflow::Crosses { .. } => {
+            Overflow::Leaves { .. }
+            | Overflow::End { .. }
+            | Overflow::Crosses { .. }
+            | Overflow::UsesUp { .. } => {
                 return Err(refuse(RollWhy::Partway));
             }
             Overflow::Off { chain, edge, face } => {
@@ -2868,6 +2885,7 @@ impl scx_brep::Located for RollWhy {
             }
             Self::NotLine { edge }
             | Self::Short { edge }
+            | Self::RunsInto { edge }
             | Self::Rollover { edge }
             | Self::Loose { edge }
             | Self::KeepsNothing { edge } => edge.loci(),
