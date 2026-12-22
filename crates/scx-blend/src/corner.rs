@@ -5528,6 +5528,12 @@ pub enum SetbackError {
         /// The largest setback that fits.
         largest: Length,
     },
+    /// Beside a curved face, the rails of the rounds beside the edge cross past its far end,
+    /// at this corner or the far one: no setback along the edge fits.
+    NoSetback {
+        /// The edge.
+        edge: EdgeId,
+    },
     /// The round's size gives no rail at the corner's wedge.
     Size {
         /// The edge.
@@ -5637,9 +5643,10 @@ impl SetbackError {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::TooShort { .. } | Self::TooLong { .. } | Self::NeverClears { .. } => {
-                ErrorKind::Refused
-            }
+            Self::TooShort { .. }
+            | Self::TooLong { .. }
+            | Self::NoSetback { .. }
+            | Self::NeverClears { .. } => ErrorKind::Refused,
             Self::Size { cause, .. } => cause.kind(),
             Self::Exhausted(e) => e.kind(),
             Self::Stopped => ErrorKind::Cancelled,
@@ -5668,6 +5675,10 @@ impl fmt::Display for SetbackError {
                 f,
                 "the setback asked along the edge reaches past its room: at most {} mm fits",
                 largest.mm()
+            ),
+            Self::NoSetback { .. } => write!(
+                f,
+                "no setback along the edge fits: the rounds' rails cross past its far end"
             ),
             Self::Size { cause, .. } => {
                 write!(f, "the size along the edge gives no rail: {cause}")
@@ -5942,7 +5953,7 @@ pub fn least_setback(
             owed: Some(curved::general::OWED),
         });
     }
-    if let Some(least) = curved::curved_least(body, plan, asks, corner) {
+    if let Some(least) = curved::curved_least(body, plan, asks, corner)? {
         return Ok(LeastSetback {
             length: largest(least),
             owed: None,
@@ -9251,6 +9262,7 @@ impl scx_brep::Located for SetbackError {
             | Self::NoSize { edge }
             | Self::TooShort { edge, .. }
             | Self::TooLong { edge, .. }
+            | Self::NoSetback { edge }
             | Self::NoSection { edge, .. }
             | Self::LawNotLinear { edge } => edge.loci(),
             Self::NotPlanar { face }

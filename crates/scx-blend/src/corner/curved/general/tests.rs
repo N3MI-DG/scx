@@ -8,11 +8,11 @@ use scx_brep::op::PlainCx;
 use scx_brep::{Document, Edge};
 use scx_curve::{Curve, Line};
 use scx_num::extent1d::Extent1d;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::Net as Points;
 
-use super::super::Round;
+use super::super::{Cut, Round};
 use super::*;
 
 fn tol() -> f64 {
@@ -48,29 +48,102 @@ fn round(curve: Curve, [lo, hi]: [f64; 2], forward: bool) -> Round {
     }
 }
 
-/// On the edge `x` from 0 to 1 a target over `x = 2` has no station (the clamp holds the
-/// parameter at the end, a whole unit off the plane through the target), from either end of
-/// the edge; one over an end, and one well off to the side inside, have theirs.
+/// How far along `round`'s edge `target` is stationed, where it is.
+fn at(round: &Round, target: Point3) -> f64 {
+    match round.station(target, tol()) {
+        Along::At(d) => d,
+        other => panic!("{target:?}: {other:?}"),
+    }
+}
+
+/// On the edge `x` from 0 to 1 (t2 review 1221zzUX, section 3), from either end of it: a target
+/// over the far side cuts the whole edge, one behind the vertex none of it, and one over an
+/// end, or well off to the side inside, is stationed there.
 #[test]
-fn a_target_past_an_edges_end_has_no_station() {
+fn a_target_past_an_edges_end_cuts_the_whole_edge() {
     let line = || Curve::from(Line::new(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0)).unwrap());
     let ahead = round(line(), [0.0, 1.0], true);
     let back = round(line(), [0.0, 1.0], false);
-    let at = |x: f64| Point3::new(x, 3.0, -4.0);
+    let over = |x: f64| Point3::new(x, 3.0, -4.0);
     let t = tol();
-    for x in [2.0, 1.0 + 10.0 * t, -1.0, -10.0 * t] {
-        assert_eq!(ahead.station(at(x), t), None, "over {x}");
-        assert_eq!(back.station(at(x), t), None, "over {x}, from the far end");
+    for x in [2.0, 1.0 + 10.0 * t] {
+        assert_eq!(ahead.station(over(x), t), Along::PastEnd, "over {x}");
+        assert_eq!(back.station(over(x), t), Along::Behind, "over {x}");
     }
-    // the pin's reading, kept by the closed forms: the whole edge
-    assert_eq!(ahead.along(at(2.0), t), Some(1.0));
+    for x in [-1.0, -10.0 * t] {
+        assert_eq!(ahead.station(over(x), t), Along::Behind, "over {x}");
+        assert_eq!(back.station(over(x), t), Along::PastEnd, "over {x}");
+    }
     for x in [0.0, 0.25, 1.0] {
-        let (a, b) = (ahead.station(at(x), t), back.station(at(x), t));
-        assert!((a.unwrap() - x).abs() <= 2e-3 * t, "over {x}: {a:?}");
+        let (a, b) = (at(&ahead, over(x)), at(&back, over(x)));
+        assert!((a - x).abs() <= 2e-3 * t, "over {x}: {a}");
+        assert!((b - (1.0 - x)).abs() <= 2e-3 * t, "over {x}: {b}");
+    }
+}
+
+/// Along a circle of radius 10 from angle 0, a target at radius 7 and angle `a` is stationed
+/// `10 a` along, however far round: Newton alone from the vertex leaves the arc past about 67
+/// degrees, and runs away from the target past 90. One past an arc's end cuts it whole; one the
+/// circle's axis holds (every plane square to the arc passes through it) has no station.
+#[test]
+fn a_target_far_round_an_arc_is_stationed_at_its_angle() {
+    let frame = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let circle =
+        Curve::from(scx_curve::Circle::new(frame, Length::from_mm(10.0), Sense::Forward).unwrap());
+    let t = tol();
+    let over = |deg: f64| {
+        let (sin, cos) = scx_num::fmath::sin_cos(deg.to_radians());
+        Point3::new(7.0 * cos, 7.0 * sin, 2.0)
+    };
+    let arc = |deg: f64, forward| round(circle.clone(), [0.0, deg.to_radians()], forward);
+    for (end, deg) in [
+        (170.0, 10.0),
+        (170.0, 65.0),
+        (170.0, 80.0),
+        (170.0, 100.0),
+        (170.0, 165.0),
+        (300.0, 10.0),
+        (300.0, 80.0),
+        (300.0, 120.0),
+    ] {
+        let want = 10.0 * f64::to_radians(deg);
+        let got = at(&arc(end, true), over(deg));
+        assert!((got - want).abs() <= 1e-2 * t, "{deg} of {end}: {got}");
+        let got = at(&arc(end, false), over(end - deg));
         assert!(
-            (b.unwrap() - (1.0 - x)).abs() <= 2e-3 * t,
-            "over {x}: {b:?}"
+            (got - want).abs() <= 1e-2 * t,
+            "{deg} of {end}, back: {got}"
         );
+    }
+    assert_eq!(arc(40.0, true).station(over(60.0), t), Along::PastEnd);
+    assert_eq!(arc(40.0, true).station(over(-20.0), t), Along::Behind);
+    let axis = Point3::new(0.0, 0.0, 2.0);
+    assert_eq!(arc(170.0, true).station(axis, t), Along::Unresolved);
+}
+
+/// What an edge's two crossings make of it: the farther is the edge's cut, one past its end
+/// cuts it whole, and one not found is never read as no cut.
+#[test]
+fn a_crossing_not_found_is_never_no_cut() {
+    let edge = block().edges().map(Edge::id).next().unwrap();
+    let face = block().faces().map(scx_brep::Face::id).next().unwrap();
+    let missed = Cut::Unresolved(face, CrossingMiss::NoStation);
+    assert_eq!(Cut::To(1.0).farther(Cut::To(3.0)).least(edge), Ok(3.0));
+    for cut in [Cut::To(0.0), Cut::To(3.0)] {
+        for c in [cut.farther(Cut::Whole), Cut::Whole.farther(cut)] {
+            assert_eq!(c.least(edge), Err(SetbackError::NoSetback { edge }));
+        }
+    }
+    for cut in [Cut::To(3.0), Cut::Whole] {
+        for c in [cut.farther(missed), missed.farther(cut)] {
+            let why = CrossingMiss::NoStation;
+            assert_eq!(c.least(edge), Err(SetbackError::NoCrossing { face, why }));
+        }
     }
 }
 
@@ -89,11 +162,11 @@ fn a_station_at_a_knot_reads_the_side_walked() {
     let curve = Curve::from(bend);
     let t = tol();
     let over_first = Point3::new(1.0, -2.0, 0.0);
-    let got = round(curve.clone(), [0.0, 2.0], true).station(over_first, t);
-    assert!((got.unwrap() - 1.0).abs() <= 2e-3 * t, "{got:?}");
+    let got = at(&round(curve.clone(), [0.0, 2.0], true), over_first);
+    assert!((got - 1.0).abs() <= 2e-3 * t, "{got}");
     let over_second = Point3::new(3.0, 0.0, 0.0);
-    let got = round(curve, [0.0, 2.0], false).station(over_second, t);
-    assert!((got.unwrap() - 1.0).abs() <= 2e-3 * t, "{got:?}");
+    let got = at(&round(curve, [0.0, 2.0], false), over_second);
+    assert!((got - 1.0).abs() <= 2e-3 * t, "{got}");
 }
 
 /// The sheet over the polyline `run` in `z = 0`, drawn up `z` by 1, its normal out of the
