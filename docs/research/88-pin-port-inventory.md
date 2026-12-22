@@ -143000,3 +143000,28 @@ of the net read. No new constant.
   above and below; a wider plate, a plate of the same oval and the oval's own wall above a slot each hide it, from 10 to
   a thousandth in front.
 - sampled: none. retries: none. slow-downs: none (one comparison; not measured).
+
+## PF6253 as built, slice 1 (2026-12-22): a cylinder's seam between the two lines its wall crosses another in
+
+Two parallel cylinders sunk a hair into each other cross in two lines, and between them each wall stands within the
+resolution of the other: two rods of radius 5 sunk 1e-5 share a lens 1.4e-2 wide and 1e-5 deep. A chart seam standing
+there was read as an edge lying on the other wall, so the answer followed how a rod was turned about its own axis: of
+twelve seam placings at four overlaps from 1e-5 to 1.5e-5, 176 of 288 operations were right. All 288 are now.
+
+- **One decision** (`scx_boolean::own_crossing::OwnCrossings`), taken once before any contact is made, from the section
+  builder's own closed form: axes parallel to rounding, each wall's faces whole rectangles of its chart that end at flat
+  faces, and two transversal lines over the whole height both walls share. Read by stage 2 (a seam farther than the
+  reach from both lines meets the other wall nowhere), stage 3 (nor is it merged with what bounds that wall) and
+  stage 4 (the walls' rims meet on the lines and do not run along each other).
+- **The caps follow it.** Two flush end faces whose rims run through one of the two lines keep the region they share
+  however narrow it is (`share_a_corner`): measured again against the reach, a strip 1.0000000000013e-5 wide was dropped
+  between walls already read as crossing (the pin's own test case `pt-e3856ff3499a3a4c`). So the common part has four
+  faces, two walls and two ends, and records no edge wider than it is (Brett, D103).
+- **Read as before:** a touch, a band, a coincident or leaning pair, a wall that ends at anything but a flat face (PF6645),
+  a line a trim cuts short, and a pair with a seam within the reach of one of its lines (slice 2).
+- **Pin.** 784a872481 reads the overlap of 1e-5 as a touch, and most of the turns up to 1.2e-5 fail in it:
+  `bug:parallel-cylinders-zone-overlap-two-lumps`. No pin function was ported.
+- **Tests.** `crates/scx-boolean/tests/seam_in_lens.rs`: seams in the lens and just past its lines, unequal and staggered
+  rods, caps framed at a corner of their box, a chamfered rod; each against the closed form, both orders, with the
+  contract check.
+- sampled: none. retries: none. slow-downs: SLOWDOWNS
