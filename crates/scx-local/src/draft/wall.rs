@@ -50,7 +50,7 @@ use scx_surface::{
     DraftWall, Fold, MARGIN_ANGLE, NetProof, Procedural, ProceduralError, Surface, SurfaceError,
 };
 
-use super::{DraftRefusal, DraftUnsupported, Move, PULL_ACROSS_PLANE, Pull};
+use super::{DraftRefusal, DraftUnsupported, PULL_ACROSS_PLANE, Pull};
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
 
 /// How far past the face's own span of heights the wall is built, as a fraction of that

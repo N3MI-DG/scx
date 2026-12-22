@@ -714,14 +714,17 @@ type NoDraft = (FaceId, DraftRefusal, Undrafted);
 /// face beside it is read.
 enum Stated {
     /// Its new surface and how it moved, with its rulings' lean where it has one.
-    Moved(Surface, Move, Option<wall::Lean>),
+    Moved(Box<(Surface, Move, Option<wall::Lean>)>),
     /// A drafted wall, its fold checked: its net is fitted once it is continued past its
     /// creases ([`made_each`]).
     Wall(Box<(DraftWall, wall::Lean)>),
 }
 
-/// The faces that draft ([`Stated`]), in the order asked, and those with no draft.
-type Picked = (Vec<(FaceId, Stated)>, Vec<NoDraft>);
+/// The faces that draft, in the order asked.
+type Kept = Vec<(FaceId, Stated)>;
+
+/// The faces that draft and those with no draft.
+type Picked = (Kept, Vec<NoDraft>);
 
 /// Each of `faces` under the draft `draft`, each decided once from the face and the draft
 /// alone; caller errors (a face not of the body or asked twice, looked for in all of them
@@ -758,7 +761,7 @@ fn stated_each(body: &Brep, faces: &[FaceId], draft: &Pull) -> Result<Picked, Lo
                         ),
                         _ => None,
                     };
-                    Ok(Ok(Stated::Moved(s, mv, lean)))
+                    Ok(Ok(Stated::Moved(Box::new((s, mv, lean)))))
                 }
                 Err(r) => none(r),
             },
@@ -812,7 +815,7 @@ fn stated_each(body: &Brep, faces: &[FaceId], draft: &Pull) -> Result<Picked, Lo
 /// drafts did not depend on it.
 fn made_each(
     body: &Brep,
-    stated: Vec<(FaceId, Stated)>,
+    stated: Kept,
     draft: &Pull,
     past: &BTreeMap<FaceId, wall::Past>,
 ) -> Result<Made, LocalError> {
@@ -822,7 +825,7 @@ fn made_each(
     let mut fits = BTreeMap::new();
     for (f, s) in stated {
         let (surface, mv, lean) = match s {
-            Stated::Moved(surface, mv, lean) => (surface, mv, lean),
+            Stated::Moved(own) => *own,
             Stated::Wall(own) => {
                 let face = body.face(f).ok_or(LocalRefusal::NoFace(f))?;
                 let past = past.get(&f).map_or(&[][..], Vec::as_slice);
@@ -862,7 +865,7 @@ fn picked(
     draft: &Pull,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(Vec<(FaceId, Stated)>, Vec<Warning>), LocalError> {
+) -> Result<(Kept, Vec<Warning>), LocalError> {
     let (kept, not) = stated_each(body, faces, draft)?;
     let mut warnings = straightened(&kept, draft.angle);
     let Some(&(_, first, _)) = not.first() else {
@@ -921,14 +924,19 @@ fn straightened(stated: &[(FaceId, Stated)], angle: f64) -> Vec<Warning> {
     }
     stated
         .iter()
-        .filter_map(|(f, s)| match s {
-            Stated::Moved(_, Move::Tilted { tilt }, _) => Some(Warning {
+        .filter_map(|(f, s)| {
+            let Stated::Moved(own) = s else {
+                return None;
+            };
+            let Move::Tilted { tilt } = own.1 else {
+                return None;
+            };
+            Some(Warning {
                 entity: Entity::Face(*f),
                 kind: WarningKind::DraftStraightened {
-                    tilt: Rad::new(*tilt),
+                    tilt: Rad::new(tilt),
                 },
-            }),
-            _ => None,
+            })
         })
         .collect()
 }
@@ -982,7 +990,7 @@ fn round_lean((surface, mv): (Surface, Move)) -> Stated {
     let lean = lean.map(|(frame, sense, k)| {
         wall::Lean::round(frame.origin(), frame.z().as_vec() * sense.sign(), k)
     });
-    Stated::Moved(surface, mv, lean)
+    Stated::Moved(Box::new((surface, mv, lean)))
 }
 
 /// The draft's neutral plane, pull and angle.
