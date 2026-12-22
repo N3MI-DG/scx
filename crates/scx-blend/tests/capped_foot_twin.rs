@@ -114,7 +114,7 @@ fn rounded(
 }
 
 /// The round of `r` at the foot of a `w` by `d` box: a valid body of the closed form's volume
-/// ([`capped_truth`]), every asked edge with its own round, the box's top still there and none
+/// ([`capped_truth`]), every side of the foot with its own round, the box's top still there and none
 /// of the body over it.
 fn capped(w: f64, d: f64, r: f64, proofs: Proofs) {
     let (body, edges) = twin(w, d, Bar::None, proofs);
@@ -133,8 +133,14 @@ fn capped(w: f64, d: f64, r: f64, proofs: Proofs) {
         (v - truth).abs() < 3e-4,
         "{w} x {d}, {proofs:?}: {v} against {truth}"
     );
+    // one round a side, each along one of the side's own edges (the ball's seam, met inside a
+    // side, is turned to a corner first, and the side's two edges are one: row PF6154)
     let along: BTreeSet<EdgeId> = made.made.iter().map(scx_blend::MadeFace::edge).collect();
-    assert_eq!(along, edges.iter().copied().collect(), "{w} x {d}");
+    assert_eq!(along.len(), 4, "{w} x {d}: {along:?} of {edges:?}");
+    assert!(
+        along.iter().all(|e| edges.contains(e)),
+        "{w} x {d}: {along:?} of {edges:?}"
+    );
     for m in &made.made {
         assert!(out.face(m.face()).is_some(), "{w} x {d}: {m:?}");
         assert!(body.face(m.face()).is_none(), "{w} x {d}: {m:?}");
