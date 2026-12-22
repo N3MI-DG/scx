@@ -82,7 +82,7 @@ fn upper(b: &Brep, junction: bool) -> Vec<EdgeId> {
                 && (if junction { ball } else { other })
                 && e.start().point().z > 0.0
         })
-        .map(|e| e.id())
+        .map(scx_brep::Edge::id)
         .collect()
 }
 
