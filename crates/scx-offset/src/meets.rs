@@ -965,13 +965,15 @@ struct Turn {
 }
 
 /// Where a parted torus face's image is made. Its box is the uv enclosure, not the uv box: the
-/// uv box is the hull of the pcurves' enclosures, which may pass the
-/// region (1.0042 turns for a face of one turn with its seam at 0.0989 of a turn, #32441), and a
-/// torus has no image over more than a turn. The enclosure still holds the whole face: the
-/// region lies within its loops, `uv_extent` is the hull of their pcurves with each side short
-/// of the true extreme by at most the extent search's tolerance, and `uv_enclosure` grows it by
-/// that tolerance on every side and cuts it only by the uv box, which holds the region too.
-/// Where the region is not proved, the extent is the uv box itself.
+/// uv box is the hull of the pcurves' enclosures, which may pass the region. Round the axis it
+/// spanned 1.0042 turns for a face of one turn with its seam at 0.0989 of a turn (#32441), and a
+/// torus has no image over more than a turn. Along the tube it passed a lobe's by 1e-3 of a
+/// turn, and the straight continuation then left from there, 0.35 degrees off the tube's end
+/// tangent. The enclosure still holds the whole face: the region lies within its loops,
+/// `uv_extent` is the hull of their pcurves with each side short of the true extreme by at most
+/// the extent search's tolerance, and `uv_enclosure` grows it by that tolerance on every side
+/// and cuts it only by the uv box, which holds the region too. Where the region is not proved,
+/// the extent is the uv box itself.
 fn turn_of(face: Face<'_>) -> Option<Turn> {
     Some(round_the_axis(
         face.uv_enclosure()?,

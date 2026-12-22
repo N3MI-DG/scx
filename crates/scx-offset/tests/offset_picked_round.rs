@@ -764,12 +764,11 @@ fn a_hole_that_grows_over_the_rim_rounds_seam_crosses_the_images_cut() {
     }
 }
 
-/// Row PF5101: the rim round with the part cut off at `x = x0`, beside the axis. The round's face
-/// ends there on a curve in its own `uv` that meets the tube's end at the hole's side, so the
-/// boxes of its boundary pass that end; the cavity's round runs on from the tube's end itself,
-/// straight down the hole's moved side to its moved floor, and not from the box's. The volumes
-/// are the closed solid's, cut at `x0` and at `x0 + t`: over the ring at `rho` about the axis the
-/// part past the plane is an arc of `2 acos(x0 / rho)`.
+/// Row PF5101: the rim round with the part cut off at `x = x0`, beside the axis: the round's face
+/// is part of a turn, ending on a curve in its own `uv` that runs to the tube's end. The cavity's
+/// round goes on from the tube's end, straight down the hole's moved side to its moved floor. The
+/// volumes are the closed solid's, cut at `x0` and at `x0 + t`: over the ring at `rho` about the
+/// axis the part past the plane is an arc of `2 acos(x0 / rho)`.
 #[test]
 fn a_rim_round_cut_beside_its_axis_shells_straight_past_its_tube_end() {
     const N: u32 = 2000;
