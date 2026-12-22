@@ -819,6 +819,45 @@ fn a_drilled_hole_goes_on_through_a_letter() {
     }
 }
 
+/// A wide hole that leans 60 degrees meets the top in an ellipse 16 long. The letter covers it, and the
+/// hole goes through its whole height wherever round the hole the rim's one vertex is: at its far end,
+/// its near end or beside it.
+#[test]
+fn a_leaning_hole_is_open_through_a_letter_wherever_its_rim_starts() {
+    let block = block(
+        &frame([-40.0, -20.0, -10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        [80.0, 40.0, 10.0].map(Length::from_mm),
+        &doc(),
+    )
+    .unwrap()
+    .body;
+    let (st, ct) = 60.0_f64.to_radians().sin_cos();
+    let axis = [st, 0.0, ct];
+    for start in [[ct, 0.0, -st], [-ct, 0.0, st], [0.0, 1.0, 0.0]] {
+        let drill = cylinder(
+            &frame(axis.map(|a| -40.0 * a), axis, start),
+            Length::from_mm(4.0),
+            Length::from_mm(80.0),
+            &doc(),
+        )
+        .unwrap()
+        .body;
+        let body = with_cx(|cx| boolean(&block, &drill, BooleanOp::Subtract, cx))
+            .unwrap()
+            .body;
+        let top = body
+            .faces()
+            .find(|f| f.bounding_box().is_some_and(|b| b.min().z > -0.1))
+            .unwrap()
+            .id();
+        let plane = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        for depth in [1.0, -1.0] {
+            let got = added(&body, &rect(24.0, 12.0), plane, top, depth, Proofs::Sample);
+            near(got, depth * (288.0 - 16.0 * PI / ct), 1e-6);
+        }
+    }
+}
+
 /// The straight edges of a wall: a trough of radius 15 cut half a turn round along the top of a
 /// block (the pin's `projected_emboss_on_concave_and_convex_cylinders`). A square at its bottom is
 /// whole; one laid past the trough's edge, and one laid short of it whose far side lands past it,

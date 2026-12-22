@@ -28,10 +28,12 @@
 
 use core::f64::consts::TAU;
 
+use std::collections::BTreeSet;
+
 use scx_bodyq::BodyqError;
 use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean};
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeShape, FaceId, FinishCause};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FinishCause};
 use scx_check::Contacts;
 use scx_make::MakeError;
 use scx_num::error::ErrorKind;
@@ -54,9 +56,12 @@ pub const DEPTH: core::ops::RangeInclusive<f64> = 1e-6..=1e6;
 pub const MAX_PROFILES: usize = 4096;
 /// The largest coordinate (mm) of the picked point.
 pub const MAX_COORD: f64 = 1e9;
+mod clip;
 mod footprint;
 mod slab;
+mod under;
 pub mod wrap;
+use clip::{From, Labels, traced};
 use footprint::{Placed, Unread};
 pub use wrap::{
     CylinderEmboss, MAX_WRAP_PROFILES, emboss_cylinder, has_cylinder_emboss_wall,
@@ -143,6 +148,21 @@ pub enum EmbossCause {
         /// The profile (from 1).
         profile: usize,
     },
+    /// Sunk past the wall's edge, a profile (from 1) comes to a face that falls away from the wall in one
+    /// part and rises or turns under in another, and where it turns is not found.
+    Turns {
+        /// The profile (from 1).
+        profile: usize,
+        /// The face.
+        face: FaceId,
+        /// A point of it.
+        at: Option<Point3>,
+    },
+    /// An edge that ends sunk text past the wall is not read as an outline on the wall's plane.
+    Outline {
+        /// The edge.
+        edge: EdgeId,
+    },
     /// The wall's faces did not make a sheet by themselves.
     Sheet(FinishCause),
     /// The offset of the face was refused.
@@ -156,9 +176,11 @@ pub enum EmbossCause {
 impl Caused for EmbossCause {
     fn kind(&self) -> ErrorKind {
         match self {
-            Self::PatchChoice { .. } | Self::CrossesEdge { .. } | Self::Unsettled { .. } => {
-                ErrorKind::Unsupported
-            }
+            Self::PatchChoice { .. }
+            | Self::CrossesEdge { .. }
+            | Self::Unsettled { .. }
+            | Self::Turns { .. }
+            | Self::Outline { .. } => ErrorKind::Unsupported,
             Self::Fit(e) => e.kind(),
             Self::Deform(e) => wrap::deform_kind(e),
             Self::Make(e) => e.kind(),
@@ -188,6 +210,8 @@ impl Caused for EmbossCause {
             Self::Make(e) => e.name(),
             Self::Fit(e) => e.name(),
             Self::Unsettled { .. } => "unsettled",
+            Self::Turns { .. } => "turns",
+            Self::Outline { .. } => "outline",
             Self::Sheet(e) => e.name(),
             Self::Offset(e) => e.name(),
             Self::Boolean(e) => e.name(),
@@ -564,6 +588,7 @@ pub fn emboss(
         }
     } else {
         let bx = slab
+            .body
             .bounding_box()
             .ok_or_else(|| fail(Stage::Make, EmbossCause::Misses))?;
         let n = Vec3::from(e.plane.z());
@@ -595,13 +620,40 @@ pub fn emboss(
     // Every profile must reach the face: one that misses it would leave its letter out.
     let mut pieces = Vec::new();
     let mut missed = Vec::new();
+    let mut moved = under::Moved::default();
     for (i, prism) in prisms.iter().enumerate() {
-        let piece = boolean(prism, &slab, BooleanOp::Intersect, cx)
-            .map_err(|e| fail(Stage::Boolean, EmbossCause::Boolean(e)))?
-            .body;
+        let done = boolean(prism, &slab.body, BooleanOp::Intersect, cx)
+            .map_err(|e| fail(Stage::Boolean, EmbossCause::Boolean(e)))?;
+        let sketch: Labels = prism.faces().map(|f| (f.id(), From::Sketch)).collect();
+        let faces = traced(&done.changes, &sketch, &[&slab.faces]);
+        let mut piece = done.body;
         if piece.faces().len() == 0 {
             missed.push(i + 1);
             continue;
+        }
+        // Sunk text takes the material past the wall's edge too, where the next face is not square.
+        let mut more = None;
+        if e.depth < 0.0 {
+            let leaning = under::leaning(body, face.surface(), &slab, (&piece, &faces), d, zone)
+                .map_err(|e| fail(Stage::Make, EmbossCause::Fit(e)))?;
+            let mut top: BTreeSet<FaceId> = wall.iter().copied().collect();
+            if matches!(face.surface(), Surface::Plane(_)) {
+                let past = under::falling(body, &wall, &leaning, prism, (i + 1, d, zone), cx)?;
+                if !past.faces.is_empty() {
+                    let slab = slab::sunk_past(&past.body, &wall, &past.faces, d, cx)?;
+                    piece = boolean(prism, &slab.body, BooleanOp::Intersect, cx)
+                        .map_err(|e| fail(Stage::Boolean, EmbossCause::Boolean(e)))?
+                        .body;
+                }
+                top.extend(past.faces);
+                piece = under::on_top(piece, &past.body, &top, cx)?;
+            } else {
+                if !leaning.is_empty() {
+                    let part = moved.under(prism, body, &wall, d, cx)?;
+                    more = (part.faces().len() > 0).then_some(part);
+                }
+                piece = under::on_top(piece, body, &top, cx)?;
+            }
         }
         if piece.regions().filter(|r| r.is_solid()).count() > 1 {
             return Err(fail(
@@ -610,6 +662,7 @@ pub fn emboss(
             ));
         }
         pieces.push(piece);
+        pieces.extend(more);
     }
     if !missed.is_empty() {
         return Err(fail(

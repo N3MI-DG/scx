@@ -11,6 +11,7 @@
 //! A hole drilled through the wall goes on through the slab in its own direction ([`Hole`]): square to
 //! a round wall its side would flare, and a hole in a bore would narrow under raised text.
 
+use core::f64::consts::PI;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_boolean::{BooleanOp, boolean_all};
@@ -22,9 +23,10 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{Join, Thicken, thicken};
-use scx_planar::{Region, Segment};
+use scx_planar::{Region, Seg2, Segment, SketchPiece};
 use scx_surface::Surface;
 
+use super::clip::{self, From, Labels};
 use super::{EmbossCause, EmbossError, fail, wrap};
 use crate::error::Stage;
 
@@ -40,20 +42,38 @@ struct Hole {
     radius: f64,
 }
 
+/// The slab, and what each face of it stands at.
+pub(super) struct Slab {
+    pub(super) body: Brep,
+    /// [`From::Wall`] for the wall and its offset, [`From::Beside`] for a side.
+    pub(super) faces: Labels,
+    /// The faces beside the wall along each side, by the one the side is labelled with: a side along
+    /// several edges in line is one face.
+    along: BTreeMap<FaceId, BTreeSet<FaceId>>,
+}
+
+impl Slab {
+    /// The faces beside the wall along the sides labelled `by`; none for a hole carried on through.
+    pub(super) fn along(&self, by: FaceId) -> impl Iterator<Item = &FaceId> {
+        self.along.get(&by).into_iter().flatten()
+    }
+}
+
 /// The solid between the wall and its offset by `depth`, out of the material for a positive one.
 pub(super) fn slab(
     body: &Brep,
     wall: &[FaceId],
     depth: f64,
     cx: &mut Cx<'_>,
-) -> Result<Brep, EmbossError> {
+) -> Result<Slab, EmbossError> {
     let wall: BTreeSet<FaceId> = wall.iter().copied().collect();
     let rims: Vec<Edge<'_>> = body
         .edges()
         .filter(|e| e.fins().filter(|f| wall.contains(&f.face)).count() == 1)
         .collect();
+    let beside = beside(&rims, &wall);
     let mut holes = holes(body, &wall, &rims, depth.abs());
-    let whole = if let Some(ring) = ring(body, &wall, &rims, &holes, depth, cx)? {
+    let whole = if let Some(ring) = ring(body, &wall, &rims, &beside, &holes, depth, cx)? {
         ring
     } else {
         // A hole's rim in one face of the wall is a loop of its own there, and is left out of the sheet.
@@ -66,13 +86,186 @@ pub(super) fn slab(
                 })
             })
         });
-        thickened(body, &wall, &holes, depth, cx)?
+        thickened(body, &wall, &beside, &holes, depth, cx)?
     };
+    drilled(whole, &holes, &beside, cx)
+}
+
+/// The solid under a flat wall and the faces of `past`, `depth` deep from the wall's plane: the outline
+/// of them together, seen square to the wall, sunk. `past` holds only faces that fall away from the
+/// wall, so nothing of it lies over the outline. A hole drilled through the wall goes on through.
+pub(super) fn sunk_past(
+    body: &Brep,
+    wall: &[FaceId],
+    past: &BTreeSet<FaceId>,
+    depth: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Slab, EmbossError> {
+    let wall: BTreeSet<FaceId> = wall.iter().copied().collect();
+    let first = wall.first().and_then(|&f| body.face(f));
+    let (Some(Surface::Plane(plane)), Some(out)) =
+        (first.map(scx_brep::Face::surface), first.and_then(outward))
+    else {
+        return Err(fail(Stage::Params, EmbossCause::NoWall));
+    };
+    let rims: Vec<Edge<'_>> = body
+        .edges()
+        .filter(|e| e.fins().filter(|f| wall.contains(&f.face)).count() == 1)
+        .collect();
+    let beside = beside(&rims, &wall);
+    let mut holes = holes(body, &wall, &rims, depth);
+    holes.retain(|h| {
+        !h.rim
+            .iter()
+            .any(|e| beside.get(e).is_some_and(|f| past.contains(f)))
+    });
+    let all: BTreeSet<FaceId> = wall.union(past).copied().collect();
+    let region = outline(body, &all, &holes, plane.frame(), cx)?;
+    let (a, b) = if out > 0.0 {
+        (-depth, 0.0)
+    } else {
+        (0.0, depth)
+    };
+    let span = scx_make::Span::new(Length::from_mm(a), Length::from_mm(b));
+    let made = scx_make::extrude(&region, plane.frame(), span, cx)
+        .map_err(|e| fail(Stage::Make, EmbossCause::Make(e)))?
+        .body;
+    let whole = Slab {
+        faces: made.faces().map(|f| (f.id(), From::Wall)).collect(),
+        body: made,
+        along: BTreeMap::new(),
+    };
+    drilled(whole, &holes, &beside, cx)
+}
+
+/// `faces`' outline on the plane of `on`, seen square to it, the rims of `holes` left out.
+fn outline(
+    body: &Brep,
+    faces: &BTreeSet<FaceId>,
+    holes: &[Hole],
+    on: &Frame,
+    cx: &mut Cx<'_>,
+) -> Result<Region, EmbossError> {
+    let unread = |edge| fail(Stage::Params, EmbossCause::Outline { edge });
+    // the outline's edges as they run round the faces, by the vertex each starts at
+    let mut from: BTreeMap<VertexId, (VertexId, EdgeId, Sense)> = BTreeMap::new();
+    for u in faces
+        .iter()
+        .filter_map(|&f| body.face(f))
+        .flat_map(|f| f.uses())
+    {
+        let e = u.edge();
+        if e.fins().filter(|f| faces.contains(&f.face)).count() != 1
+            || holes.iter().any(|h| h.rim.contains(&e.id()))
+        {
+            continue;
+        }
+        let next = (u.end().id(), e.id(), u.record().sense);
+        if from.insert(u.start().id(), next).is_some() {
+            return Err(unread(e.id()));
+        }
+    }
+    let zone = cx.doc.resolution().zone().mm();
+    let mut loops: Vec<Vec<Segment>> = Vec::new();
+    while let Some((start, (mut at, edge, sense))) = from.pop_first() {
+        let mut run = vec![(edge, sense)];
+        while at != start {
+            let (next, edge, sense) = from.remove(&at).ok_or_else(|| unread(edge))?;
+            run.push((edge, sense));
+            at = next;
+        }
+        let edges: Vec<EdgeId> = run.iter().map(|r| r.0).collect();
+        let seen = scx_bodyq::project_edges(body, on, &edges, cx)
+            .map_err(|_| fail(Stage::Params, EmbossCause::Outline { edge }))?;
+        let mut segments = Vec::new();
+        for ((edge, sense), pieces) in run.into_iter().zip(seen) {
+            let mut part = Vec::new();
+            for piece in pieces.ok_or_else(|| unread(edge))? {
+                part.extend(segment(&piece, zone).ok_or_else(|| unread(edge))?);
+            }
+            if sense == Sense::Reversed {
+                part = part.iter().rev().map(Segment::reversed).collect();
+            }
+            segments.extend(part);
+        }
+        loops.push(segments);
+    }
+    // The outer one is the largest. Read from points of the loops: `Region::new` proves the others
+    // inside it, and refuses where they are not.
+    let size = |l: &[Segment]| {
+        let p: Vec<Point2> = l
+            .iter()
+            .flat_map(|s| (0..8).map(|k| s.point_at(f64::from(k) / 8.0)))
+            .collect();
+        let next = p.iter().cycle().skip(1);
+        let twice: f64 = p.iter().zip(next).map(|(a, b)| a.x * b.y - b.x * a.y).sum();
+        twice.abs()
+    };
+    let outer = (0..loops.len())
+        .max_by(|&a, &b| size(&loops[a]).total_cmp(&size(&loops[b])))
+        .ok_or_else(|| fail(Stage::Params, EmbossCause::NoFace))?;
+    let outer = loops.swap_remove(outer);
+    Region::new(outer, loops, cx.doc.resolution())
+        .map_err(|e| fail(Stage::Make, EmbossCause::Make(scx_make::MakeError::from(e))))
+}
+
+/// A projected edge's piece as segments of an outline; `None` for a spline no segment holds.
+fn segment(piece: &SketchPiece, zone: f64) -> Option<Vec<Segment>> {
+    Some(match piece {
+        SketchPiece::Seg(Seg2::Line { a, b }) => vec![Segment::line(*a, *b)],
+        SketchPiece::Seg(
+            arc @ Seg2::Arc {
+                centre,
+                radius,
+                sweep,
+                ..
+            },
+        ) => {
+            let sense = if *sweep > 0.0 {
+                Sense::Forward
+            } else {
+                Sense::Reversed
+            };
+            let (a, b) = (arc.start()?, arc.end()?);
+            if a.distance(b) <= zone && sweep.abs() > PI {
+                vec![Segment::circle_seamed_at(*centre, *radius, a, sense)?]
+            } else {
+                vec![Segment::arc(*centre, a, b, sense)]
+            }
+        }
+        SketchPiece::Seg(_) => return None,
+        SketchPiece::Spline(c) => {
+            // An arc seen edge on: its controls lie along the line between its ends.
+            let p: Vec<Point2> = c.points().iter().map(|p| Point2::new(p[0], p[1])).collect();
+            let (a, b) = (*p.first()?, *p.last()?);
+            let d = b - a;
+            let straight = d.length() > zone
+                && p.iter().all(|q| {
+                    let t = (*q - a).dot(d) / d.dot(d);
+                    (0.0..=1.0).contains(&t) && q.distance(a + d * t) <= zone
+                });
+            if straight {
+                vec![Segment::line(a, b)]
+            } else {
+                scx_planar::nurbs_segments(c).ok()?
+            }
+        }
+    })
+}
+
+/// The slab with `holes` drilled on through it.
+fn drilled(
+    whole: Slab,
+    holes: &[Hole],
+    beside: &BTreeMap<EdgeId, FaceId>,
+    cx: &mut Cx<'_>,
+) -> Result<Slab, EmbossError> {
     if holes.is_empty() {
         return Ok(whole);
     }
     let mut drills = Vec::new();
-    for h in &holes {
+    let mut labels = Vec::new();
+    for h in holes {
         let x = [Vec3::X, Vec3::Y, Vec3::Z]
             .into_iter()
             .min_by(|a, b| a.dot(h.along).abs().total_cmp(&b.dot(h.along).abs()))
@@ -80,25 +273,65 @@ pub(super) fn slab(
         let frame = Frame::new(h.from, h.along, x)
             .ok_or_else(|| fail(Stage::Params, EmbossCause::Frame))?;
         let (r, l) = (Length::from_mm(h.radius), Length::from_mm(h.length));
-        drills.push(
-            scx_make::cylinder(&frame, r, l, cx)
-                .map_err(|e| fail(Stage::Make, EmbossCause::Make(e)))?
-                .body,
-        );
+        let drill = scx_make::cylinder(&frame, r, l, cx)
+            .map_err(|e| fail(Stage::Make, EmbossCause::Make(e)))?
+            .body;
+        if let Some(by) = h.rim.first().and_then(|e| beside.get(e)) {
+            labels.push(drill.faces().map(|f| (f.id(), From::Beside(*by))).collect());
+        }
+        drills.push(drill);
     }
     let drills: Vec<&Brep> = drills.iter().collect();
-    joined(&whole, &drills, BooleanOp::Subtract, cx)
+    let first = (&whole.body, &whole.faces);
+    let (body, faces) = joined(first, &drills, &labels, BooleanOp::Subtract, cx)?;
+    Ok(Slab {
+        body,
+        faces,
+        along: whole.along,
+    })
 }
 
+/// The face on the other side of each of the wall's edges `rims`.
+fn beside(rims: &[Edge<'_>], wall: &BTreeSet<FaceId>) -> BTreeMap<EdgeId, FaceId> {
+    rims.iter()
+        .filter_map(|e| {
+            let by = e.fins().map(|f| f.face).find(|f| !wall.contains(f))?;
+            Some((e.id(), by))
+        })
+        .collect()
+}
+
+/// 1 where a face's natural normal points away from its material, -1 where into it; `None` for a
+/// face with material on both sides or on neither.
+pub(super) fn outward(f: scx_brep::Face<'_>) -> Option<f64> {
+    let [front, back] = [FaceSide::Front, FaceSide::Back].map(|s| f.shell(s).region().is_solid());
+    match (front, back) {
+        (false, true) => Some(1.0),
+        (true, false) => Some(-1.0),
+        _ => None,
+    }
+}
+
+/// The side of the slab at `f`, along those of the wall's edges `beside` names that are in it.
+fn side(f: scx_brep::Face<'_>, beside: &BTreeMap<EdgeId, FaceId>) -> BTreeSet<FaceId> {
+    f.uses()
+        .filter_map(|u| beside.get(&u.edge().id()).copied())
+        .collect()
+}
+
+/// `first` with `rest` taken off it or joined to it, and the labels of the result.
 fn joined(
-    first: &Brep,
+    first: (&Brep, &Labels),
     rest: &[&Brep],
+    labels: &[Labels],
     op: BooleanOp,
     cx: &mut Cx<'_>,
-) -> Result<Brep, EmbossError> {
-    boolean_all(first, rest, op, cx)
-        .map(|done| done.body)
-        .map_err(|e| fail(Stage::Boolean, EmbossCause::Boolean(e)))
+) -> Result<(Brep, Labels), EmbossError> {
+    let done = boolean_all(first.0, rest, op, cx)
+        .map_err(|e| fail(Stage::Boolean, EmbossCause::Boolean(e)))?;
+    let rest: Vec<&Labels> = labels.iter().collect();
+    let faces = clip::traced(&done.changes, first.1, &rest);
+    Ok((done.body, faces))
 }
 
 /// The holes drilled through a flat or a cylindrical wall, `depth` the slab's.
@@ -137,13 +370,17 @@ fn holes(body: &Brep, wall: &BTreeSet<FaceId>, rims: &[Edge<'_>], depth: f64) ->
                 return None;
             }
             let (o, a, radius, _) = wrap::cylinder_of(body, by)?;
-            let on = body.edge(*rim.first()?)?.start().point();
             match body.face(*wall.first()?)?.surface() {
                 Surface::Plane(pl) => {
                     // A closed curve of a plane that crosses the axis goes round the cylinder.
-                    let slope = a.dot(Vec3::from(pl.frame().z())).abs();
-                    let half = (depth + radius + 1.0) / slope;
-                    let from = o + a * ((on - o).dot(a) - half);
+                    let n = Vec3::from(pl.frame().z());
+                    let slope = a.dot(n);
+                    let on = o + a * ((pl.frame().origin() - o).dot(n) / slope);
+                    // At `depth` from the wall the hole's side is this far along the axis from where
+                    // the axis crosses the wall, and no further; 1 mm more leaves it clear of the slab.
+                    let tilt = a.cross(n).length();
+                    let half = (depth + radius * tilt + 1.0) / slope.abs();
+                    let from = on - a * half;
                     half.is_finite().then_some(Hole {
                         rim,
                         from,
@@ -168,7 +405,11 @@ fn holes(body: &Brep, wall: &BTreeSet<FaceId>, rims: &[Edge<'_>], depth: f64) ->
                     if off + radius >= r - depth {
                         return None;
                     }
-                    let along = if (on - foot).dot(a) >= 0.0 { a } else { -a };
+                    // Which way it leaves the wall's axis, read square to that axis: along a hole
+                    // that leans, a point of its rim can lie behind the foot.
+                    let on = body.edge(*rim.first()?)?.start().point();
+                    let out = (on - foot).dot(a - wa * a.dot(wa)) >= 0.0;
+                    let along = if out { a } else { -a };
                     Some(Hole {
                         rim,
                         from: foot,
@@ -197,15 +438,17 @@ fn ring(
     body: &Brep,
     wall: &BTreeSet<FaceId>,
     rims: &[Edge<'_>],
+    beside: &BTreeMap<EdgeId, FaceId>,
     holes: &[Hole],
     depth: f64,
     cx: &mut Cx<'_>,
-) -> Result<Option<Brep>, EmbossError> {
+) -> Result<Option<Slab>, EmbossError> {
     let Some((o, a, r, outside)) = wall.first().and_then(|&f| wrap::cylinder_of(body, f)) else {
         return Ok(None);
     };
     let zone = cx.doc.resolution().zone().mm();
     let mut ends: Vec<f64> = Vec::new();
+    let mut at_end: Vec<(f64, FaceId)> = Vec::new();
     for e in rims {
         if holes.iter().any(|h| h.rim.contains(&e.id())) {
             continue;
@@ -225,6 +468,7 @@ fn ring(
         {
             return Ok(None);
         }
+        at_end.extend(beside.get(&e.id()).map(|&by| (height, by)));
         if !ends.iter().any(|h| (h - height).abs() <= zone) {
             ends.push(height);
         }
@@ -253,9 +497,45 @@ fn ring(
         return Ok(None);
     };
     let span = scx_make::Span::new(Length::from_mm(lo), Length::from_mm(hi));
-    scx_make::extrude(&region, &frame, span, cx)
-        .map(|made| Some(made.body))
-        .map_err(|e| fail(Stage::Make, EmbossCause::Make(e)))
+    let body = scx_make::extrude(&region, &frame, span, cx)
+        .map_err(|e| fail(Stage::Make, EmbossCause::Make(e)))?
+        .body;
+    // its two ends are its plane faces
+    let sides = body.faces().map(|f| {
+        let by = match f.surface() {
+            Surface::Plane(p) => {
+                let height = (p.frame().origin() - o).dot(a);
+                let near = |h: f64| (h - lo).abs() < (h - hi).abs();
+                at_end
+                    .iter()
+                    .filter(|(h, _)| near(*h) == near(height))
+                    .map(|&(_, by)| by)
+                    .collect()
+            }
+            _ => BTreeSet::new(),
+        };
+        (f.id(), by)
+    });
+    let (faces, along) = labelled(sides);
+    Ok(Some(Slab { body, faces, along }))
+}
+
+/// The labels of the slab's faces, each with the faces beside the wall along it (none for the wall and
+/// its offset), and those faces by label.
+fn labelled(
+    sides: impl Iterator<Item = (FaceId, BTreeSet<FaceId>)>,
+) -> (Labels, BTreeMap<FaceId, BTreeSet<FaceId>>) {
+    let mut along: BTreeMap<FaceId, BTreeSet<FaceId>> = BTreeMap::new();
+    let faces = sides
+        .map(|(f, by)| {
+            let Some(&first) = by.first() else {
+                return (f, From::Wall);
+            };
+            along.entry(first).or_default().extend(by);
+            (f, From::Beside(first))
+        })
+        .collect();
+    (faces, along)
 }
 
 /// The wall's faces in connected pieces, every face of a piece with its natural normal on the same
@@ -263,13 +543,7 @@ fn ring(
 fn pieces(body: &Brep, wall: &BTreeSet<FaceId>) -> Option<Vec<(Vec<FaceId>, bool)>> {
     let mut left: BTreeMap<FaceId, bool> = BTreeMap::new();
     for &f in wall {
-        let face = body.face(f)?;
-        let [front, back] =
-            [FaceSide::Front, FaceSide::Back].map(|s| face.shell(s).region().is_solid());
-        if front == back {
-            return None;
-        }
-        left.insert(f, back);
+        left.insert(f, outward(body.face(f)?)? > 0.0);
     }
     let mut out = Vec::new();
     while let Some((first, away)) = left.pop_first() {
@@ -295,13 +569,16 @@ fn pieces(body: &Brep, wall: &BTreeSet<FaceId>) -> Option<Vec<(Vec<FaceId>, bool
 fn thickened(
     body: &Brep,
     wall: &BTreeSet<FaceId>,
+    beside: &BTreeMap<EdgeId, FaceId>,
     holes: &[Hole],
     depth: f64,
     cx: &mut Cx<'_>,
-) -> Result<Brep, EmbossError> {
+) -> Result<Slab, EmbossError> {
     let d = Length::from_mm(depth.abs());
     let open = |e: scx_brep::FinishCause| fail(Stage::Make, EmbossCause::Sheet(e));
     let mut parts = Vec::new();
+    let mut labels = Vec::new();
+    let mut along: BTreeMap<FaceId, BTreeSet<FaceId>> = BTreeMap::new();
     let pieces = pieces(body, wall).ok_or_else(|| fail(Stage::Params, EmbossCause::NoWall))?;
     for (piece, away) in pieces {
         let gone: Vec<FaceId> = body
@@ -320,24 +597,35 @@ fn thickened(
         } else {
             Thicken::In(d)
         };
-        parts.push(
-            thicken(&sheet, how, Join::Extend, cx)
-                .map_err(|e| fail(Stage::Make, EmbossCause::Offset(e)))?
-                .body,
-        );
+        let part = thicken(&sheet, how, Join::Extend, cx)
+            .map_err(|e| fail(Stage::Make, EmbossCause::Offset(e)))?
+            .body;
+        // The wall's own faces and edges keep their ids in it; a side stands on such an edge.
+        let (faces, by) = labelled(part.faces().map(|f| {
+            let by = if wall.contains(&f.id()) {
+                BTreeSet::new()
+            } else {
+                side(f, beside)
+            };
+            (f.id(), by)
+        }));
+        for (first, by) in by {
+            along.entry(first).or_default().extend(by);
+        }
+        parts.push(part);
+        labels.push(faces);
     }
-    let Some((first, rest)) = parts.split_first() else {
+    let (Some((first, rest)), Some((own, with))) = (parts.split_first(), labels.split_first())
+    else {
         return Err(fail(Stage::Params, EmbossCause::NoFace));
     };
-    if rest.is_empty() {
-        return Ok(first.clone());
-    }
-    joined(
-        first,
-        &rest.iter().collect::<Vec<_>>(),
-        BooleanOp::Union,
-        cx,
-    )
+    let (body, faces) = if rest.is_empty() {
+        (first.clone(), own.clone())
+    } else {
+        let rest: Vec<&Brep> = rest.iter().collect();
+        joined((first, own), &rest, with, BooleanOp::Union, cx)?
+    };
+    Ok(Slab { body, faces, along })
 }
 
 /// The sheet with the rims of `holes` gone from its faces.

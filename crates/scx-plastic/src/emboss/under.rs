@@ -1,0 +1,456 @@
+// Written for solidcorex. Apache-2.0.
+//! What sunk text takes past the wall's edge (PF6779).
+//!
+//! The slab's sides stand square to the wall. Where the face beside the wall falls away from it, as a
+//! chamfer does, or closes on it, as a slot's side in a round wall does, the body has material between
+//! that face and the slab's side: cutting the slab alone would leave it standing as a ridge. Sinking
+//! the text takes it too, down to its depth and no further than the neighbour's own foot.
+//!
+//! On a flat wall the slab is made over the wall and the faces that fall away from it ([`falling`]),
+//! while the way goes on down. On any other wall it is joined by what the body loses
+//! when the wall alone is moved in by the depth, its neighbours carried on to it ([`Moved`]).
+
+use core::f64::consts::PI;
+use std::collections::{BTreeMap, BTreeSet};
+
+use scx_bodyq::{BodyqError, Convexity, convex_mid, face_range_along};
+use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
+use scx_brep::op::Cx;
+use scx_brep::{Brep, Edge, EdgeShape, Entity, Face, FaceId, FaceSide, Region, RegionId};
+use scx_num::fmath;
+use scx_num::frame::Frame;
+use scx_num::interval::Ivl;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_offset::{Join, offset_faces};
+use scx_surface::{Plane, Surface};
+
+use super::clip::{From, Labels, traced};
+use super::slab::{self, Slab};
+use super::{EmbossCause, EmbossError, fail};
+use crate::error::Stage;
+
+/// The faces beside the wall that `piece`, a profile's part of `slab`, runs out to and that do not
+/// stand square to the wall there. Read over the stretch the profile covers, the slab's side it cuts
+/// out, for the slab's whole `depth`: a face within `tol` of that side is square.
+pub(super) fn leaning(
+    body: &Brep,
+    wall: &Surface,
+    slab: &Slab,
+    (piece, faces): (&Brep, &Labels),
+    depth: f64,
+    tol: f64,
+) -> Result<BTreeSet<FaceId>, BodyqError> {
+    let mut out = BTreeSet::new();
+    for side in piece.faces() {
+        let Some(From::Beside(by)) = faces.get(&side.id()) else {
+            continue;
+        };
+        for &by in slab.along(*by) {
+            let Some(beside) = body.face(by) else {
+                continue;
+            };
+            let square = match (beside.surface(), wall) {
+                (Surface::Plane(p), _) => {
+                    let n = Vec3::from(p.frame().z());
+                    let height = p.frame().origin().to_vec().dot(n);
+                    let h = face_range_along(side, n)?;
+                    h.lo >= height - tol && h.hi <= height + tol
+                }
+                // Its lines go off from the wall's normal by this much over the depth.
+                (Surface::Cylinder(c), Surface::Plane(p)) => {
+                    let (a, n) = (Vec3::from(c.frame().z()), Vec3::from(p.frame().z()));
+                    depth * a.cross(n).length() <= tol * a.dot(n).abs()
+                }
+                _ => false,
+            };
+            if !square {
+                out.insert(by);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// How a face beside a flat wall leans, by its normal out of the material against the wall's.
+#[derive(Clone, Copy, PartialEq)]
+enum Lean {
+    /// Towards the wall's all over: seen square to the wall it hides nothing of the body.
+    Up,
+    /// Square to it, or away from it, all over: the body has nothing under the wall's level beyond it.
+    Down,
+    /// Both, or not told; or it may go down to a lowest point and up again.
+    Turns,
+}
+
+fn lean(face: Face<'_>, n: Vec3, slack: f64) -> Lean {
+    let cosines = || -> Option<(f64, f64)> {
+        let out = slab::outward(face)?;
+        let round = |centre: Point3, radius: f64, sense: f64| {
+            // The normal is the way from the centre: its share along `n` is the point's height over it.
+            let h = face_range_along(face, n).ok()?;
+            let at = centre.to_vec().dot(n);
+            let (a, b) = (
+                out * sense * (h.lo - at) / radius,
+                out * sense * (h.hi - at) / radius,
+            );
+            Some((a.min(b), a.max(b)))
+        };
+        let across = |a: Vec3| a.dot(n).abs() <= slack;
+        let along = |a: Vec3| a.cross(n).length() <= slack;
+        let uv = face.uv_box()?;
+        match face.surface() {
+            Surface::Plane(p) => {
+                let c = out * Vec3::from(p.frame().z()).dot(n);
+                Some((c, c))
+            }
+            Surface::Cylinder(c) if across(c.frame().z().into()) => {
+                round(c.frame().origin(), c.radius().mm(), c.sense().sign())
+            }
+            Surface::Sphere(s) => round(s.frame().origin(), s.radius().mm(), s.sense().sign()),
+            Surface::Torus(t) if along(t.frame().z().into()) => {
+                round(t.frame().origin(), t.minor().mm(), t.sense().sign())
+            }
+            Surface::Cone(c) => {
+                // Its normal keeps one angle with its axis.
+                let a = Vec3::from(c.frame().z());
+                let q = Vec3::from(c.normal(uv.mid())?).dot(a);
+                let (mid, turn) = (
+                    q * a.dot(n),
+                    (1.0 - q * q).max(0.0).sqrt() * a.cross(n).length(),
+                );
+                Some((out.mul_add(mid, -turn), out.mul_add(mid, turn)))
+            }
+            other => {
+                let (axis, half) = other.normal_cone_over(uv)?;
+                let at =
+                    fmath::acos((out * Vec3::from(axis.normalized()?).dot(n)).clamp(-1.0, 1.0));
+                Some((
+                    fmath::cos((at + half).min(PI)),
+                    fmath::cos((at - half).max(0.0)),
+                ))
+            }
+        }
+    };
+    // A face with material inside its curve has its level points on top. Any other with one may go down to
+    // it and up again; a cylinder has been parted there.
+    let tops = match face.surface() {
+        Surface::Plane(_) | Surface::Cylinder(_) => true,
+        Surface::Sphere(s) => slab::outward(face).is_some_and(|out| out * s.sense().sign() > 0.0),
+        Surface::Torus(t) => slab::outward(face).is_some_and(|out| out * t.sense().sign() > 0.0),
+        _ => false,
+    };
+    match cosines() {
+        Some((_, hi)) if hi <= slack => Lean::Down,
+        Some((lo, hi)) if lo >= -slack && (tops || hi < fmath::cos(slack)) => Lean::Up,
+        _ => Lean::Turns,
+    }
+}
+
+/// The heights `face` spans along `n`.
+fn heights(face: Face<'_>, n: Vec3) -> Result<Ivl, EmbossError> {
+    face_range_along(face, n).map_err(|e| fail(Stage::Params, EmbossCause::Fit(e)))
+}
+
+/// The heights along `n` of an edge's ends and quarter points: a line's and a level circle's range.
+fn edge_heights(edge: Edge<'_>, n: Vec3) -> Option<(f64, f64)> {
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return None;
+    };
+    let size = interval.max() - interval.min();
+    let h = (0..=4).map(|k| {
+        let t = interval.min() + size * f64::from(k) / 4.0;
+        curve.point(t).to_vec().dot(n)
+    });
+    Some(h.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), h| {
+        (a.min(h), b.max(h))
+    }))
+}
+
+/// The body with each of its round faces near the profile parted where it turns: along its lowest and
+/// highest lines over the wall, and where its side stands square to the wall. Each part then only falls,
+/// only rises or only turns under. With it, the parts of each face of `leaning`.
+fn parted(
+    body: &Brep,
+    n: Vec3,
+    leaning: &BTreeSet<FaceId>,
+    near: &BTreeSet<FaceId>,
+    (slack, tol): (f64, f64),
+    cx: &mut Cx<'_>,
+) -> Result<(Brep, BTreeSet<FaceId>), EmbossError> {
+    let mut cut: BTreeMap<FaceId, Vec<Surface>> = BTreeMap::new();
+    for f in near.iter().filter_map(|&f| body.face(f)) {
+        let Surface::Cylinder(c) = f.surface() else {
+            continue;
+        };
+        let (o, a) = (c.frame().origin(), Vec3::from(c.frame().z()));
+        let Some(across) = a.cross(n).normalized().filter(|_| a.dot(n).abs() <= slack) else {
+            continue;
+        };
+        for m in [Vec3::from(across), n] {
+            let at = o.to_vec().dot(m);
+            let h = heights(f, m)?;
+            if h.lo < at - tol && h.hi > at + tol {
+                let frame =
+                    Frame::new(o, m, a).ok_or_else(|| fail(Stage::Params, EmbossCause::Frame))?;
+                cut.entry(f.id())
+                    .or_default()
+                    .push(Surface::Plane(Plane::new(frame)));
+            }
+        }
+    }
+    let mut out = body.clone();
+    let mut parts = leaning.clone();
+    for (face, by) in cut {
+        // perf: one split a round face near the profile that turns.
+        let tools: Vec<Tool<'_>> = by.iter().map(Tool::Surface).collect();
+        let done = split_faces(&out, &[face], &tools, cx)
+            .map_err(|e| fail(Stage::Boolean, EmbossCause::Boolean(e)))?;
+        if parts.contains(&face) {
+            parts.extend(done.changes.faces.kept(face));
+        }
+        out = done.body;
+    }
+    Ok((out, parts))
+}
+
+/// A body and the faces of it the text sinks through past a flat wall.
+pub(super) struct Falling {
+    pub(super) body: Brep,
+    pub(super) faces: BTreeSet<FaceId>,
+}
+
+/// The faces the text sinks through past a flat wall: from the wall over each face of `leaning`, and on
+/// over the next, while the way goes down, as far as `reach`, the profile's prism, goes. It stops where a
+/// face is level or rises from the edge it is met at (a ledge, a foot, the far side of a groove), where
+/// it turns under, and at an opening. A face that goes down and then up is parted at its lowest line. A
+/// part of the top itself, in the wall's plane, is no ledge.
+///
+/// # Errors
+///
+/// [`EmbossCause::Turns`] for a face that is not told to fall or to rise and cannot be parted.
+pub(super) fn falling(
+    body: &Brep,
+    wall: &[FaceId],
+    leaning: &BTreeSet<FaceId>,
+    reach: &Brep,
+    (profile, depth, tol): (usize, f64, f64),
+    cx: &mut Cx<'_>,
+) -> Result<Falling, EmbossError> {
+    let none = || fail(Stage::Params, EmbossCause::NoWall);
+    let first = wall.first().and_then(|&f| body.face(f)).ok_or_else(none)?;
+    let Surface::Plane(plane) = first.surface() else {
+        return Err(none());
+    };
+    let n = Vec3::from(plane.frame().z()) * slab::outward(first).ok_or_else(none)?;
+    let top = plane.frame().origin().to_vec().dot(n);
+    // Two faces this near one another in direction part by less than `tol` over the depth.
+    let slack = (tol / depth).min(0.5);
+    let reach = reach.bounding_box();
+    let is_near = |f: Face<'_>| {
+        reach
+            .zip(f.bounding_box())
+            .is_none_or(|(a, b)| a.intersect(b).is_some())
+    };
+    let near: BTreeSet<FaceId> = body.faces().filter(|f| is_near(*f)).map(Face::id).collect();
+    let (body, leaning) = if leaning.is_empty() {
+        (body.clone(), BTreeSet::new())
+    } else {
+        parted(body, n, leaning, &near, (slack, tol), cx)?
+    };
+    let mut faces: BTreeSet<FaceId> = BTreeSet::new();
+    let mut next: Vec<FaceId> = wall.to_vec();
+    while let Some(at) = next.pop() {
+        // The wall, or a part of the top in its plane.
+        let on_wall = wall.contains(&at);
+        let from_wall = on_wall
+            || match body.face(at) {
+                Some(f) => heights(f, n)?.lo >= top - tol,
+                None => false,
+            };
+        for u in body.face(at).into_iter().flat_map(|f| f.uses()) {
+            let edge = u.edge();
+            let Some(face) = edge
+                .fins()
+                .map(|f| f.face)
+                .find(|&f| f != at)
+                .and_then(|f| body.face(f))
+            else {
+                continue;
+            };
+            let by = face.id();
+            if wall.contains(&by)
+                || faces.contains(&by)
+                || !is_near(face)
+                || (on_wall && !leaning.contains(&by))
+            {
+                continue;
+            }
+            let turns = || {
+                let at = face.inner_point();
+                fail(
+                    Stage::Params,
+                    EmbossCause::Turns {
+                        profile,
+                        face: by,
+                        at,
+                    },
+                )
+            };
+            let lean = lean(face, n, slack);
+            if lean == Lean::Down {
+                continue;
+            }
+            let h = heights(face, n)?;
+            let falls = if from_wall || h.lo >= top - tol {
+                // in the wall's plane, or down from it
+                h.hi <= top + tol
+            } else if convex_mid(&body, edge.id(), slack)
+                .map_err(|e| fail(Stage::Params, EmbossCause::Fit(e)))?
+                == Convexity::Convex
+            {
+                true
+            } else {
+                let (lo, hi) = edge_heights(edge, n).ok_or_else(turns)?;
+                let own_rim = || {
+                    face.uses()
+                        .any(|u| u.edge().fins().any(|f| wall.contains(&f.face)))
+                };
+                if h.lo >= lo - tol {
+                    false
+                } else if h.hi <= hi + tol {
+                    true
+                } else if own_rim() {
+                    // met across the line two slopes meet in: the way down it is from the wall
+                    false
+                } else {
+                    return Err(turns());
+                }
+            };
+            if !falls && from_wall && h.lo < top - tol {
+                return Err(turns());
+            }
+            if falls {
+                if lean == Lean::Turns {
+                    return Err(turns());
+                }
+                faces.insert(by);
+                next.push(by);
+            }
+        }
+    }
+    Ok(Falling { body, faces })
+}
+
+/// `piece`, the profile's prism met with the slab under `top`, the faces the text is sunk into, less what
+/// it would take from another layer of the body under or over them: each part of the body in it has to
+/// have a patch of `top` on it.
+pub(super) fn on_top(
+    piece: Brep,
+    body: &Brep,
+    top: &BTreeSet<FaceId>,
+    cx: &mut Cx<'_>,
+) -> Result<Brep, EmbossError> {
+    // Another layer has a face there that does not meet the top along an edge.
+    let reach = piece.bounding_box();
+    let beside: BTreeSet<FaceId> = top
+        .iter()
+        .filter_map(|&f| body.face(f))
+        .flat_map(|f| f.uses())
+        .flat_map(|u| u.edge().fins())
+        .map(|f| f.face)
+        .collect();
+    let layered = body.faces().any(|f| {
+        !top.contains(&f.id())
+            && !beside.contains(&f.id())
+            && reach
+                .zip(f.bounding_box())
+                .is_none_or(|(a, b)| a.intersect(b).is_some())
+    });
+    if !layered {
+        return Ok(piece);
+    }
+    // perf: one more Boolean for each profile sunk where another face of the body is as near as its depth.
+    let met = boolean(&piece, body, BooleanOp::Intersect, cx)
+        .map_err(|e| fail(Stage::Boolean, EmbossCause::Boolean(e)))?;
+    let label = |f: Face<'_>| {
+        let of = if top.contains(&f.id()) {
+            From::Wall
+        } else {
+            From::Beside(f.id())
+        };
+        (f.id(), of)
+    };
+    let own: Labels = piece.faces().map(|f| (f.id(), From::Sketch)).collect();
+    let faces = traced(&met.changes, &own, &[&body.faces().map(label).collect()]);
+    // The slab starts at the wall, so there the wall lies on the piece's own face.
+    let mut patches: BTreeSet<FaceId> = faces
+        .iter()
+        .filter(|(_, from)| **from == From::Wall)
+        .map(|(&f, _)| f)
+        .collect();
+    patches.extend(
+        met.changes
+            .faces
+            .coincident
+            .iter()
+            .filter_map(|c| match c.entity {
+                Entity::Face(f) if top.contains(&f) => Some(c.onto),
+                _ => None,
+            }),
+    );
+    let kept: BTreeSet<RegionId> = patches
+        .into_iter()
+        .filter_map(|f| met.body.face(f))
+        .flat_map(|f| [FaceSide::Front, FaceSide::Back].map(|s| f.shell(s).region()))
+        .filter(|r| r.is_solid())
+        .map(Region::id)
+        .collect();
+    if met.body.lumps().all(|r| kept.contains(&r)) {
+        return Ok(piece);
+    }
+    let kept: Vec<RegionId> = kept.into_iter().collect();
+    met.body
+        .part(&kept, cx.doc)
+        .map(|(b, _)| b)
+        .map_err(|_| fail(Stage::Boolean, EmbossCause::Misses))
+}
+
+/// What the body loses when a wall that is not flat is moved in by the text's depth, its neighbours
+/// carried on to it: made once, for the first profile that needs it.
+#[derive(Default)]
+pub(super) struct Moved(Option<Brep>);
+
+impl Moved {
+    /// The part of it under `prism`.
+    pub(super) fn under(
+        &mut self,
+        prism: &Brep,
+        body: &Brep,
+        wall: &[FaceId],
+        depth: f64,
+        cx: &mut Cx<'_>,
+    ) -> Result<Brep, EmbossError> {
+        let refused = |e| fail(Stage::Boolean, EmbossCause::Boolean(e));
+        let lost = match self.0.take() {
+            Some(lost) => lost,
+            None => {
+                // perf: an offset of the whole body and a Boolean with it, where a face beside the wall
+                // is not square to it.
+                let asks: Vec<(FaceId, Length)> =
+                    wall.iter().map(|&f| (f, Length::from_mm(-depth))).collect();
+                let inner = offset_faces(body, &asks, Join::Extend, cx)
+                    .map_err(|e| fail(Stage::Make, EmbossCause::Offset(e)))?
+                    .body;
+                boolean(body, &inner, BooleanOp::Subtract, cx)
+                    .map_err(refused)?
+                    .body
+            }
+        };
+        let part = boolean(prism, &lost, BooleanOp::Intersect, cx)
+            .map_err(refused)?
+            .body;
+        self.0 = Some(lost);
+        Ok(part)
+    }
+}
