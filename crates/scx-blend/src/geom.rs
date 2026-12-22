@@ -12951,7 +12951,7 @@ impl scx_brep::Located for GeomError {
 #[cfg(test)]
 mod tests {
     use super::{
-        FaceRail, Grown, Leg, Lift, Off, Projected, ends_meet, grown_box, in_face_box, leaves_at,
+        FaceRail, Grown, Leg, Lift, Off, Projected, ends_meet, grown_box, held_to_net, in_face_box, leaves_at,
         lift_over, nearest_run, padded, padded_in_period, pcurve_of, pcurves_meet, projected,
         slopes_corner, to_feet, within_reach,
     };
@@ -13001,6 +13001,78 @@ mod tests {
         ] {
             assert_eq!(slopes_corner(x, y), want, "{x} {y}");
             assert_eq!(slopes_corner(y, x), want, "{y} {x}");
+        }
+    }
+
+    /// A cylinder of radius 2 standing on the cylinder of radius 40 about z, wound round it at
+    /// height `z`, its net over a quarter of its turn and the heights `v`: a wrapped pocket's
+    /// wall.
+    fn wrapped(z: f64, v: [f64; 2]) -> Surface {
+        let at = Frame::new(Point3::new(0.0, 40.0, z), Vec3::Y, Vec3::X).unwrap();
+        let base = Cylinder::new(at, Length::from_mm(2.0), Sense::Forward).unwrap();
+        let about = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::Y).unwrap();
+        let bend = scx_surface::Bend::new(about, Length::from_mm(40.0)).unwrap();
+        let wall = scx_surface::InVolume::new(
+            Surface::Cylinder(base),
+            scx_surface::VolumeMap::Bend(bend),
+            scx_num::extent2d::Extent2d::from_bounds(0.0, v[0], 1.0, v[1]).unwrap(),
+            1e-6,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        Surface::from(scx_surface::Procedural::new(wall.unwrap()).unwrap())
+    }
+
+    /// PF5098, PF5044: a rail that runs to its support's side, its end traced past the net by
+    /// rounding or by less than the zone, is held to the side with what that moved it by; one
+    /// that runs on past the side by more is left as it is, and so is one inside it. At the
+    /// origin and 1000 up, and on a net whose side is at 200 and not at 0.2.
+    #[test]
+    fn a_rail_that_ends_on_its_supports_side_is_held_to_the_net() {
+        let zone = 1e-5;
+        for (z, v) in [
+            (0.0, [0.0, 0.2]),
+            (1000.0, [0.0, 0.2]),
+            (0.0, [199.0, 200.0]),
+        ] {
+            let wall = wrapped(z, v);
+            let side = v[1];
+            let rail = |past: f64| {
+                let points = vec![
+                    [0.2, side - 0.03],
+                    [0.4, side - 0.01],
+                    [0.6, side + 0.5 * past],
+                    [0.8, side + past],
+                ];
+                let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+                let knots = KnotVector::new(3, knots).unwrap();
+                Curve2::Nurbs(std::sync::Arc::new(
+                    NurbsCurve::new(knots, points, None).unwrap(),
+                ))
+            };
+            let hold = |past: f64| {
+                held_to_net(&rail(past), &wall, zone, &mut Budget::unlimited()).unwrap()
+            };
+            for past in [6e-15 * (1.0 + side), 1e-9, 0.5 * zone] {
+                let (held, moved) = hold(past).unwrap_or_else(|| panic!("{z} {v:?} {past}"));
+                let was = rail(past);
+                let mut far = 0.0_f64;
+                for k in 0..=64 {
+                    let t = f64::from(k) / 64.0;
+                    let q = held.point(t);
+                    assert!(q.y <= side, "{z} {v:?} {past}: {q:?}");
+                    far = far.max((wall.point(q) - wall.point(was.point(t))).length());
+                }
+                assert_eq!(held.point(1.0), Point2::new(0.8, side));
+                // the end moves by the whole overrun, the farthest of any point; the wall's
+                // `v` is a length, and the points read a rounding of their size off
+                let rounding = 1e-14 * (1.0 + z + side);
+                assert!(far <= moved + rounding, "{z} {v:?} {past}: {far} {moved}");
+                assert!(moved >= 0.9 * past, "{z} {v:?} {past}: {moved}");
+                assert!(moved <= 8.0 * past, "{z} {v:?} {past}: {moved}");
+            }
+            assert_eq!(hold(100.0 * zone), None, "{z} {v:?}");
+            assert_eq!(hold(-1e-9), None, "{z} {v:?}");
         }
     }
 

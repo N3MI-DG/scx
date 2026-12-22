@@ -1726,6 +1726,38 @@ mod tests {
         )])
     }
 
+    /// PF5098: a loop of cubics whose control points end on `u = 0` and `v = 0.2`: the curves
+    /// end there, so the face's box does, and not a rounding past it as an evaluation of the
+    /// ends in intervals gives.
+    #[test]
+    fn a_box_of_nurbs_uses_ends_where_their_control_points_do() {
+        let cubic = |a: [f64; 2], b: [f64; 2]| {
+            let at = |k: f64| [a[0] + k * (b[0] - a[0]), a[1] + k * (b[1] - a[1])];
+            let points = vec![a, at(1.0 / 3.0), at(2.0 / 3.0), b];
+            let over = [0.3, 1.7];
+            let [lo, hi] = over;
+            let knots = vec![lo, lo, lo, lo, hi, hi, hi, hi];
+            let knots = scx_nurbs::KnotVector::new(3, knots).unwrap();
+            let curve = scx_nurbs::NurbsCurve::<2>::new(knots, points, None).unwrap();
+            EdgeUse::new(
+                EdgeId::from_raw(0),
+                Sense::Forward,
+                UseGeom::Pcurve {
+                    curve: Curve2::Nurbs(std::sync::Arc::new(curve)),
+                    interval: Extent1d::new(lo, hi).unwrap(),
+                },
+            )
+        };
+        let corners = [[0.0, 0.199], [1.13, 0.17], [1.13, 0.2], [0.0, 0.2]];
+        let uses = (0..4)
+            .map(|i| cubic(corners[i], corners[(i + 1) % 4]))
+            .collect();
+        let b = Boundary::build(&face(plane(), vec![LoopRecord::new(uses)]))
+            .uv_box()
+            .unwrap();
+        assert_eq!(b, Extent2d::from_bounds(0.0, 0.17, 1.13, 0.2).unwrap());
+    }
+
     /// The pin's `a_circle_of_conic_arcs_decides_with_no_cell` (#34993, repin-c22), as a
     /// geometry check: a circle of radius 3 far from the origin written as conic arcs (the
     /// pin decides its area, 9 pi, from its chords and the arcs' control triangles) bounds
