@@ -251,6 +251,32 @@ fn a_sheets_side_is_found_and_moved_or_would_fold() {
     close(&trimmed, &want, 1e-12);
 }
 
+/// Which sides lie on a line does not change with how far both stand from the origin.
+#[test]
+fn a_side_off_the_line_is_off_it_far_from_the_origin_too() {
+    // The side from (n, n) to (n + 1, n + 1) beside the line through (0, 0) along (1, 1 + e)
+    // stands n e / sqrt(2) off it at its near end. The corners are whole numbers wherever they
+    // are moved to, so the gap is the same there: 7.07e-5, and 1.0006e-5.
+    let c = mm(1e-5);
+    for (n, slope, far) in [
+        (100.0, 1.000_001, 1e12),
+        (1024.0, 1.000_000_013_818_359_3, 1e9),
+    ] {
+        assert!(n * (slope - 1.0) / fmath::hypot(1.0, 1.0) > 1.0005e-5);
+        for o in [0.0, far] {
+            let sheet = [[n, n], [n + 1.0, n + 1.0], [n + 1.0, n]]
+                .map(|[x, y]: [f64; 2]| p(o + x, o + y, 0.0));
+            let on = |rise: f64| {
+                let l = line(p(o, o, 0.0), v(1.0, rise, 0.0));
+                polygon_sides_on_line(&sheet, &l, c).unwrap()
+            };
+            assert!(on(slope).is_empty(), "{n} at {o}");
+            // The line along the side itself holds it.
+            assert_eq!(on(1.0), [0], "{n} at {o}");
+        }
+    }
+}
+
 #[test]
 fn a_move_that_would_fold_the_sheet_is_not_made() {
     let sheet = plate();
@@ -276,6 +302,15 @@ fn a_move_past_where_the_sides_beside_it_cross_is_not_made() {
     let top = made(to(12.0));
     close(&top[1..3], &[p(4.8, 12.0, 0.0), p(5.2, 12.0, 0.0)], 1e-12);
     assert_eq!(to(15.0).unwrap(), Moved::Folds { edge: 1 });
+    // Onto y = 12.5 itself it closes up there, no fold; closed, it is not moved again.
+    let closed = made(to(12.5));
+    close(&closed[1..3], &[p(5.0, 12.5, 0.0); 2], 1e-12);
+    for y in [12.0, 12.5, 13.0] {
+        assert_eq!(
+            move_edge_onto_line(&closed, 1, &across_at(y), coin()).unwrap(),
+            Moved::Collapsed { edge: 1 }
+        );
+    }
     // A top 0.001 wide turned round by 0.0012: past coincidence, however short.
     let narrow = [
         p(0.0, 0.0, 0.0),

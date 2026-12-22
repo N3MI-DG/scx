@@ -142592,3 +142592,8 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
   / 51.9k / 493k / 4.91M, here 5.7k / 33.5k / 310k / 3.07M (as first ported 8.0k / 78.2k / 778k / 7.78M). Sides on a line:
   pin 4.3k / 16.1k / 133k / 1.30M, here 2.7k / 12.6k / 112k / 1.10M. Sides along an edge: pin 4.3k / 16.1k / 133k /
   1.30M, here 2.8k / 12.7k / 115k / 1.46M.
+- After review (12-22): a point's distance from a line is read from the line's own point, as the pin reads it. The foot placed
+  back among the coordinates was rounded there: at 1e9 and 1e12 from the origin a side 1e-5 to 7e-5 off read as on the line.
+- A corner's place on the line, or its slide, that a double cannot hold is refused (`NotFinite`), each corner on its own: as
+  NaN it passed the fold, crossing and travel checks. The pin has no such check. A negative coincidence is refused
+  (`NotPositive`), as a negative slack is.

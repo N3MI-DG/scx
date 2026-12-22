@@ -212,6 +212,65 @@ fn a_move_that_folds_crosses_or_starts_closed_up_names_its_corner() {
     );
 }
 
+fn refused<T: std::fmt::Debug>(got: Result<T, BodyqError>, why: BodyqRefusal) {
+    match got {
+        Err(BodyqError::Refused(got)) => assert_eq!(got, why),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A corner whose place on the line overflows is refused, not let past the travel allowed.
+#[test]
+fn a_corner_sent_past_what_a_coordinate_holds_is_refused() {
+    // Beside the bottom, sides at 45 degrees: on y = -1.6e308 a corner has slid sqrt(2) times
+    // that, 2.26e308, past the largest double.
+    let far = at(-1.6e308);
+    let both = [p(0.0, 0.0), p(10.0, 0.0), p(11.0, 1.0), p(1.0, 1.0)];
+    // One side upright, whose corner alone comes to lie at a finite place: the second corner
+    // overflows, then the first.
+    let second = [p(0.0, 0.0), p(10.0, 0.0), p(11.0, 1.0), p(0.0, 1.0)];
+    let first = [p(0.0, 0.0), p(10.0, 0.0), p(10.0, 1.0), p(1.0, 1.0)];
+    for sheet in [both, second, first] {
+        let got = move_edge_onto_line_within(&sheet, 0, &far, coin(), &limits(0.0, 1.0));
+        refused(got, BodyqRefusal::NotFinite);
+        let got = move_edge_onto_line(&sheet, 0, &far, coin());
+        refused(got, BodyqRefusal::NotFinite);
+    }
+    // Onto y = -10 both corners slide 10 sqrt(2).
+    let got = within(&both, 0, &at(-10.0), limits(0.0, 1.0));
+    assert_eq!(got.moved, Moved::TooFar);
+    assert!(got.limiting.is_some());
+    slides(&got, [10.0 * fmath::hypot(1.0, 1.0); 2]);
+}
+
+/// A slide whose square overflows is still a length, and too far.
+#[test]
+fn a_long_slide_that_a_length_holds_is_too_far() {
+    let sheet = [p(0.0, 0.0), p(40.0, 0.0), p(40.0, 20.0), p(0.0, 20.0)];
+    let got = within(&sheet, 0, &at(-1e200), limits(0.0, 1.0));
+    assert_eq!((&got.moved, got.limiting), (&Moved::TooFar, Some(0)));
+    for slid in got.travel.unwrap() {
+        assert!((slid.mm() / 1e200 - 1.0).abs() < 1e-12, "{slid:?}");
+    }
+}
+
+#[test]
+fn a_coincidence_below_zero_or_not_finite_is_refused() {
+    let sheet = [p(0.0, 0.0), p(40.0, 0.0), p(40.0, 20.0), p(0.0, 20.0)];
+    for (c, why) in [
+        (-1e-5, BodyqRefusal::NotPositive),
+        (f64::NAN, BodyqRefusal::NotFinite),
+        (f64::INFINITY, BodyqRefusal::NotFinite),
+    ] {
+        let l = limits(0.0, 9.0);
+        refused(
+            move_edge_onto_line_within(&sheet, 0, &at(-5.0), mm(c), &l),
+            why,
+        );
+        refused(move_edge_onto_line(&sheet, 0, &at(-5.0), mm(c)), why);
+    }
+}
+
 #[test]
 fn a_limit_below_zero_or_not_finite_is_refused() {
     let sheet = [p(0.0, 0.0), p(40.0, 0.0), p(40.0, 20.0), p(0.0, 20.0)];
@@ -221,9 +280,9 @@ fn a_limit_below_zero_or_not_finite_is_refused() {
         (limits(f64::NAN, 1.0), BodyqRefusal::NotFinite),
         (limits(1.0, f64::INFINITY), BodyqRefusal::NotFinite),
     ] {
-        match move_edge_onto_line_within(&sheet, 0, &at(-5.0), coin(), &l) {
-            Err(BodyqError::Refused(got)) => assert_eq!(got, why),
-            other => panic!("{other:?}"),
-        }
+        refused(
+            move_edge_onto_line_within(&sheet, 0, &at(-5.0), coin(), &l),
+            why,
+        );
     }
 }

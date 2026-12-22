@@ -238,9 +238,12 @@ pub fn polygon_sides_along(
         }
         SideLine::Line(line) => (finite_point(line.point)?, unit3(line.direction)?, None),
     };
+    // Read from the line's own point: a foot placed back among the coordinates is rounded there,
+    // and far from the origin that hides a gap wider than the slack.
     let on = |p: Point3| {
-        let t = p.distance_along(origin, unit);
-        (p - (origin + unit * t)).length() <= slack
+        let r = p - origin;
+        let t = r.dot(unit);
+        (r - unit * t).length() <= slack
             && extent.is_none_or(|length| t >= -slack && t <= length + slack)
     };
     let ends = polygon.iter().zip(polygon.iter().cycle().skip(1));
@@ -318,7 +321,8 @@ fn crossed(
     })
 }
 
-/// Where the line through `p` and `a` meets `target`, in their plane.
+/// Where the line through `p` and `a` meets `target`, in their plane. Refused where that place
+/// is past what a coordinate can hold: a comparison with it would say nothing.
 fn cross(
     (p, a): (Point3, Point3),
     target: (Point3, Vec3),
@@ -336,11 +340,26 @@ fn cross(
     let r = q - p;
     let (t, s) = (r.cross(e).dot(n) / n2, r.cross(d).dot(n) / n2);
     let (on_first, on_second) = (p + d * t, q + e * s);
+    finite_point(on_first)?;
+    finite_point(on_second)?;
     // Lines meant to cross in a plane do; skew ones are not this polygon's plane.
     if (on_first - on_second).length() > coin {
         return Err(BodyqError::Refused(BodyqRefusal::OffPlane));
     }
     Ok(Ok(on_first))
+}
+
+/// How far a corner slides from `from` to `to`, refused past what a length can hold. Its squares
+/// are taken to scale, so a long slide that can be held is not lost to them.
+fn slide(from: Point3, to: Point3) -> Result<f64, BodyqError> {
+    let way = to - from;
+    if way.max_dimension() == 0.0 {
+        return Ok(0.0);
+    }
+    match way.length_and_unit() {
+        Some((length, _)) => finite(length),
+        None => Err(BodyqError::Refused(BodyqRefusal::NotFinite)),
+    }
 }
 
 /// Moves edge `edge` of `polygon` (from corner `edge` to the corner after it) onto `line`, and
@@ -354,10 +373,12 @@ fn cross(
 /// # Errors
 ///
 /// Refused for fewer than three corners or an edge past them
-/// ([`Corners`](BodyqRefusal::Corners)), a corner or line that is not finite, a line of no
-/// direction, or a line not in the polygon's plane
-/// ([`OffPlane`](BodyqRefusal::OffPlane): it does not meet a neighbouring edge within
-/// coincidence).
+/// ([`Corners`](BodyqRefusal::Corners)), a corner, line or coincidence that is not finite, a
+/// corner that would come to lie, or slide, farther than a number can hold
+/// ([`NotFinite`](BodyqRefusal::NotFinite)), a negative coincidence
+/// ([`NotPositive`](BodyqRefusal::NotPositive)), a line of no direction, or a line not in the
+/// polygon's plane ([`OffPlane`](BodyqRefusal::OffPlane): it does not meet a neighbouring edge
+/// within coincidence).
 pub fn move_edge_onto_line(
     polygon: &[Point3],
     edge: usize,
@@ -415,6 +436,9 @@ fn move_edge(
         return Err(BodyqError::Refused(BodyqRefusal::Corners));
     }
     let coin = finite(coincidence.mm())?;
+    if coin < 0.0 {
+        return Err(BodyqError::Refused(BodyqRefusal::NotPositive));
+    }
     for c in polygon {
         finite_point(*c)?;
     }
@@ -451,7 +475,8 @@ fn move_edge(
         Ok(x) => x,
         Err(m) => return not_made(m, Some(k1)),
     };
-    let (slid_a, slid_b) = (a.distance(new_a), b.distance(new_b));
+    // Each on its own: the larger of the two would pass over one that is not a number.
+    let (slid_a, slid_b) = (slide(a, new_a)?, slide(b, new_b)?);
     let farther = if slid_b > slid_a { k1 } else { k };
     // The answer once both places are known; `on` is the changed edge at fault.
     let answer = |moved: Moved, on: Option<usize>| {
@@ -474,7 +499,7 @@ fn move_edge(
         (q - new_b, unit3(q - b)?, k1),
         (new_b - new_a, unit3(b - a)?, k),
     ] {
-        if kept.dot(way) < -coin {
+        if finite(kept.dot(way))? < -coin {
             return answer(Moved::Folds { edge }, Some(edge));
         }
     }
