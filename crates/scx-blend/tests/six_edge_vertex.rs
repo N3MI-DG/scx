@@ -525,7 +525,7 @@ fn shape(axis: Vec3, r: f64, v: Vec3) -> Vec3 {
 }
 
 /// Row `PF6121`: the six rounds of 3 at `V` on the body drafted by `deg`, built under
-/// `proofs`, are a sound solid of 26 faces (the pin's count) whose patch is proved G1 to its
+/// `proofs`, are a sound solid of `faces` faces (the pin's count) whose patch is proved G1 to its
 /// rounds and itself (the fill refuses a patch not proved within `G1_ANGLE`,
 /// `FillError::ConvexNxNNotG1`): each rib on its round's cylinder, some rising along it
 /// (lifted), ending on a plane (on its rails, the round's feet), and at each of the six
@@ -536,7 +536,7 @@ fn shape(axis: Vec3, r: f64, v: Vec3) -> Vec3 {
 /// is asserted: there is no closed form, and the pin's patch (its ribs the ellipses through
 /// the ends) is not this one and is creased against the rounds
 /// (`bug:convex-nxn-patch-creased-at-its-rounds`); the case lab's points record both.
-fn drafted_rounds_end_on_ribs_a_g1_patch_meets(deg: [f64; 3], proofs: Proofs) {
+fn drafted_rounds_end_on_ribs_a_g1_patch_meets(deg: [f64; 3], proofs: Proofs, faces: usize) {
     let r = 3.0;
     let body = drafted(deg);
     let v = vertex_at(&body, Point3::new(5.0, 5.0, 10.0));
@@ -549,7 +549,7 @@ fn drafted_rounds_end_on_ribs_a_g1_patch_meets(deg: [f64; 3], proofs: Proofs) {
     }];
     let out = run_in(&body, &asks, &BlendOptions::default(), proofs).unwrap();
     sound(&out, proofs);
-    assert_eq!(out.faces().count(), 26);
+    assert_eq!(out.faces().count(), faces);
     let tol = out.resolution().approx().mm();
     let pieces = rib_pieces(&out, tol);
     assert!(pieces.iter().any(|p| p.rise > tol), "no rib is lifted");
@@ -598,22 +598,35 @@ fn drafted_rounds_end_on_ribs_a_g1_patch_meets(deg: [f64; 3], proofs: Proofs) {
 /// Brett's 12-21 report: the tower drafted in 10 degrees.
 #[test]
 fn a_tower_drafted_in_builds_sampled() {
-    drafted_rounds_end_on_ribs_a_g1_patch_meets([10.0, 0.0, 0.0], Proofs::Sample);
+    drafted_rounds_end_on_ribs_a_g1_patch_meets([10.0, 0.0, 0.0], Proofs::Sample, 26);
 }
 
 #[test]
 fn a_tower_drafted_in_builds_proved() {
-    drafted_rounds_end_on_ribs_a_g1_patch_meets([10.0, 0.0, 0.0], Proofs::Prove);
+    drafted_rounds_end_on_ribs_a_g1_patch_meets([10.0, 0.0, 0.0], Proofs::Prove, 26);
 }
 
 #[test]
 fn a_tower_drafted_out_builds() {
-    drafted_rounds_end_on_ribs_a_g1_patch_meets([-5.0, 0.0, 0.0], Proofs::Prove);
+    drafted_rounds_end_on_ribs_a_g1_patch_meets([-5.0, 0.0, 0.0], Proofs::Prove, 26);
 }
 
 /// A wing drafted: other rounds of the six lifted than the tower's. The case lab runs every
 /// piece drafted in and out.
 #[test]
 fn a_wing_drafted_in_builds() {
-    drafted_rounds_end_on_ribs_a_g1_patch_meets([0.0, 5.0, 0.0], Proofs::Sample);
+    drafted_rounds_end_on_ribs_a_g1_patch_meets([0.0, 5.0, 0.0], Proofs::Sample, 26);
+}
+
+/// Every piece drafted: every round of the six lifted, and the wings' round ends at its other
+/// end on the plane through their lower edges (row `PF6385`), which both kernels build with
+/// 33 faces.
+#[test]
+fn every_piece_drafted_builds() {
+    drafted_rounds_end_on_ribs_a_g1_patch_meets([5.0, 5.0, 5.0], Proofs::Sample, 33);
+}
+
+#[test]
+fn pieces_drafted_in_and_out_build() {
+    drafted_rounds_end_on_ribs_a_g1_patch_meets([5.0, -5.0, 5.0], Proofs::Sample, 33);
 }

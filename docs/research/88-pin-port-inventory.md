@@ -144309,5 +144309,7 @@ The whole check of the hull of two circles ended in 17 s in place and not in 30 
   wing, 3674.199723 for the tower at 10 in. The pin: 3827.499620, 4195.026952, 3675.101390. A free patch has no closed form:
   the test asserts what the patch must be (on its rounds, tangent to them), not a volume from the pin.
 - Lab: six points and `tower_in_10` recorded as known differences (this row). The NURBS twins refuse, drafted `blend_end_faces`
-  and untapered `blend_via_setback` (row PF6552). `all_in` and `mixed` stay refused at another vertex (row PF6385).
+  and untapered `blend_via_setback` (row PF6552). `all_in` and `mixed` build too, now that
+  the wings' round ends on their lower edges (PF6385): 33 faces, 3483.369081 and 3848.504159 against the pin's 3484.691927 and
+  3848.963239; their twins refuse (PF6552).
 - sampled: none new. retries: none. slow-downs: the drafted corners under Prove take 14 to 22 s (row PF6532); they refused before.
