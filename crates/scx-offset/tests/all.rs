@@ -155,6 +155,7 @@ mod sc_repin_c15_torus;
 mod sc_repin_c17_offset;
 mod sc_repin_c19_shell;
 mod sc_repin_c24_rounded_shell;
+mod sc_smlib_ops_offset;
 mod sc_two_sweeps_shell;
 mod sc_weld;
 mod screw_flank;

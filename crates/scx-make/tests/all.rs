@@ -177,6 +177,7 @@ mod sc_revolve_shell;
 mod sc_round_pads;
 mod sc_section_blend;
 mod sc_sheets_and_sides;
+mod sc_smlib_ops_make;
 mod sc_spline_hole;
 mod sc_weld_tack;
 mod screw;
