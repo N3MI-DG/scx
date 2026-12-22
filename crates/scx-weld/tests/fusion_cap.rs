@@ -4,7 +4,9 @@
 //! joint, the cap's section extruded along the line (a cylinder) and turned along the arc (a
 //! torus whose tube is the cylinder's circle), all united one after another. Built where it is
 //! drawn and again turned 37 degrees about (1, 2, 3) and moved by (10, -20, 5). And a stake
-//! weld's cap over a half circle (row `PF2677`): two domes and a half torus.
+//! weld's cap over a half circle (row `PF2677`): two domes and a half torus. And the fillet round
+//! a tab standing in a slot wider than it, which SolidCraft lays itself (row `PF6461`): a prism
+//! along each side and a quarter turn round each corner.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 // The operands' geometry and the closed forms the test checks against, not code under test.
 #![allow(clippy::disallowed_methods)]
@@ -267,4 +269,60 @@ fn a_stake_cap_as_solidcraft_made_it_unites() {
     let body = united(&[domes, torus]);
     assert_eq!(body.faces().count(), 4, "base, torus, two dome halves");
     solid_at(&body, stake_volume());
+}
+
+/// SolidCraft's `weld_build::tests::a_fillet_round_a_tab_through_a_slot_builds_one_ring_from_its_record`:
+/// a fillet with legs `leg` round a tab 20 by 6, its joint's plane z = 0. The section, a right
+/// triangle, runs along each side; then it is turned a quarter round each corner's upright, on
+/// which its own upright leg lies, so every wrap meets its two prisms in whole faces and the last
+/// one closes the ring.
+fn tab_ring(at: Place, leg: f64) -> Vec<Brep> {
+    let doc = Document::default();
+    let (root, foot, top) = (p(0.0, 0.0), p(leg, 0.0), p(0.0, leg));
+    let sides = vec![
+        Segment::line(root, foot),
+        Segment::line(foot, top),
+        Segment::line(top, root),
+    ];
+    let section = Region::new(sides, vec![], doc.resolution()).unwrap();
+    // clockwise from above: each side's start, its way, its length and the way out of the tab
+    let runs = [
+        ([10.0, 3.0, 0.0], [0.0, -1.0, 0.0], 6.0, [1.0, 0.0, 0.0]),
+        ([10.0, -3.0, 0.0], [-1.0, 0.0, 0.0], 20.0, [0.0, -1.0, 0.0]),
+        ([-10.0, -3.0, 0.0], [0.0, 1.0, 0.0], 6.0, [-1.0, 0.0, 0.0]),
+        ([-10.0, 3.0, 0.0], [1.0, 0.0, 0.0], 20.0, [0.0, 1.0, 0.0]),
+    ];
+    let prisms = runs.map(|(start, way, length, out)| {
+        let span = Span::new(Length::from_mm(0.0), Length::from_mm(length));
+        let frame = at.frame(start, way, out);
+        scx_make::extrude(&section, &frame, span, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body
+    });
+    // at a side's start: from its own way out back to the last side's, a quarter turn about up
+    let wraps = runs.map(|(corner, way, _, out)| {
+        let turn = Turn::Partial {
+            from: 0.0,
+            to: core::f64::consts::FRAC_PI_2,
+        };
+        let frame = at.frame(corner, way, out);
+        revolve(&section, &frame, turn)
+    });
+    prisms.into_iter().chain(wraps).collect()
+}
+
+/// The ring is one solid: the section along the tab's 52 round, and one whole turn of it with
+/// its centroid a third of the leg off the axis (Pappus), 178.862 for legs of 2.5. Its faces: one
+/// flat underside, the tab's four sides, and a slope to each side and a cone to each corner.
+#[test]
+fn a_fillet_round_a_tab_with_wrapped_corners_closes_in_one_ring() {
+    let leg: f64 = 2.5;
+    let area = 0.5 * leg * leg;
+    let want = area * 52.0 + area * (leg / 3.0) * core::f64::consts::TAU;
+    for at in [Place::HERE, Place::there()] {
+        let body = united(&tab_ring(at, leg));
+        assert_eq!(body.regions().filter(|r| r.is_solid()).count(), 1);
+        assert_eq!(body.faces().count(), 13, "underside, sides, slopes, cones");
+        solid_at(&body, want);
+    }
 }

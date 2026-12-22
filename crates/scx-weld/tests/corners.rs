@@ -707,6 +707,36 @@ fn a_bead_with_an_inside_corner_at_each_end_joins_both() {
     near(got, FLAT * 3.0 * 12.0 - 2.0 * fmath::powi(L, 3) / 3.0);
 }
 
+/// Beads round a pocket's floor along its four walls (SolidCraft's
+/// `a_weld_that_runs_closed_round_its_joint_gets_the_all_around_mark`): one weld closed on itself,
+/// each corner an inside one, so four sections along the walls less the four overlaps of
+/// `L^3 / 3`.
+#[test]
+fn beads_round_a_pocket_s_floor_close_in_one_weld() {
+    let square = |a: f64, at: f64, height: f64| {
+        let r = [(-a, -a), (a, -a), (a, a), (-a, a)];
+        let f = Frame::new(Point3::new(0.0, 0.0, at), Vec3::Z, Vec3::X).unwrap();
+        prism(
+            (0..4).map(|i| line(r[i], r[(i + 1) % 4])).collect(),
+            &f,
+            height,
+        )
+    };
+    let (half, d) = (15.0, doc());
+    let part = boolean(
+        &square(30.0, -8.0, 20.0),
+        &square(half, 0.0, 13.0),
+        BooleanOp::Subtract,
+        &mut PlainCx::new().cx(&d),
+    )
+    .unwrap()
+    .body;
+    let edges = [[half, 0.0], [0.0, half], [-half, 0.0], [0.0, -half]]
+        .map(|[x, y]| pick(&part, [x, y, 0.0]));
+    let got = one_weld(&part, &edges, 0.0);
+    near(got, 4.0 * FLAT * 2.0 * half - 4.0 * fmath::powi(L, 3) / 3.0);
+}
+
 /// A bead that meets no other is its own weld beside the corner's: here the one along the
 /// first wall's outer face, `WALL + THICK` long.
 #[test]
