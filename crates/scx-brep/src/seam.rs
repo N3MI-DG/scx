@@ -876,13 +876,21 @@ impl Hull {
     /// third of already. Each end of a gap is short of the free arc's by up to the tolerance
     /// angle, so two gaps within two of those of each other are as wide as can be told, and a
     /// seam is not turned from one to the other on their rounding (a half sphere between two
-    /// meridians, the seam midway round either side).
+    /// meridians, the seam midway round either side). A gap with no room for a seam
+    /// ([`Self::has_room`]) keeps none.
     fn gap_for_seam(&self) -> Option<Gap> {
         let widest = self.widest_gap()?;
         let own = self.gaps().into_iter().find(|g| {
-            g.middle_third_holds(0.0) && g.width >= widest.width - 2.0 * self.tolerance_angle()
+            g.middle_third_holds(0.0)
+                && self.has_room(g)
+                && g.width >= widest.width - 2.0 * self.tolerance_angle()
         });
         Some(own.unwrap_or(widest))
+    }
+
+    /// Whether a seam may be placed in `gap`: it is wider than three tolerance angles.
+    fn has_room(&self, gap: &Gap) -> bool {
+        gap.width > 3.0 * self.tolerance_angle()
     }
 }
 
@@ -1018,7 +1026,7 @@ pub fn place(hull: &Hull, face: FaceId) -> Result<SeamRoom, SeamError> {
     if gap.width >= 1.0 {
         return Ok(SeamRoom::Clear { gap });
     }
-    if gap.width <= 3.0 * hull.tolerance_angle() {
+    if !hull.has_room(&gap) {
         return Err(SeamError::NoGap { face });
     }
     // The coarsest dyadic fraction of a turn inside the middle third, nearest the middle;
@@ -3679,6 +3687,35 @@ mod tests {
         }
         assert!(matches!(room(90.0, 271.0), SeamRoom::Turn { by: 0.5, .. }));
         assert!(matches!(room(90.0, 269.0), SeamRoom::Clear { .. }));
+    }
+
+    /// A seam is kept in a gap only where one may be placed: over three tolerance angles.
+    /// Else it takes the widest gap, and only where that has no room either is there none.
+    #[test]
+    fn a_seam_is_not_kept_in_a_gap_too_narrow_for_one() {
+        // the gap round the seam and the one half a turn on, in turns
+        let room = |widen: f64, own: f64, other: f64| {
+            let width = 0.5 - 0.5 * (own + other);
+            let hull = Hull {
+                arcs: vec![(0.5 * own, width), (0.5 + 0.5 * other, width)],
+                widen,
+                ..Hull::default()
+            };
+            place(&hull, FaceId::from_raw(0))
+        };
+        let turned = |r| matches!(r, Ok(SeamRoom::Turn { by: 0.5, .. }));
+        let stays = |r| matches!(r, Ok(SeamRoom::Clear { .. }));
+        assert!(turned(room(0.01, 0.025, 0.04)));
+        assert!(stays(room(0.01, 0.035, 0.04)));
+        // dyadic widths, so that three tolerance angles are met exactly
+        let t = 1.0 / 128.0;
+        let above = 3.0 * t + 1.0 / f64::from(1 << 30);
+        assert!(turned(room(t, 3.0 * t, 4.0 * t)));
+        assert!(stays(room(t, above, 4.0 * t)));
+        assert!(matches!(
+            room(t, 3.0 * t, 3.0 * t),
+            Err(SeamError::NoGap { .. })
+        ));
     }
 
     /// The placement: the coarsest dyadic turn in the middle third, exact sines on the

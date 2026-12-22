@@ -143840,6 +143840,8 @@ and the rounding of the hull's points chose: with the enclosed controls the seam
 and again each time it was asked for.
 Tests: `seam::tests::an_open_conic_s_low_arc_is_bounded_whatever_its_height`, `a_hull_holds_an_arc_far_from_its_conic_s_vertex`,
 `a_conic_s_hull_holds_its_points`, `a_seam_stays_in_one_of_two_gaps_as_wide`.
+The gap a seam is kept in must itself be wider than three tolerance angles, as any gap a seam is placed in
+(`Hull::has_room`); else the widest is taken: `a_seam_is_not_kept_in_a_gap_too_narrow_for_one`.
 
 `CutShape` never reaches a user as an operation's error. Every caller (the offset's and the replacement's turns clear
 of the loops, the Boolean's seam lift, the blend's turns off a seam) leaves a seam it cannot turn where it is and goes
