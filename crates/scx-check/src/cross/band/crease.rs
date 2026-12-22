@@ -21,6 +21,8 @@
 //! round's end on such a face got no side band (its pcurve runs across the round's net) and
 //! was asked whole: the intersector swept the crease to the resolution, up to 16.8 million
 //! units a pair where the same pair on a plane takes some hundreds.
+//! Two nets are tried only where a shared edge runs across the box ([`across_the_box`]): along
+//! a side the bands decide them for less.
 //!
 //! **Heights.** Take `n` the plane frame's normal as stored (any vector: nothing below
 //! reads it as unit or as normal to the plane's axes), `h(x) = n . S(x)` on the NURBS face's

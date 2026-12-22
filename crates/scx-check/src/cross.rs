@@ -1974,16 +1974,19 @@ fn pair<'n, 'b: 'n>(
     {
         return Ok(());
     }
-    // A plane, or a net as flat as one, and a NURBS face meeting along shared edges, decided whole from the net's
-    // height over the plane (`band` module doc, "Creases on a plane"; row PF2576): before the
+    // A plane, or a net as flat as one, and a NURBS face meeting along shared edges, decided
+    // whole from the net's height over the plane (`band` module doc, "Creases on a plane"; row PF2576): before the
     // strips and bands where a shared edge's pcurve runs across the net's box (no side band
     // is proved there), else at the first ask they leave. Where a cell is left undecided the
     // pair is asked as before, with what the proof left of its grant.
     // perf: SD250 (PF2576): the cells' proof once on each plane x NURBS pair sharing an edge
     // that runs across the box or reaches an ask, in place of the crease's trace where it
-    // decides. PF6926: on each net x net pair sharing an edge too, where one is flat; reading
-    // that costs a product a control point, up to the first off the plane.
-    let mut creased = false;
+    // decides. PF6926: a net x net pair, one of them flat, is tried where the edge runs across
+    // the box and not at the first ask: along a side its bands decide it for less (a block's
+    // twin took twice its work with both). Reading the flat net costs a product a control
+    // point, up to the first off the plane.
+    let plane = |f: Face<'_>| matches!(f.surface(), Surface::Plane(_));
+    let mut creased = !plane(a) && !plane(b);
     if band::crease::across_the_box([a, b], &shared, allowed) {
         creased = true;
         if crease_clean([a, b], &shared, zone, spans, budget, &mut out.asked) {
