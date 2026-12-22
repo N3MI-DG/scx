@@ -84,15 +84,19 @@
 //! and the other passes, the face's boundary is read on (`Pair::onward`, row `PF6521`):
 //!
 //! - *the boundary turns there*, by more than the recorded accuracies of the edges on either
-//!   side can (`Pair::turn`): the run ends with both edges still within `same`, the finding,
-//!   however the edges lean (a rail 1e-14 out of line with the side it runs back along);
-//! - *it goes on*, and the two part: over some window of the edges as trimmed, `D'` is clear of
-//!   zero and takes `D` past `same`. A contact, where the crossing rules read the run itself
-//!   clear and `D` changes over it by more than the poles' own rounding ([`ROUNDINGS`]); else
-//!   undecided, as the part along the other edge and the part that leaves it are both there;
+//!   side can, each read over a length of its edge (`Strand::joins`, `Bound::lean`): the run ends
+//!   with both edges still within `same`, the finding, however the edges lean (a rail 1e-14 out
+//!   of line with the side it runs back along). A turn inside an edge, at a knot, is one too;
+//! - *it goes on*, its recorded directions one ([`PARALLEL`]), and the two part: over some
+//!   window of the edges as trimmed, the slope of the gap is clear of zero and takes it past
+//!   `same`, across the edges or along the surface's normal. A contact, where the crossing
+//!   rules read the run itself clear and `D` changes over it by more than the rounding of the
+//!   recorded coordinates; else undecided, as the part along the other edge and the part that
+//!   leaves it are both there;
 //! - *it goes on to a vertex both have* without parting: the finding as for a contact line
-//!   below, or undecided ([`Why::Contact`]) where the two part and meet again;
-//! - none of these is proved: undecided, at the run's end.
+//!   below where the run's gap is nothing but rounding, else undecided ([`Why::Contact`]);
+//! - none of these is proved, as at a kink that only the accuracies could excuse: undecided,
+//!   at the run's end.
 //!
 //! **The rule for a contact line.** A solid may touch itself along a line (two round holes
 //! that meet along a ruling). The face may then have two edges that lie along each other
@@ -149,12 +153,8 @@ const PIECES: u32 = 4096;
 /// The most times one piece is halved.
 const CUTS: u32 = 40;
 
-/// The recorded coordinates are taken as out by this many units in the last place of the
-/// largest: a gap no wider says nothing of which side of one edge the other lies.
-const ROUNDINGS: f64 = 64.0;
-
-/// The sine of a turn no larger than which is none, whatever the edges' accuracies: the
-/// parallel tolerance the makers use (`scx_make::sweep_solid::PARALLEL`).
+/// The boundary goes on without a turn where the recorded directions differ by no more than
+/// this sine: the parallel tolerance the makers use (`scx_make::sweep_solid::PARALLEL`).
 const PARALLEL: f64 = 1e-9;
 
 /// The windows a crossing's proof is tried on, each twice the last.
@@ -307,18 +307,20 @@ impl Bound<'_> {
         s
     }
 
-    /// The direction the edge is gone along at its end `i`: into the edge from there, or
-    /// (`out`) out of it. A positive multiple of it: `C'`, or `C''` where the edge stops there
-    /// with zero speed exactly.
-    fn heading(&self, i: usize, out: bool) -> Vec3<Ivl> {
+    /// The direction the edge is gone along at `t`, on the side `i` of it (0: the piece that
+    /// starts there, 1: the one that ends there): into that piece, or (`out`) out of it. A
+    /// positive multiple of it: `C'`, or `C''` at an end where the edge stops with zero speed
+    /// exactly.
+    fn heading(&self, t: f64, i: usize, out: bool) -> Vec3<Ivl> {
         let side = if i == 0 {
             Approach::Above
         } else {
             Approach::Below
         };
-        let j = self.curve.jet_over::<Ivl, 2>(Ivl::from(self.end(i)), side);
+        let j = self.curve.jet_over::<Ivl, 2>(Ivl::from(t), side);
         let [d, dd] = j.d;
-        let (v, back) = if self.stops.get(i) == Some(&true) {
+        let stops = t.to_bits() == self.end(i).to_bits() && self.stops.get(i) == Some(&true);
+        let (v, back) = if stops {
             (dd, out)
         } else {
             (d, (i == 0) == out)
@@ -326,10 +328,72 @@ impl Bound<'_> {
         if back { -v } else { v }
     }
 
-    /// How far the edge's direction may be out, as a sine: its ends each by its recorded
-    /// accuracy, over its size.
-    fn swing(&self) -> f64 {
-        round_up(2.0 * self.stated / side(&self.bx))
+    /// How far a chord of the true edge from `t`, on the side `i` of it and no further than
+    /// `far`, may lie off the recorded direction there ([`Self::heading`]): a bound on the sum
+    /// of the sines of its parts, infinite where none is proved.
+    ///
+    /// An accuracy bounds the edge's place and not its tangent, so it is read over a length:
+    /// the recorded chord of a piece `L` long lies in the cone about the heading that holds the
+    /// piece's enclosed derivative, and the true ends, each within the accuracy `e` of the
+    /// recorded, turn it by a sine of at most `2 e / L`. The piece is halved from `far` while
+    /// that can win. One budget unit a piece.
+    fn lean(&self, t: f64, i: usize, far: f64, budget: &mut Budget) -> f64 {
+        let h = self.heading(t, i, false);
+        let from = self.curve.point_over(Ivl::from(t));
+        let mut best = f64::INFINITY;
+        let mut to = far;
+        for _ in 0..CUTS {
+            if to.to_bits() == t.to_bits() || budget.charge(1).is_err() {
+                break;
+            }
+            let (lo, hi) = (t.min(to), t.max(to));
+            let long = (self.curve.point_over(Ivl::from(to)) - from).norm().lo;
+            if long > 0.0 {
+                let moved = round_up(2.0 * self.stated / long);
+                if moved >= best {
+                    break;
+                }
+                let c = self.piece(lo, hi, [lo <= self.lo, hi >= self.hi], 0).chord;
+                let c = if i == 0 { c } else { -c };
+                let sine = h.cross(c).norm() / (h.norm() * c.norm());
+                if h.dot(c).lo > 0.0 && sine.is_finite() {
+                    best = best.min(round_up(sine.hi + moved));
+                }
+            }
+            to = t + 0.5 * (to - t);
+        }
+        best
+    }
+
+    /// The knot inside the edge nearest past `t` where its direction may break, or the end.
+    fn corner(&self, t: f64, up: bool) -> f64 {
+        let end = self.end(usize::from(up));
+        if self.smooth {
+            return end;
+        }
+        let ahead = |c: &f64| if up { *c > t } else { *c < t };
+        let all = corners(self.curve, self.lo, self.hi)
+            .into_iter()
+            .filter(ahead);
+        if up {
+            all.fold(end, f64::min)
+        } else {
+            all.fold(end, f64::max)
+        }
+    }
+
+    /// Whether the edge between two parameters, enclosed, lies within `r` of `p`.
+    fn within(&self, p: Point3, x: f64, y: f64, r: f64) -> bool {
+        let on = if x.to_bits() == y.to_bits() {
+            self.curve.point_over(Ivl::from(x))
+        } else {
+            self.spans.jet(x.min(y), x.max(y)).point
+        };
+        let off = |x: Ivl, y: f64| x - Ivl::from(y);
+        Vec3::new(off(on.x, p.x), off(on.y, p.y), off(on.z, p.z))
+            .norm()
+            .hi
+            <= r
     }
 }
 
@@ -743,22 +807,117 @@ struct Strand<'a, 'b> {
 }
 
 impl Strand<'_, '_> {
+    /// Whether the boundary turns between the piece that comes to this place and the one
+    /// that leaves `go`'s. It goes on where the recorded directions are one to [`PARALLEL`]. It
+    /// turns where the angle between them is past what the true edges' chords on either side
+    /// can lie off them ([`Bound::lean`]; the sines of angles that sum to an angle sum to at
+    /// least its sine, and to 1 where it is not acute). A kink the accuracies could make is
+    /// neither.
+    fn joins(&self, go: Strand<'_, '_>, budget: &mut Budget) -> Joins {
+        let d = self.e.heading(self.at, self.ahead(), true);
+        let c = go.e.heading(go.at, 1 - go.ahead(), false);
+        let dot = d.dot(c);
+        let sine = d.cross(c).norm() / (d.norm() * c.norm());
+        if dot.lo > 0.0 && sine.hi <= PARALLEL {
+            return Joins::Smooth;
+        }
+        let back = self.e.corner(self.at, !self.up);
+        let most = round_up(
+            self.e.lean(self.at, self.ahead(), back, budget)
+                + go.e.lean(go.at, 1 - go.ahead(), go.stop(), budget),
+        );
+        if most < 1.0 && (dot.hi <= 0.0 || sine.lo > most) {
+            Joins::Turns
+        } else {
+            Joins::Unsure
+        }
+    }
+
     /// Which end of the edge is ahead.
     fn ahead(&self) -> usize {
         usize::from(self.up)
     }
 
-    /// Whether nothing of the edge is left ahead but its poles' rounding.
-    fn ended(&self) -> bool {
-        let left = self.e.end(self.ahead()) - self.at;
-        let [d] = self.e.curve.jet::<1>(self.at, Approach::Above).d;
-        left == 0.0 || (left * d.dot(d).sqrt()).abs() <= rounding(&self.e.bx)
+    /// Where the edge ends ahead, or may turn inside.
+    fn stop(&self) -> f64 {
+        self.e.corner(self.at, self.up)
+    }
+
+    /// Whether the strand is at its stop, but for a rest that lies, all of it, within `r` of
+    /// the stop.
+    fn ended(&self, r: f64) -> bool {
+        let stop = self.stop();
+        self.at.to_bits() == stop.to_bits()
+            || self.e.within(self.e.curve.point(stop), self.at, stop, r)
     }
 }
 
-/// How far recorded rounding may put a point in the box ([`ROUNDINGS`]).
-fn rounding(b: &Point3<Ivl>) -> f64 {
-    ROUNDINGS * f64::EPSILON * b.x.mag().max(b.y.mag()).max(b.z.mag())
+/// Half a unit in the last place of the largest value `x` holds: the rounding of a recorded
+/// number to a double.
+fn half_ulp(x: f64) -> f64 {
+    round_up(0.5 * (x.abs().next_up() - x.abs()))
+}
+
+/// How far the rounding to doubles of what is recorded of an edge's curve moves its points
+/// along the unit `n`: a bound, `None` for a curve that has none here.
+///
+/// - A NURBS point is a mean of the poles, so out by at most a pole's rounding; the weights'
+///   own, `2^-53` of each, moves it by that share of twice the largest coordinate.
+/// - A line's is its origin's, and the parameter times its direction's.
+/// - A circle's or an ellipse's is its centre's, its radii's, and the radii times the axes',
+///   which are unit and square to each other to a few units in the last place: 8 are taken.
+fn stored(e: &Bound<'_>, n: Vec3) -> Option<f64> {
+    let across = |x: f64, y: f64, z: f64| {
+        let part = |n: f64, v: f64| round_up(n.abs() * v);
+        round_up(round_up(part(n.x, x) + part(n.y, y)) + part(n.z, z))
+    };
+    let of = |x: f64, y: f64, z: f64| across(half_ulp(x), half_ulp(y), half_ulp(z));
+    let round = |c: Point3, a: f64, b: f64| {
+        let r = a.max(b);
+        let axes = round_up(8.0 * f64::EPSILON * r);
+        round_up(of(c.x, c.y, c.z) + round_up(2.0 * round_up(half_ulp(r) + axes)))
+    };
+    Some(match e.curve {
+        Curve::Nurbs(c) => {
+            let m = c.points().iter().fold([0.0_f64; 3], |m, p| {
+                let [x, y, z] = *p;
+                let [a, b, c] = m;
+                [a.max(x.abs()), b.max(y.abs()), c.max(z.abs())]
+            });
+            let [x, y, z] = m;
+            let weights = if c.weights().is_some() {
+                across(2.0 * x, 2.0 * y, 2.0 * z) * f64::EPSILON
+            } else {
+                0.0
+            };
+            round_up(of(x, y, z) + round_up(weights))
+        }
+        Curve::Line(l) => {
+            let (o, d) = (l.origin(), l.direction());
+            let t = e.lo.abs().max(e.hi.abs());
+            round_up(of(o.x, o.y, o.z) + round_up(t * of(d.x, d.y, d.z)))
+        }
+        Curve::Circle(c) => round(c.frame().origin(), c.radius().mm(), 0.0),
+        Curve::Ellipse(c) => round(c.frame().origin(), c.semi_x().mm(), c.semi_y().mm()),
+        _ => return None,
+    })
+}
+
+/// How the gap between two edges changes over a run ([`Pair::changes`]).
+enum Change {
+    /// It opens one way, as the crossing rules read it, and by more than the rounding.
+    Opens,
+    /// None but the rounding: the two are one line.
+    None,
+    /// Not told.
+    Unsure,
+}
+
+/// How one strand goes on to the next ([`Strand::joins`]).
+enum Joins {
+    Smooth,
+    Turns,
+    Unsure,
 }
 
 /// What the face's boundary does past the end of a run ([`Pair::onward`]).
@@ -1536,6 +1695,7 @@ impl<'a, 'b> Pair<'a, 'b> {
         if first.2 && last.2 {
             return Past::Stays;
         }
+        let (run, over) = ([first.0, last.0], [first.1, last.1]);
         // The end the edges are read to part at.
         let mut parts = None;
         for ((v, over_v, _), (w, over_w, shared)) in [(first, last), (last, first)] {
@@ -1554,58 +1714,76 @@ impl<'a, 'b> Pair<'a, 'b> {
                 Onward::Meets => {}
             }
         }
-        let apart = self.apart(on, other, [first.0, last.0], [first.1, last.1]);
-        match (parts, apart) {
-            (Some(_), true) => Past::Contact,
-            (Some(w), false) => Past::Open(w, Why::Precision),
-            (None, true) => Past::Open(if last.2 { first.0 } else { last.0 }, Why::Contact),
-            (None, false) => Past::Stays,
+        let last = if last.2 { first.0 } else { last.0 };
+        match (parts, self.changes(on, other, run, over)) {
+            (Some(_), Change::Opens) => Past::Contact,
+            (Some(w), _) => Past::Open(w, Why::Precision),
+            (None, Change::None) => Past::Stays,
+            (None, _) => Past::Open(last, Why::Contact),
         }
     }
 
-    /// Whether `on` over `run` and `other` over `over` are two edges and not one line: over one
-    /// window in the frame at the run's start the crossing rules read the two clear (module
-    /// doc, **Clear**: `D` goes one way, or bends one way and stays within the allowance), and
-    /// `D` changes over it by more than the recorded points' own rounding. `D` is read to the
-    /// last bit, so two edges on one line whose poles differ by a rounding have a slope or a
-    /// bend of one sign too (row `PF6521`: 1.4e-14 over 20 mm).
-    fn apart(&self, on: &Bound<'_>, other: &Bound<'_>, run: [f64; 2], over: [f64; 2]) -> bool {
+    /// How the gap `D` between `on` over `run` and `other` over `over` changes, over one window
+    /// in the frame at the run's start. `D` is enclosed with its arithmetic, but the recorded
+    /// coordinates are themselves rounded: a change is one of the edges' only past what that
+    /// rounding ([`stored`]) can make at two places on both, and none only within it and the
+    /// enclosure's own width at the ends. What lies between is not told (row `PF6521`: 1.4e-14
+    /// over 20 mm).
+    fn changes(&self, on: &Bound<'_>, other: &Bound<'_>, run: [f64; 2], over: [f64; 2]) -> Change {
+        // One curve over one range (the second's is a foot, right to a rounding): no gap, however
+        // it bends, where no single window could be read.
+        let long = on.hi - on.lo;
+        let abreast = |(s, t): (&f64, &f64)| (s - t).abs() <= 1e-12 * long;
+        if on.curve == other.curve && run.iter().zip(&over).all(abreast) {
+            return Change::None;
+        }
         let Some(f) = Frame::new(self.surface, on, run[0], other, over[0]) else {
-            return false;
+            return Change::Unsure;
         };
         let (Some(ga), Some(gb)) = (piece(on, run, f), piece(other, over, f)) else {
-            return false;
+            return Change::Unsure;
         };
-        Window::new(&ga, &gb).is_some_and(|w| {
-            matches!(look(&w, self.allowed, self.end), Look::Clear)
-                && w.changes() > round_up(rounding(&on.bx) + rounding(&other.bx))
-        })
+        let Some(w) = Window::new(&ga, &gb) else {
+            return Change::Unsure;
+        };
+        let Some((x, y)) = stored(on, f.n).zip(stored(other, f.n)) else {
+            return Change::Unsure;
+        };
+        let most = round_up(2.0 * round_up(x + y));
+        let width = |d: Ivl| round_up(d.hi - d.lo);
+        let read = round_up(width(w.left.0) + width(w.right.0));
+        if w.all.mag() <= round_up(most + read) {
+            Change::None
+        } else if w.changes() > most && matches!(look(&w, self.allowed, self.end), Look::Clear) {
+            Change::Opens
+        } else {
+            Change::Unsure
+        }
     }
 
     /// What the face's boundary does past the end of a run, from `p` on one edge and `q`
     /// abreast of it on the other, one of them at its edge's end (module doc, **An overlap**).
     /// Both are followed from edge to edge while neither turns, over windows of the edges as
-    /// trimmed: the rest of the two edges, halved until the window says one thing. `D` within
-    /// `same` all over it: on to its far end. `D'` clear of zero and `D` past `same` at the
-    /// far end: they part. Two budget units a window, at most [`PIECES`] windows.
+    /// trimmed: the rest of the two edges, halved until the window says one thing
+    /// ([`Self::part`]). A rest passed over unread at an edge's end lies, enclosed, within
+    /// [`NEAR`] of `same` of it. Four budget units a window, at most [`PIECES`] windows.
     fn onward(&self, mut p: Strand<'a, 'b>, mut q: Strand<'a, 'b>, budget: &mut Budget) -> Onward {
         let (mut cuts, mut share) = (0, 1.0);
+        let rest = NEAR * self.same;
         for _ in 0..PIECES {
-            let (p_ends, q_ends) = (p.ended(), q.ended());
+            let (p_ends, q_ends) = (p.ended(rest), q.ended(rest));
             if p_ends || q_ends {
-                // Both at one vertex, or as good as: the vertex ahead of both, within reach.
+                // Both go to one vertex, and all that is left of either is within reach of it.
                 let ahead = |s: &Strand<'_, '_>| s.e.ends.get(s.ahead()).copied();
-                let left = |s: &Strand<'_, '_>| {
-                    s.e.curve
-                        .point(s.at)
-                        .distance(s.e.curve.point(s.e.end(s.ahead())))
-                };
-                if ahead(&p) == ahead(&q) && left(&p).max(left(&q)) <= self.same {
+                let vertex = p.e.curve.point(p.e.end(p.ahead()));
+                let left =
+                    |s: &Strand<'_, '_>| s.e.within(vertex, s.at, s.e.end(s.ahead()), self.same);
+                if ahead(&p) == ahead(&q) && left(&p) && left(&q) {
                     return Onward::Meets;
                 }
                 for (s, ends) in [(&mut p, p_ends), (&mut q, q_ends)] {
                     if ends {
-                        match self.turn(s) {
+                        match self.turn(s, budget) {
                             Ok(next) => *s = next,
                             Err(told) => return told,
                         }
@@ -1614,11 +1792,11 @@ impl<'a, 'b> Pair<'a, 'b> {
                 (cuts, share) = (0, 1.0);
                 continue;
             }
-            if budget.charge(2).is_err() {
+            if budget.charge(4).is_err() {
                 return Onward::Open(Why::Exhausted);
             }
             // The first's rest, or a part of it, and the second's as far as abreast of that.
-            let (p_end, q_end) = (p.e.end(p.ahead()), q.e.end(q.ahead()));
+            let (p_end, q_end) = (p.stop(), q.stop());
             let mut to = p.at + (p_end - p.at) * share;
             let over = q.e.foot_in(p.e.curve.point(to), [q.at, q_end]);
             if over.to_bits() == q_end.to_bits() {
@@ -1639,79 +1817,101 @@ impl<'a, 'b> Pair<'a, 'b> {
 
     /// Over the pieces from `p` to its edge's `to` and from `q` to `over`: whether the two
     /// part (`true`), or lie within `same` all the way (`false`); `None` where neither is told.
+    ///
+    /// The gap is read as two graphs over one `x`: `D` across the edges in the surface and `H`
+    /// along its normal. They part where either has a slope clear of zero, away from it, and at
+    /// the far end is past `same` from the whole of the other piece. They lie within `same`
+    /// where the two enclosures together do. A stretch of one piece past the other's `x`, `u`
+    /// long, is `u` further along and `u` times its slope further off.
     fn part(&self, p: Strand<'_, '_>, q: Strand<'_, '_>, to: f64, over: f64) -> Option<bool> {
         let f = Frame::new(self.surface, p.e, p.at, q.e, q.at)?;
-        let (ga, gb) = (piece(p.e, [p.at, to], f)?, piece(q.e, [q.at, over], f)?);
-        // Both go one way in the frame.
-        if (ga.up == p.up) != (gb.up == q.up) {
-            return None;
-        }
-        let w = Window::new(&ga, &gb)?;
-        let ahead = ga.up == p.up;
-        let far = if ahead { w.right.0 } else { w.left.0 };
-        let grows = clear(w.slope) && (((w.slope.lo > 0.0) == ahead) == (far.lo > 0.0));
-        if grows && clear(far) && w.apart(far) > self.same {
+        let read = |f: Frame| {
+            let (a, b) = (piece(p.e, [p.at, to], f)?, piece(q.e, [q.at, over], f)?);
+            // Both go one way in the frame.
+            if (a.up == p.up) != (b.up == q.up) {
+                return None;
+            }
+            let past = (a.left.0 - b.left.0)
+                .mag()
+                .max((a.right.0 - b.right.0).mag());
+            Some((Window::new(&a, &b)?, a.up == p.up, past))
+        };
+        let (d, ahead, u) = read(f)?;
+        let (h, _, _) = read(f.across())?;
+        let leaves = |w: &Window| {
+            let far = if ahead { w.right.0 } else { w.left.0 };
+            let grows = clear(w.slope) && (((w.slope.lo > 0.0) == ahead) == (far.lo > 0.0));
+            grows && clear(far) && w.apart(far) > self.same
+        };
+        if leaves(&d) || leaves(&h) {
             return Some(true);
         }
-        if w.all.mag() > self.same {
-            return None;
-        }
-        // Side by side in the frame's plane, and apart along its normal at the far end.
-        let height = |e: &Bound<'_>, t: f64| f.at(f.up, e.curve.point_over(Ivl::from(t)));
-        let off = round_down((height(p.e, to) - height(q.e, over)).mig() * (1.0 - FRAME));
-        Some(off > self.same)
+        let most = |w: &Window| Ivl::from(round_up(w.all.mag() + round_up(w.steep * u)));
+        let far = Vec3::new(Ivl::from(u), most(&d), most(&h)).norm().hi;
+        (round_up(far * (1.0 + FRAME)) <= self.same).then_some(false)
     }
 
-    /// The strand past the end of `s`'s edge, where every loop that passes there goes on to one
-    /// edge and the same way. It turns where the sine of the angle between the two directions
-    /// is past what the two edges' recorded accuracies leave open ([`Bound::swing`]), or they
-    /// do not go forward at all. An edge its own accuracy leaves with no direction is passed
-    /// over, as a point is.
-    fn turn(&self, s: &Strand<'a, 'b>) -> Result<Strand<'a, 'b>, Onward> {
+    /// The strand past the stop of `s`: inside its edge, or on the edge that every loop which
+    /// passes the end goes on to, the same way. Past a turn there is none
+    /// ([`Strand::joins`]).
+    ///
+    /// A turn too short to be told may be told past it: the links after it are passed while
+    /// each lies, whole, within `same` of the place, and the turn is then between what comes
+    /// before them and after. Nothing but a turn is told so. One budget unit a link.
+    fn turn(&self, s: &Strand<'a, 'b>, budget: &mut Budget) -> Result<Strand<'a, 'b>, Onward> {
         let nexts = |e: &'b Bound<'a>, i: usize| e.next.get(i).map_or(&[][..], Vec::as_slice);
-        let d = s.e.heading(s.ahead(), true);
-        let mut on: Option<(&'b Bound<'a>, usize)> = None;
-        let mut open = false;
+        let open = Err(Onward::Open(Why::Precision));
+        let at = s.stop();
+        let come = Strand { at, ..*s };
+        if at.to_bits() != s.e.end(s.ahead()).to_bits() {
+            return match come.joins(come, budget) {
+                Joins::Smooth => Ok(come),
+                Joins::Turns => Err(Onward::Turns),
+                Joins::Unsure => open,
+            };
+        }
+        let place = s.e.curve.point(at);
+        let mut on: Option<Strand<'a, 'b>> = None;
+        let mut unsure = false;
         for start in nexts(s.e, s.ahead()) {
-            let (mut id, mut i) = *start;
-            // Past the edges of no direction, at most all of them.
-            let mut left = self.edges.len();
-            let next = loop {
+            let mut link = *start;
+            let mut smooth = None;
+            for k in 0..self.edges.len() {
+                if budget.charge(1).is_err() {
+                    return Err(Onward::Open(Why::Exhausted));
+                }
+                let (id, i) = link;
                 let Some(e) = self.edge(id) else {
-                    break None;
+                    break;
                 };
-                if e.swing() < 1.0 {
-                    break Some(e);
+                let next = Strand {
+                    e,
+                    at: e.end(i),
+                    up: i == 0,
+                };
+                match come.joins(next, budget) {
+                    Joins::Turns => return Err(Onward::Turns),
+                    Joins::Smooth if k == 0 => {
+                        smooth = Some(next);
+                        break;
+                    }
+                    Joins::Smooth | Joins::Unsure => {}
                 }
-                left = left.saturating_sub(1);
                 match nexts(e, 1 - i) {
-                    [one] if left > 0 => (id, i) = *one,
-                    _ => break None,
+                    [one] if e.within(place, e.lo, e.hi, self.same) => link = *one,
+                    _ => break,
                 }
-            };
-            let Some(e) = next else {
-                open = true;
-                continue;
-            };
-            let c = e.heading(i, false);
-            let dot = d.dot(c);
-            let sine = d.cross(c).norm() / (d.norm() * c.norm());
-            let most = PARALLEL.max(round_up(s.e.swing() + e.swing()));
-            if dot.hi <= 0.0 || sine.lo > most {
-                return Err(Onward::Turns);
             }
-            open |=
-                !(dot.lo > 0.0 && sine.hi <= most) || on.is_some_and(|(o, k)| (o.id, k) != (id, i));
-            on = Some((e, i));
+            let one_way = |o: Strand<'_, '_>, n: Strand<'_, '_>| (o.e.id, o.up) == (n.e.id, n.up);
+            match smooth {
+                Some(n) if on.is_none_or(|o| one_way(o, n)) => on = Some(n),
+                _ => unsure = true,
+            }
         }
         match on {
-            Some((e, i)) if !open => Ok(Strand {
-                e,
-                at: e.end(i),
-                up: i == 0,
-            }),
-            None if !open => Err(Onward::Turns),
-            _ => Err(Onward::Open(Why::Precision)),
+            Some(next) if !unsure => Ok(next),
+            None if !unsure => Err(Onward::Turns),
+            _ => open,
         }
     }
 
@@ -1845,8 +2045,13 @@ fn param(g: &Graph<'_>, x: f64) -> f64 {
 
 /// Whether a curve's derivative is continuous inside `[lo, hi]`.
 fn smooth(c: &Curve, lo: f64, hi: f64) -> bool {
+    corners(c, lo, hi).is_empty()
+}
+
+/// The knots inside `[lo, hi]` where a curve's derivative may break.
+fn corners(c: &Curve, lo: f64, hi: f64) -> Vec<f64> {
     let Curve::Nurbs(n) = c else {
-        return true;
+        return Vec::new();
     };
     let inside: Vec<f64> = n
         .knots()
@@ -1856,7 +2061,9 @@ fn smooth(c: &Curve, lo: f64, hi: f64) -> bool {
         .collect();
     inside
         .chunk_by(|x, y| x == y)
-        .all(|same| same.len() < n.degree())
+        .filter(|same| same.len() >= n.degree())
+        .filter_map(|same| same.first().copied())
+        .collect()
 }
 
 /// The face's edges with a curve, each once, by id; `Err` the first that has no box.

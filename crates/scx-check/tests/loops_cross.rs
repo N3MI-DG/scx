@@ -611,6 +611,91 @@ fn a_turn_the_accuracy_could_excuse_is_undecided_and_never_clean() {
     }
 }
 
+/// A run is reported past ten reaches (1e-4 here) and not under, wherever the plate lies.
+#[test]
+fn an_overlap_is_longer_than_ten_reaches() {
+    for left in [0.0, 60.0] {
+        for (long, many) in [
+            (0.9e-4, 0),
+            (0.99e-4, 0),
+            (1.01e-4, 1),
+            (1.1e-4, 1),
+            (2e-4, 1),
+        ] {
+            let f = found(&spiked_from(left, long, Leaves::Straight(0.0)));
+            let what = format!("{left} {long:e}: {:?} {:?}", f.list, f.undecided);
+            assert_eq!(f.list.len(), many, "{what}");
+            // Under it the crossing search cannot tell the two edges apart, and says so.
+            assert_eq!(f.undecided.len(), 1 - many, "{what}");
+        }
+    }
+}
+
+/// A side with a vertex at y = 20, the boundary running back down it from y = 40 to there. It
+/// goes on from there by a cubic whose first handle is of no length, so it starts with no
+/// speed: `x` and `y` go as the square of its parameter.
+fn from_rest(to: [f64; 2], by: [f64; 2]) -> Brep {
+    let at = |[x, y]: [f64; 2]| [x + by[0], y + by[1]];
+    let (start, end) = ([100.0, 20.0], to);
+    let mut s = flat(&[
+        at([0.0, 0.0]),
+        at([100.0, 0.0]),
+        at([100.0, 40.0]),
+        at(start),
+        at(end),
+        at([0.0, end[1]]),
+    ]);
+    let near = [
+        end[0] + (start[0] - end[0]) / 3.0,
+        end[1] + (start[1] - end[1]) / 3.0,
+    ];
+    let c = cubic([at(start), at(start), at(near), at(end)]);
+    let on = (s.edge(c, 0.0, 1.0, 3, 4), Sense::Forward);
+    let ring = vec![
+        s.line(0, 1),
+        s.line(1, 2),
+        s.line(2, 3),
+        on,
+        s.line(4, 5),
+        s.line(5, 0),
+    ];
+    s.on(&plane(), &[ring])
+}
+
+/// An edge that starts with no speed is not over where it starts: turning there it ends the
+/// run, and going on along the side it is never passed over as if it had ended.
+#[test]
+fn an_edge_that_starts_from_rest_is_read_to_its_end() {
+    for by in [[0.0, 0.0], [1e4, -3e4]] {
+        let f = found(&from_rest([50.0, 20.0], by));
+        assert!(f.undecided.is_empty(), "{by:?}: {:?}", f.undecided);
+        assert!(
+            matches!(&f.list[..], [Finding::EdgesOverlap { length, .. }]
+                if (length.lower() - 20.0).abs() < 1e-6),
+            "{by:?}: {:?}",
+            f.list
+        );
+        // On down the side for 10, then square off it.
+        let f = found(&from_rest([100.0, 10.0], by));
+        assert!(
+            !(f.list.is_empty() && f.undecided.is_empty()),
+            "{by:?}: clean"
+        );
+    }
+}
+
+/// The answers do not turn on where the plate lies.
+#[test]
+fn a_run_reads_the_same_wherever_the_plate_lies() {
+    for left in [-1e4, -100.0, 0.0] {
+        let by = |off| spiked_from(left, 20.0, Leaves::Straight(off));
+        for off in [0.0, 1.4e-14, -5e-6] {
+            assert_eq!(overlaps(&by(off)).len(), 1, "{left} {off:e}");
+        }
+        clean(&by(-1e-4));
+    }
+}
+
 /// The controls: an edge that leaves the side by more than a reach, however slowly it starts.
 #[test]
 fn an_edge_that_leaves_the_side_it_starts_along_is_no_overlap() {

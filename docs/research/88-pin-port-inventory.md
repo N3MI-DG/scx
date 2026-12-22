@@ -143817,7 +143817,7 @@ Retries: none.
 - sampled: none. retries: none (the kind is chosen by what the test decides). slow-downs: two enclosed points an ellipse arc whose end
   moves, not measured. solidcore bugs: none.
 
-## check-overlap-1 and -2 as built (12-22): PF6521, two edges a rounding out of line lie along each other
+## check-overlap-1 to -3 as built (12-22): PF6521, two edges a rounding out of line lie along each other
 
 **The report.** The case lab's cylinder_out_of_nowhere `f1_5_f2_30_nurbs` (a round's rail on the end cap's
 far edge, the edge still whole behind it: a spike 20 mm long) read `EdgesOverlap` under Prove and clean of
@@ -143830,25 +143830,32 @@ length 20, `same` 1e-5), and then `Pair::parts` (PF1693) drops a run from a shar
 rules read clear. On Sample's body the slope of the gap is enclosed in [1.33e-16, 1.93e-16], one sign, so the
 window is monotone and `Clear`, a tangent contact; on Prove's it holds zero, so the overlap stands.
 
-**Fix (scx-check `loops.rs`), check-overlap-2.** A run is read on past each end that only one of the two edges
-has (`Pair::past`, `Pair::onward`): along the face's own boundary, both edges as trimmed, from edge to edge.
+**Fix (scx-check `loops.rs`).** A run is read on past each end that only one of the two edges has (`Pair::past`,
+`Pair::onward`): along the face's own boundary, both edges as trimmed, from edge to edge.
 
-- The boundary turns there (`Pair::turn`: the sine between the two directions, enclosed, is past twice each edge's
-  recorded accuracy over its size, 1e-9 at least; an edge no longer than that is passed over): the run ends with the edges within reach. The overlap, however
-  they lean and however large the face.
-- It goes on until a window has the gap's slope clear of zero and the gap past the reach: they part. A contact where
-  the crossing rules read the run clear and the gap changes over it by more than 64 units in the last place of the
-  coordinates; undecided at the run's end otherwise.
-- It goes on to a vertex both have: the overlap, or undecided (`Contact`) where the run is clear of zero as above.
+- *A turn* (`Strand::joins`, `Bound::lean`). An accuracy bounds an edge's place, not its tangent. So a turn is told over a
+  length: a chord of the true edge, `L` long, lies in the cone about the recorded direction that holds the piece's enclosed
+  derivative, widened by the sine `2 e / L`; the best `L` is found by halving. The boundary turns where the angle between
+  the two recorded directions is past the sum of the two sides' cones. Then the run ended with the edges within reach:
+  the overlap, however they lean and however large the face. Links that lie whole within reach of the place are passed to
+  tell a turn, never to tell that there is none.
+- *It goes on* only where the recorded directions are one to 1e-9 (`PARALLEL`). A kink the accuracies could make is
+  neither: undecided. A NURBS edge's own full knots are read as such places too.
+- *They part* where a window has the slope of the gap clear of zero and the gap past the reach, across the edges or along
+  the surface's normal. A contact where the crossing rules read the run clear and its gap changes by more than the rounding
+  of what the two curves record (`stored`: poles; origin and direction; centre, radii, axes); undecided otherwise.
+- *They stay together* over a window only where the enclosures of both gaps, and of what one piece has past the other's
+  range, are within the reach together.
+- *Both go on to one vertex*: the overlap where the run's gap is rounding only, else undecided (`Contact`).
+- An edge has ended where its enclosed rest is within a thousandth of the reach of its end: not by speed times parameter,
+  which passed over the whole of an edge that starts from rest.
 - None proved, or the pair's budget is out: undecided at the run's end.
 
-No face size and no mean rate enters. The first version asked for a mean rate across the face: a wider face cleared the
-same spike, and a second vertex on a touching circle made an overlap of the touch (t2's review, 12-22). A run with
-neither end shared (the middle piece of a circle split twice by its touch) is read on both ways by the same rule.
+No face size, no mean rate and no fixed count of roundings enters.
 
 **What it cannot tell.** A run that lies along the side by more than a rounding (1e-9 over 20 mm), goes on without a
-turn and leaves is a contact, as it is where no vertex splits it. A turn smaller than the edges' recorded accuracies
-leave open is read as none.
+turn and leaves is a contact, as it is where no vertex splits it. A boundary that goes on by an edge starting from rest is
+undecided: no window from there has a direction.
 
 **Tests.** scx-check `loops_cross`: the spike at face widths 40, 100 and 200; a plate's straight side, a round wall's
 ruling and an arc, each run back along over 0.5 to 50 mm by an edge 0 to 1e-8 out of line, straight or bent, either way;
