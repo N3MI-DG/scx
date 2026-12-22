@@ -21,7 +21,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_nurbs::Approach;
 use scx_surface::Surface;
-use scx_surface::blend::{Blend, RailSpan, Spine, Support, rail_curve_closed};
+use scx_surface::blend::{Blend, RailSpan, RolledOff, Spine, Support, rail_curve_closed};
 
 use crate::TraceError;
 use crate::chain::curve_of;
@@ -53,7 +53,8 @@ impl JoinedRun {
 /// `links` in order (each across the vertex the one before ends at), to spine parameter
 /// `to`'s first (the module docs). The joined run may run on past that end ([`super::past_end`])
 /// as far as `to`'s second, the last link's own run's limit read on the joined spine (row
-/// PF2544), as its own run may past its own end. `None` where the group is not one smooth spine
+/// PF2544), as its own run may past its own end. Each link's stretch is led as the link's own
+/// run is ([`led_along`]): `links` gives each one's supports, in `first`'s order. `None` where the group is not one smooth spine
 /// ([`super::join_link`]), `first` is a closed form's run, closes at an end, or is on a
 /// spine joined already, or the march does not reach `to`: its faces are then built each on its
 /// own net, as before.
@@ -66,7 +67,7 @@ pub(crate) fn joined_run(
     body: &Brep,
     first: &Run,
     end: usize,
-    links: &[EdgeId],
+    links: &[(EdgeId, [&Support; 2])],
     to: impl Fn(&JoinedRun) -> Option<(f64, f64)>,
     size: f64,
     tol: f64,
@@ -85,7 +86,7 @@ fn march_joined(
     body: &Brep,
     first: &Run,
     end: usize,
-    links: &[EdgeId],
+    links: &[(EdgeId, [&Support; 2])],
     to: impl Fn(&JoinedRun) -> Option<(f64, f64)>,
     size: f64,
     tol: f64,
@@ -110,7 +111,7 @@ fn march_joined(
     let mut maps = Vec::with_capacity(links.len());
     // the faces whose own seam a joint is on (row PF2703): the rails cross it there
     let mut at_seam = [false; 2];
-    for &next in links {
+    for &(next, _) in links {
         let shared = body
             .edge(link)
             .ok_or(TraceError::NoEdge { edge: link })?
@@ -187,11 +188,21 @@ fn march_joined(
                 Support::standing_for(surface, s.side(), s.rail().clone(), Arc::new(a.clone()))
             }
             None => Support::new(surface, s.side(), s.rail().clone()),
-        }
-        .led_by_all(s.leads().to_vec());
+        };
         *slot = Some((axis, l));
     }
     let at_seam = unrolled.iter().any(Option::is_some);
+    let each = supports.iter_mut().zip(first.blend.supports()).enumerate();
+    for (j, (s, own)) in each {
+        let later: Vec<_> = (out.maps.iter().copied())
+            .zip(links.iter().filter_map(|(_, x)| x.get(j)))
+            .map(|(map, x)| (map, x.leads()))
+            .collect();
+        let Some(leads) = led_along(own.leads(), &later, end == 1) else {
+            return Ok(None);
+        };
+        *s = s.clone().led_only_by(leads);
+    }
     let blend = Blend::new(supports, spine, first.blend.size(), first.blend.section())
         .map_err(|cause| TraceError::Blend { cause })?;
     // a support unrolled across its seam is no longer the face's surface ruled past its domain
@@ -312,6 +323,88 @@ fn march_joined(
     Ok(Some(out))
 }
 
+/// `lead` read on the joined spine, whose parameter at the link's own `u` is
+/// `joint + (u - at) / scale`.
+fn read_along(lead: &RolledOff, map: (f64, f64, f64)) -> RolledOff {
+    let (joint, at, scale) = map;
+    let t = |u: f64| joint + (u - at) / scale;
+    RolledOff {
+        past: lead.past.map(|(u, after)| (t(u), after == (scale > 0.0))),
+        vertex: lead
+            .vertex
+            .map(|v| scx_surface::blend::SeamVertex { t: t(v.t), ..v }),
+        before: (lead.before.as_deref()).map(|b| Arc::new(read_along(b, map))),
+        ..lead.clone()
+    }
+}
+
+/// The leads of one support along a joined run (row `PF1992`): `own`, the first link's, on its
+/// stretch and each later link's past its joint, `later` its map ([`JoinedRun`]) and leads in
+/// order, the links run up the spine where `up`. The groove block's second top is reached from
+/// the groove over the second round, and from the round's link over the round alone: with the
+/// first link's leads all along, the groove's stations were measured with no leg on the groove
+/// (6e-4 long at 0.5). `None` where the leads' holds ([`RolledOff::past`], one bound each) do
+/// not say it: a link led before one that is not, but for the first.
+fn led_along(
+    own: &[RolledOff],
+    later: &[((f64, f64, f64), &[RolledOff])],
+    up: bool,
+) -> Option<Vec<RolledOff>> {
+    if own.is_empty() && later.iter().all(|(_, l)| l.is_empty()) {
+        return Some(Vec::new());
+    }
+    let beyond = |t: f64, joint: f64| if up { t > joint } else { t < joint };
+    // the farthest link's first: a station takes the first lead that holds there
+    let mut out = Vec::new();
+    // whether the link after the one read is led at every station of its stretch
+    let mut next_whole = true;
+    for ((joint, at, scale), leads) in later.iter().rev() {
+        let mut whole = false;
+        let mut mine = Vec::new();
+        for lead in leads.iter().map(|l| read_along(l, (*joint, *at, *scale))) {
+            let past = match lead.past {
+                None => (*joint, up),
+                Some((t, after)) if after == up => (if beyond(t, *joint) { t } else { *joint }, up),
+                // one past the end the link is joined at: on no station of its stretch
+                Some((t, _)) if !beyond(t, *joint) => continue,
+                Some(_) => return None,
+            };
+            whole |= !beyond(past.0, *joint);
+            mine.push(RolledOff {
+                past: Some(past),
+                ..lead
+            });
+        }
+        if !next_whole && !mine.is_empty() {
+            return None;
+        }
+        out.append(&mut mine);
+        next_whole = whole;
+    }
+    let Some(&((joint, ..), _)) = later.first() else {
+        return Some(own.to_vec());
+    };
+    for lead in own {
+        let past = match lead.past {
+            // the next link's own leads come first past the joint
+            None if next_whole => None,
+            None => Some((joint, !up)),
+            Some((t, after)) if after == up => {
+                if beyond(joint, t) {
+                    return None;
+                }
+                continue;
+            }
+            kept => kept,
+        };
+        out.push(RolledOff {
+            past,
+            ..lead.clone()
+        });
+    }
+    Some(out)
+}
+
 /// Whether an edge with `face` on both sides (its seam) ends at `v`.
 fn on_own_seam(body: &Brep, v: VertexId, face: FaceId) -> bool {
     body.vertex(v).is_some_and(|x| {
@@ -320,4 +413,67 @@ fn on_own_seam(body: &Brep, v: VertexId, face: FaceId) -> bool {
             matches!((fs.next(), fs.next(), fs.next()), (Some(a), Some(b), None) if a == b && a == face)
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use scx_curve::{Curve, Line};
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::vector2d::Point2;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_surface::Plane;
+
+    /// A lead told by its seed, holding past `past`.
+    fn lead(id: f64, past: Option<(f64, bool)>) -> RolledOff {
+        RolledOff {
+            surface: Arc::new(Surface::Plane(Plane::new(Frame::WORLD))),
+            seam: Curve::Line(Line::new(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0)).unwrap()),
+            span: [0.0, 1.0],
+            fin: Sense::Forward,
+            seed: Point2::new(id, 0.0),
+            past,
+            vertex: None,
+            before: None,
+        }
+    }
+
+    /// The seed of the lead that holds at `t`, 0 where none does.
+    fn at(leads: &[RolledOff], t: f64) -> f64 {
+        leads.iter().find(|l| l.holds(t)).map_or(0.0, |l| l.seed.x)
+    }
+
+    /// Row PF1992: each stretch of a joined run is led by its own link's leads, up the spine
+    /// and down it, a later link's own parameter running with the spine or against it.
+    #[test]
+    fn each_stretch_is_led_as_its_own_link() {
+        let (one, two, three) = ([lead(1.0, None)], [lead(2.0, None)], [lead(3.0, None)]);
+        for (up, dir) in [(true, 1.0), (false, -1.0)] {
+            let (a, b) = ((5.0 * dir, 0.0, 1.0), (9.0 * dir, 4.0, -2.0));
+            let read = |own: &[RolledOff], later: &[((f64, f64, f64), &[RolledOff])]| {
+                led_along(own, later, up).map(|l| [2.0, 7.0, 11.0].map(|t| at(&l, t * dir)))
+            };
+            let all = read(&one, &[(a, &two), (b, &three)]);
+            assert_eq!(all, Some([1.0, 2.0, 3.0]), "up {up}");
+            assert_eq!(read(&one, &[(a, &[])]), Some([1.0, 0.0, 0.0]), "up {up}");
+            assert_eq!(read(&[], &[(a, &two)]), Some([0.0, 2.0, 2.0]), "up {up}");
+            assert_eq!(read(&[], &[(a, &[]), (b, &[])]), Some([0.0; 3]), "up {up}");
+            // led in the middle alone: no one bound says it
+            assert_eq!(read(&[], &[(a, &two), (b, &[])]), None, "up {up}");
+            // the first link's lead past the joint gives way to the next link's own faces
+            let past = [lead(4.0, Some((5.0 * dir, up)))];
+            assert_eq!(read(&past, &[(a, &[])]), Some([0.0; 3]), "up {up}");
+            // the last link's past its far end, its own parameter 1 at 10.5 against the spine
+            let far = [lead(5.0, Some((1.0, false)))];
+            let (map, want) = if up {
+                (b, 5.0)
+            } else {
+                ((-9.0, 4.0, 2.0), 5.0)
+            };
+            let got = read(&[], &[(a, &[]), (map, &far)]);
+            assert_eq!(got, Some([0.0, 0.0, 5.0]), "up {up}");
+        }
+    }
 }

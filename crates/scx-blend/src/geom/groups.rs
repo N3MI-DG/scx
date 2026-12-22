@@ -742,7 +742,13 @@ fn group(
     let links: Vec<_> = path
         .iter()
         .skip(1)
-        .filter_map(|m| items.get(m.item).map(|it| it.run.edge()))
+        .filter_map(|m| {
+            let run = &items.get(m.item)?.run;
+            // its supports in the first member's order
+            let [a, b] = run.blend().supports();
+            let turned = run.faces() != m0.run.faces();
+            Some((run.edge(), if turned { [b, a] } else { [a, b] }))
+        })
         .collect();
     let k = path.len() - 1;
     // the march runs to the last member's far end, its own span's
