@@ -94,6 +94,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
 use scx_num::math::EFF_ZERO;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
@@ -106,7 +107,7 @@ use scx_ssi::general::{CurveBound, Implicit, OnSurface as TracedOn};
 use scx_surface::blend::{
     Blend, BlendNet, ExactRound, Leader, LuneClip, LuneClipError, LuneSide, NetError, NetFit,
     RailError, Section, SpanEnd, Spine, StationError, StationSides, Support, ValleyLune,
-    span_lifted,
+    move_lifted, span_lifted,
 };
 use scx_surface::{
     Aim, BlendSurface, Closed, Contact, CurveKind, CurveSurfaceHit, Definition, GapError, NetProof,
@@ -5385,6 +5386,74 @@ impl NetFeet {
     }
 }
 
+/// `rail`, a pcurve on the procedural support `s`, with each control point past a side of the
+/// support's net moved onto that side, and a bound on how far any of its points moved in model
+/// space ([`move_lifted`]). `None` where there is nothing to move, or the rail runs past the
+/// side by more than `zone`: that is a rail continued off the net, kept as it is for the
+/// reader to refuse.
+///
+/// A rail that ends on its support's side is traced there, so its foot is the side's to the
+/// trace's rounding only (a wrapped wall's rim at `v = 0.2`, met at `0.2 + 6e-15`, PF5044).
+/// The net ends at the side: a face bounded by the rail as traced would have no net under its
+/// last strip. The curve is a mean of its control points with weights that are not negative
+/// and sum to one, so it moves by no more than the farthest of them, and with them all on the
+/// net it is on the net.
+///
+/// Only a procedural support's: its definition runs on past the net it is read through, where
+/// a NURBS support ends at its knots and the face's box is cut there. A direction the net
+/// covers a whole period of has no side.
+// perf: one pass over the control points per rail on a procedural support, and one enclosure of
+// the support's partials where one is past a side.
+fn held_to_net(
+    rail: &Curve2,
+    s: &Surface,
+    zone: f64,
+    budget: &mut Budget,
+) -> Result<Option<(Curve2, f64)>, GeomError> {
+    let (Curve2::Nurbs(n), Surface::Procedural(p)) = (rail, s) else {
+        return Ok(None);
+    };
+    if n.weights().is_some_and(|w| !w.iter().all(|&w| w > 0.0)) {
+        return Ok(None);
+    }
+    let (have, dom) = (p.net().domain(), s.domain());
+    let side = |e: Extent1d, d: ParamDomain| match d {
+        ParamDomain::Periodic { period, .. } if e.length() >= period => None,
+        _ => Some(e),
+    };
+    let sides = [
+        side(have.x_interval(), dom.u),
+        side(have.y_interval(), dom.v),
+    ];
+    let mut points = n.points().to_vec();
+    let mut by = [0.0_f64; 2];
+    let mut hull = [None::<Ivl>; 2];
+    for q in &mut points {
+        for (((x, e), b), h) in q.iter_mut().zip(sides).zip(&mut by).zip(&mut hull) {
+            *h = Some(h.map_or(Ivl::from(*x), |h| h.hull(Ivl::from(*x))));
+            if let Some(e) = e {
+                let on = x.clamp(e.min(), e.max());
+                *b = b.max((Ivl::from(*x) - Ivl::from(on)).mag());
+                *x = on;
+            }
+        }
+    }
+    let [Some(u), Some(v)] = hull else {
+        return Ok(None);
+    };
+    if by == [0.0; 2] {
+        return Ok(None);
+    }
+    let moved = move_lifted(s, [u, v], by, budget)?.filter(|&m| m <= zone);
+    let Some(moved) = moved else {
+        return Ok(None);
+    };
+    let weights = n.weights().map(<[f64]>::to_vec);
+    Ok(NurbsCurve::new(n.knot_vector().clone(), points, weights)
+        .ok()
+        .map(|c| (Curve2::Nurbs(Arc::new(c)), moved)))
+}
+
 /// The `k`th of `x`, 0 past its end.
 fn at4(x: [f64; 4], k: usize) -> f64 {
     x.get(k).copied().unwrap_or(0.0)
@@ -5787,6 +5856,9 @@ impl Ctx<'_> {
             None => None,
         };
         let rail = on_knots.as_ref().unwrap_or_else(|| s.rail());
+        let zone = self.res.zone().mm();
+        let held = held_to_net(rail, s.surface(), zone, budget)?;
+        let (rail, moved) = held.as_ref().map_or((rail, 0.0), |(c, by)| (c, *by));
         let Some(traced) = traced else {
             return Ok((rail.clone(), false, None));
         };
@@ -5805,7 +5877,10 @@ impl Ctx<'_> {
             && !matches!(self.proofs, Proofs::Prove)
             && let Some(gap) = sampled_gap(s.surface(), rail, curve, over, reach)
         {
-            return Ok((rail.clone(), false, Some((TOL_GAP_GAIN * gap).max(first))));
+            // the read is at stations, so what [`held_to_net`] moved the rail by is owed
+            // beside it; the certified gaps below are of the rail as moved, and hold it
+            let bound = (TOL_GAP_GAIN * gap).max(first) + moved;
+            return Ok((rail.clone(), false, Some(bound)));
         }
         // perf: a rail traced past the tolerance is asked against the tolerance first, so a
         // rail that lies on its support within it records the tolerance, not the net's

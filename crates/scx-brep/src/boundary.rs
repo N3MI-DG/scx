@@ -582,6 +582,7 @@ impl Tree {
                         PARTS
                     };
                     let mut cut = Vec::new();
+                    let hold = control_box(curve);
                     for (a, b) in parts(interval.min(), interval.max(), n) {
                         let mut left = SPLIT_BUDGET;
                         enclosed(curve, a, b, SPLITS, &mut left, &mut cut)?;
@@ -592,7 +593,7 @@ impl Tree {
                     for (a, b, bx) in cut {
                         pieces.push(Piece {
                             start: at(curve, if rev { b } else { a })?,
-                            bx,
+                            bx: hold.and_then(|h| bx.intersect(h)).unwrap_or(bx),
                             src: Src::Part {
                                 lp: li as u32,
                                 us: ui as u32,
@@ -1400,7 +1401,12 @@ fn pcurve(rec: &FaceRecord, lp: u32, us: u32) -> Option<&Curve2> {
 fn use_ends(u: &EdgeUse) -> Option<(P, P)> {
     match &u.geom {
         UseGeom::Pcurve { curve, interval } => {
-            let (lo, hi) = (at(curve, interval.min())?, at(curve, interval.max())?);
+            // the ends are the curve's, so in its control points' box, which has none of the
+            // rounding of an evaluation in intervals: a rail that ends on its surface's side
+            // ends there and not a rounding past it (PF5098)
+            let hold = control_box(curve);
+            let end = |t: f64| at(curve, t).map(|p| hold.map_or(p, |h| met(p, h)));
+            let (lo, hi) = (end(interval.min())?, end(interval.max())?);
             Some(if u.sense == Sense::Reversed {
                 (hi, lo)
             } else {
@@ -1446,6 +1452,34 @@ fn enclosed(
     *left -= 1;
     enclosed(curve, a, m, depth - 1, left, out)?;
     enclosed(curve, m, b, depth - 1, left, out)
+}
+
+/// The box of a NURBS pcurve's control points, exact: with weights above zero the whole curve
+/// is in it. `None` for any other curve.
+// perf: one pass over the control points, twice per NURBS use of a face's boundary.
+fn control_box(curve: &Curve2) -> Option<Extent2d> {
+    let Curve2::Nurbs(n) = curve else {
+        return None;
+    };
+    if n.weights().is_some_and(|w| !w.iter().all(|&w| w > 0.0)) {
+        return None;
+    }
+    n.points()
+        .iter()
+        .map(|&[u, v]| Extent2d::from_bounds(u, v, u, v))
+        .reduce(|a, b| Some(a?.union(b?)))?
+}
+
+/// `p` met with the box `h`, both holding one exact point.
+fn met(p: P, h: Extent2d) -> P {
+    let meet = |p: Ivl, lo: f64, hi: f64| {
+        let (a, b) = (p.lo.max(lo), p.hi.min(hi));
+        if a <= b { Ivl::new(a, b) } else { p }
+    };
+    Point2::new(
+        meet(p.x, h.min().x, h.max().x),
+        meet(p.y, h.min().y, h.max().y),
+    )
 }
 
 fn at(curve: &Curve2, t: f64) -> Option<P> {
