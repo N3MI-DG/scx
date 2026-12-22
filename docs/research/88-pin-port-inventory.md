@@ -142548,3 +142548,24 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
   mesh record by label; it holds no geometry and stays there.
 - tests: `tests/qualify.rs`: the pin's seven but for `mesh_facet_edges` and the volume's, and the inputs above.
 - sampled: none. retries: none. slow-downs: none (new entries, not measured).
+
+### PF6411 as built (12-22): midsurface walls that meet at any angle (#32890)
+
+- Pin 54472e42f5, `surface/mid_joint.rs` and `solidcore-ops/mid_joint.rs`, whole:
+  - `sides_along` -> `scx_bodyq::polygon_sides_along` (`Along` -> `SideLine`; `scx_bodyq::sides_along` was taken).
+    Parallel is read as the module reads it, over the side's own length and within the caller's slack, not at the half
+    degree: a side drifting more than the slack over its length is along nothing.
+  - `sides_on_line` -> `polygon_sides_on_line`, within the coincidence given.
+  - `EdgeMove` -> `Moved`: new `Folds`, `Collapsed`, `Crosses`; `NotParallel` stays `EdgeNotParallel` and
+    `NeighbourParallel`. `crossed` -> `mid_joint::crossed`.
+  - `PlanesAngle::parallel`: parallel over the reach, exactly when `planes_meeting` answers `Parallel`.
+  - `corner_count` not needed (no cap, no copy).
+- Changed answers of `move_edge_onto_line`: a side beside one of no length was refused (`NoDirection`) and is now
+  `Collapsed`; a move that folds the outline or carries it across itself gave that outline and is now `Folds` or
+  `Crosses`.
+- Not changed: an edge off the line's direction by more than coincidence over its own length is `EdgeNotParallel`,
+  where the pin moves it up to half a degree off (a wall drafted by a fraction of a degree along the joint).
+- The sequence (which edge goes to which wall or closing face, waiting moves, notes) is SolidCraft's `join_flat`, not
+  the kernel's; tests/mid_walls.rs drives the helpers in that order.
+- No proof modes: plain arithmetic on corners, the same under Prove and Sample. sampled: none. retries: none.
+- Tests: tests/mid_walls.rs (the pin's unit tests, and SolidCraft's walls to closed forms).
