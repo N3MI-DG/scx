@@ -4,7 +4,8 @@ Compile a validated graph once with `Evaluator::new`. The plan shares each
 reachable node within its coordinate frame. Keep the provider alive while
 using the plan. References are resolved afresh for each sample. Gradients
 are spatial derivatives in the parent frame, with `Unknown` at ambiguous
-Boolean ties and primitive singularities. No parameter derivatives are inferred.
+Boolean ties and primitive singularities. For derivatives with respect to selected constants, use the separate
+[study API](PARAMETER.md).
 
 Use `batch_with_budget(&points, &mut budget, &stop)` for self-contained
 fields with SCX `Point3` inputs. A single point runs scalar. Full eight-point

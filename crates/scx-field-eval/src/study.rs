@@ -2,6 +2,8 @@
 //! Reuse a compiled graph for families of designs.
 use super::{Error, Evaluator, Graph, Id, Instruction, Node, Provider, Scalar};
 use std::collections::BTreeSet;
+mod derivative;
+use derivative::Activity;
 
 /// Fixed graph topology with caller-selected scalar constants. Each update
 /// writes through to the portable definition and every compiled instance.
@@ -9,6 +11,7 @@ pub struct Study<'a> {
     graph: Graph,
     plan: Evaluator<'a>,
     parameters: Vec<(Id, Vec<usize>)>,
+    activity: Vec<Activity>,
 }
 
 impl<'a> Study<'a> {
@@ -35,10 +38,12 @@ impl<'a> Study<'a> {
             }
             parameters.push((id, occurrences));
         }
+        let activity = derivative::dependencies(&plan, &parameters)?;
         Ok(Self {
             graph,
             plan,
             parameters,
+            activity,
         })
     }
     /// Replace the entire parameter vector in declaration order. Invalid input
