@@ -947,6 +947,21 @@ impl ShapeCheck {
         zero(&cy, &dz, &cz, &dy) && zero(&cz, &dx, &cx, &dz) && zero(&cx, &dy, &cy, &dx)
     }
 
+    /// Whether the limit radius at the straight stop at end `end`
+    /// ([`stops_straight`](Self::stops_straight)) is proved below `tol`: `3 |A'|^3 /
+    /// (w^2 |A' x A'''|)` on [`EndJet`], as [`limit_start`](Self::limit_start) reads it.
+    fn tight_stop(&self, end: usize, tol: f64) -> bool {
+        let Some(jet) = EndJet::of(&self.curve, end) else {
+            return false;
+        };
+        let [_, a1, _, a3, ..] = jet.a;
+        let w = jet.w.first().copied().unwrap_or_else(|| Ivl::from(1.0));
+        let len = |v: Vec3<Ivl>| dot(v, v).sqrt();
+        let bend = len(a1);
+        (Ivl::from(3.0) * bend * bend * bend - Ivl::from(tol) * w * w * len(cross_ivl(a1, a3))).hi
+            < 0.0
+    }
+
     /// How far from the straight stop at end `end` ([`stops_straight`](Self::stops_straight))
     /// the radius is proved at least `tol`, from the end itself out: nothing is passed over
     /// unproved. At most the first span. `None` where no first piece is proved (the limit radius
@@ -2707,8 +2722,8 @@ mod tests {
 
     /// Row `PF6392`: an end is read as a regular curve slowed to a stop only where
     /// `C'' x C''' = 0`. There the curve passes on its limit radius, above the tolerance
-    /// (`k = 0.5`), in both modes, and not below it (`k = 1000`), which the sampled search may
-    /// miss (row `PF6634`). The tolerance is the check's own. With a cubic term across the
+    /// (`k = 0.5`), in both modes, and not below it (`k = 200`, `1000`), whose limit the sampled
+    /// search cannot answer and the sampled arm reads by itself (row `PF6634`). The tolerance is the check's own. With a cubic term across the
     /// tangent the stop is a cusp, however small the term and whatever the fourth-order term:
     /// it is not read so. Inside the pin's zero (`1e-12`) the term is taken for rounding, as
     /// `PF2421` records, and what is passed over is under `1e-12` of the span. Moved, reversed,
@@ -2752,6 +2767,7 @@ mod tests {
                     (0.0, -0.5),
                     (1e-15, 0.5),
                     (-1e-15, 0.5),
+                    (0.0, 200.0),
                     (0.0, 1000.0),
                     (1e-10, 0.5),
                     (-1e-10, 0.5),
@@ -2774,9 +2790,11 @@ mod tests {
                     }
                     let (v, _) = verdict_in(&check, Proofs::Prove);
                     if k.abs() > 1.0 {
-                        let radius = ShapeTest::Radius;
-                        let tight = matches!(v, ShapeVerdict::Fails { test, .. } if test == radius);
-                        assert!(tight, "{s:?}: {v:?}");
+                        let test = ShapeTest::Radius;
+                        let at = if reversed { form.long } else { 0.0 };
+                        let tight = ShapeVerdict::Fails { test, at };
+                        assert_eq!(v, tight, "{s:?}");
+                        assert_eq!(verdict_in(&check, Proofs::Sample).0, tight, "sampled {s:?}");
                         // nothing is passed over beside it
                         let mut budget = Budget::new(1_000);
                         let past = check.proved_from_stop(end, tol, &mut budget, &Stop::new());
