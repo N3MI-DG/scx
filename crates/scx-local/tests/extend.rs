@@ -21,7 +21,7 @@ use common::{
     procedural_sheet, rel, round_blend, total_area, with_cx,
 };
 use scx_brep::op::Done;
-use scx_brep::{Brep, EdgeId, EdgeShape, Entity};
+use scx_brep::{Brep, EdgeId, EdgeShape};
 use scx_check::Class;
 use scx_local::{
     Continuation, ExtendRefusal, ExtendUnsupported, Extended, LocalCause, LocalError, LocalRefusal,
