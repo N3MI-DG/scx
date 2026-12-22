@@ -141904,16 +141904,18 @@ or new external dependency; determinism by plain f64 and `fmath`.
   refused at the pole.
 - A pole within the reach of one wall only is on that wall, as before. Its rim is the chart's form, or the near
   meridian with its certified gap on the use, up to the wall's distance from the pole.
-- Limits in zones, volume within 1e-9 of the closed form; the pin (784a872481) about z, it refuses or spoils all but
-  [-0.5, 100] about y:
-  | strip | about z | about y | pin about z |
+- Limits in zones, volume within 1e-9 of the closed form; the pin (54472e42f5, fixes on) on the same strips:
+  | strip | scx, both frames | pin about z | pin about y |
   |---|---|---|---|
-  | [-1, 1], [-1, 0.99], [-0.99, 1] | two caps | two caps | right |
-  | [-0.99, 0.99], [-0.51, 0.51] | two caps | two caps | loses a cap |
-  | [-0.5, 3], [0.2, 1.7] | two caps | two caps | right |
-  | [-3, 0.5], [-1.7, -0.2] | two caps | two caps | refused |
-  | [-0.5, 100] | two caps | two caps | right |
-  | [-0.3, 0.8], [-0.8, 0.3] | refused at the pole | refused at the pole | loses a cap |
+  | [-1, 1], [-1, 0.99], [-0.99, 1] | two caps | right | refused |
+  | [-0.99, 0.99], [-0.51, 0.51] | two caps | loses a cap | refused |
+  | [-0.5, 3], [-0.7, 3], [-0.99, 3] | two caps | right | refused |
+  | [-3, 0.5] | two caps | refused | refused |
+  | [0, 1.5], [0.2, 1.7] | two caps | right | invalid, 2.3e-5 off |
+  | [-1.7, -0.2] | two caps | refused | invalid, 2.6e-5 off |
+  | [0.7, 2.2] | two caps | refused | invalid, 2.3e-5 off |
+  | [-0.5, 100], [-100, 0.5] | two caps | right | right |
+  | [-0.3, 0.8], [-0.8, 0.3], [-0.5, 0.6] | refused at the pole | loses a cap | refused |
 - The full check passes [-1, 1], [0, 1.5], [-0.5, 100], [-100, 0.5], [-0.7, 3] and [-0.99, 3] in both frames, and
   [-1, 0.99] about z. On the narrower ones it reads the caps as touching or undecided (PF6524, an ignored test).
   Before, [-0.7, 3], [-0.99, 3] and [-100, 0.5] were built with a rim reading `TrimShape::Sharp`.
