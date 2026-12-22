@@ -277,7 +277,7 @@ point round_both_nurbs
 
 point chamfer_both
   note All 64 edges chamfered 1: both refuse (scx blend_corner, the pin BlendFailed); expected to build.
-  row PF5994
+  row PF5993
   mode sample
   param blend chamfer
   param edges both
