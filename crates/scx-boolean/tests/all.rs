@@ -137,6 +137,7 @@ mod sc_repin_c18_booleans;
 mod sc_repin_c24_pole_touch;
 mod sc_repin_c25_two_regions;
 mod sc_sheet_cuts;
+mod sc_smlib_ops_boolean;
 mod scaled_trace;
 mod seam_drill;
 mod seam_ends_on_cut;
