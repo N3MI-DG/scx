@@ -147878,3 +147878,34 @@ alone, and a round end meets the notch's walls tangent.
   a slot's wall of 8 uses, cleared, the same as when rows were left out (5.3 to 7.1), against 0.015 ms for the sampled
   reading; 0.02 to 0.56 ms for the controls that are wraps, refused.
 - sampled: no new site; the overturning is proved, the first reading sampled as before. retries: none. splits: none.
+
+
+
+## PF6586 as built (12-22): the rounds of a cone's rim and of a flat's outline on it meet in a sharp line
+
+- Case: the cone of radius 100 to 50 over 100, cut by the upright flat y = d, its top rim and the flat's outline rounded
+  together (SolidCraft #26813's body at d = 50, where the flat touches the rim at one point). The pin rolls the ball over
+  the touch and refuses the sizes beside it (docs/12 `pin-round-at-a-cone-rim-s-touch-rolled`). Decision D97: rounds that
+  run into each other are each cut where they meet, at the exact touch too.
+- `scx_blend::cone_flat::first`: the body less what each round takes off alone, decided in closed form from the cone, the
+  planes and the sizes. Asked before `touching_faces::first` (PF2208), which keeps the asks this one does not take.
+- The rounds touch the cone along their rails, stated to the Boolean (`Fact::TangentAlong`, now against a cone too:
+  `scx_boolean::tangent_ball`): the ball of the round's definition meets the cone at the rail alone, proved. The net is read
+  as near that definition as its sampled distance says, so the pair owes `Owed::TangentContact`.
+- Where the two rails cross on the cone (`contact::on_rails`): an edge that bounds the support of a stated contact can meet
+  the round only on its rails, so stage 2 solves the crossing of the two curves, seen along the support's normal or axis.
+  It read the edge against the round's net before. A net 6e-7 off its cone crosses the edge up to 2.4e-3 from the rail, so
+  the rail's own span ended at no merged point (`LooseSpan`): 12 of the 20 whole rounds at the touch were refused in Sample.
+  A rail is used only once proved to lie on its support; a false fact is refused by stage 2 as before.
+- PF6453 has the same kind of node between two tori, inside one surface pair: scx-ssi places it there. Here the node lies on
+  edges of both operands, and stage 2 names it. One size needs PF6453's: d 49 at round 5 under Prove is refused
+  (`SsiPair` Torus/Procedural, `Unresolved` beside the node).
+- Truth: an integral with no net or Boolean in it, at each height and depth the width left by the balls that fit between the
+  cone and the flat, or the rim's round where less. Faces: 6, or 7 inside the touch where the rim's round meets the flat below
+  the top of the outline's round and parts it.
+- Tests: scx-blend `touching_flat.rs` (rounds 1 to 20 at the touch; d 49 to 51 at rounds 2, 5, 10; a slot, a bar, a pocket),
+  `cone_contact.rs` (the contact, on wrong cones too); scx-boolean `given.rs`
+  `a_tangent_fact_on_an_edge_off_the_face_is_refused` (a rail that is seen as a point).
+- sampled: `Owed::TangentContact` at the cone contact, pending. retries: none. slow-downs: two rounds on plain bodies and
+  four Booleans where the pin's roll takes one Boolean and one blend; one edge-surface test per stated tangent contact, for
+  every caller of `boolean_given` that states one. Not measured.

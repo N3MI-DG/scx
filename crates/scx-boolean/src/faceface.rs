@@ -6833,6 +6833,26 @@ fn pairs<'o>(
                 }
                 _ => crate::tangent_along::Contact::TANGENT,
             };
+            // a cone's round (row PF6586): proved from its definition, not its net's rows
+            if let (Surface::Cone(cone), crate::Fact::TangentAlong { order: 1, .. }) = (plane, fact)
+            {
+                let round = match side {
+                    Side::A => face_a,
+                    Side::B => face_b,
+                };
+                match crate::tangent_ball::meets_along(cone, round.surface(), reach) {
+                    crate::tangent_ball::Contact::Proved => {}
+                    crate::tangent_ball::Contact::Estimated => {
+                        out.sampled.push(([fa, fb], Owed::TangentContact));
+                    }
+                    crate::tangent_ball::Contact::NoProof => {
+                        return Err(BooleanError::Unsupported(BooleanUnsupported::TangentFact {
+                            fact,
+                        }));
+                    }
+                }
+                continue;
+            }
             let met = read.map_or(crate::tangent_along::Tangent::NoProof, |read| {
                 crate::tangent_along::meets_along(plane, plane_uv, &read, reach, contact)
             });

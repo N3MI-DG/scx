@@ -2967,9 +2967,14 @@ fn blend_picked_once(
     let opts = honoured.as_ref().unwrap_or(opts);
     // rounds whose chain passes a vertex where two plane faces only touch: the round between
     // those faces cut first, then the chain on what it left (row `PF2082`, pin #26813)
-    let made = match crate::touching_faces::first(body, asks, opts, cx)? {
+    // the rounds of a cone's rim and a flat's outline on it that run into each other, touch or
+    // not: each cut where it meets the other (row PF6586, decided from the geometry)
+    let made = match crate::cone_flat::first(body, asks, opts, cx)? {
         Some(made) => made,
-        None => blend_rims(body, asks, opts, cx)?,
+        None => match crate::touching_faces::first(body, asks, opts, cx)? {
+            Some(made) => made,
+            None => blend_rims(body, asks, opts, cx)?,
+        },
     };
     let mut made = fins_noted(body, asks, made, cx)?;
     let noted = cx.scratch.take_warnings(warned);
