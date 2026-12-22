@@ -53,12 +53,15 @@
 //! bottom and the top. The exceptions are the pin's too: a stretch's end inside the face (a
 //! curved face grazed: its ends are hits), and where the ray passes over one of the face's
 //! edges onto another face it lies along (a rim grazed, coplanar faces). The pin's seam and
-//! pole ends are not told apart here: an end on a seam is on the boundary.
+//! pole ends are not told apart here: an end on a seam is on the boundary. An end the face's
+//! loops cannot place is [`BodyqUnsupported::RayUndecided`] naming the face.
 
 use core::f64::consts::PI;
 use std::collections::BTreeSet;
 
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Entity, EntityKind, Face, UvSide, Vertex, VertexId};
+use scx_brep::{
+    Brep, Edge, EdgeId, EdgeShape, Entity, EntityKind, Face, FaceId, UvSide, Vertex, VertexId,
+};
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -283,7 +286,7 @@ fn face_hits(
                     continue;
                 }
                 let foot = face_foot(face, ray.at(end), budget, stop)?;
-                if foot.side == Some(UvSide::Inside) && foot.distance <= reach {
+                if foot.distance <= reach && stretch_ends_inside(face.id(), foot.side)? {
                     out.push(RayPicked {
                         entity,
                         depth: end,
@@ -343,6 +346,16 @@ fn face_hits(
         });
     }
     Ok(())
+}
+
+/// Whether a stretch of the ray along `face` that ends on `side` of its loops ends inside it,
+/// which is a hit: an end on the boundary is none.
+/// [`RayUndecided`](BodyqUnsupported::RayUndecided) where the loops could not place the end.
+fn stretch_ends_inside(face: FaceId, side: Option<UvSide>) -> Result<bool, BodyqError> {
+    side.map(|s| s == UvSide::Inside)
+        .ok_or(BodyqError::Unsupported(BodyqUnsupported::RayUndecided {
+            at: Entity::Face(face),
+        }))
 }
 
 /// Where the ray meets `face`'s surface over the face's uv box: crossings and stretches along
@@ -874,4 +887,30 @@ fn merge_equal<T>(v: &mut Vec<T>, point: impl Fn(&T) -> Point3) {
         }
     }
     *v = kept;
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    /// A stretch of the ray along a face is a hit at an end inside the face and at none on its
+    /// boundary; an end the loops cannot place refuses the pick, naming the face.
+    #[test]
+    fn a_stretch_end_the_loops_cannot_place_is_undecided() {
+        let face = FaceId::from_raw(7);
+        for (side, hit) in [
+            (UvSide::Inside, true),
+            (UvSide::Near, false),
+            (UvSide::Outside, false),
+        ] {
+            assert_eq!(stretch_ends_inside(face, Some(side)).unwrap(), hit);
+        }
+        assert!(matches!(
+            stretch_ends_inside(face, None),
+            Err(BodyqError::Unsupported(BodyqUnsupported::RayUndecided {
+                at: Entity::Face(f)
+            })) if f == face
+        ));
+    }
 }
