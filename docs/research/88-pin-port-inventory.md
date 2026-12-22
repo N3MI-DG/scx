@@ -146361,3 +146361,44 @@ Test: `a_packer_in_two_parts_is_told_from_one_the_plates_notch_splits`. sampled:
   and the whole distance, is past the best found. A lean of 2^-40 along a far axis no longer ends it early (t2 1222lF: 2.2e-5 mm
   before, 6.3e-16 now). A size past the numbers is refused, not put at 0.
 - Beyond the pin, which mends no such end. sampled: none. retries: none. slow-downs: not measured.
+
+
+
+
+
+## PF6707 as built (12-22, area-loft-cross-1 to -4): a loft of a section proved to cross itself is refused
+- Before: no section test existed. The row's refusal at sag 4.143 came from the corner's leave (`LoftRefusal::LeaveAlongSide`, a corner
+  nearly closed), which stops applying once the corner is open again the other way round, so 4.16 and 4.2 were built. With free ends
+  every sag past 4.142136 was built, and Full finds `RadialOrder` at the corners from 4.1422 on.
+- `scx_planar::loop_crossing` answers `Crosses`, `Unresolved` (with the place), `Undecided` (nothing found, a search not finished) or
+  `NoneFound`, which is no proof of a simple loop; a spent budget is an error. The
+  pairs asked are those the region's contacts do not prove apart, and neighbours that may meet again within their joint's reach.
+- Why neighbours are asked again: `Region::new` gives what lies within `4 sqrt(r res) + 4 res` of a joint to the joint (0.048 mm here), so
+  it takes the square as simple up to sag 4.15. Which neighbours is a bound: the chord from the joint to a second meeting leaves it no
+  further from either side's tangent than that side turns, so a corner wider than the two turns together cannot have one there.
+- What counts as a crossing: `crossings` gives the places, on arcs written as rational quadratics and ends moved onto the next side's
+  start (as the skin closes the loop). There a rectangle of the two parameters, clear of the joint, must have a winding number of
+  `a(s) - b(t)` other than 0 while the difference stays further from 0 than the two sides are unsure: the gaps at their joints, the
+  difference of an arc's two end radii, the replaced ends and the rounding of the controls. Any two curves within that then meet inside.
+- So a cusp drawn to a few digits as arcs builds: a far end off its circle by `d` tilts an arc of radius `r` and length `l` at the cusp, and
+  the sides cross about `r d / l` from it, but the arc's own radii then differ by `d`. 4.1422 is refused: its strip is 3e-9 wide and the sides are unsure by about 1e-13.
+- Limit: sides with no redundant numbers (conics, cubics) are taken as drawn. A cusp between them whose rounding turns a tangent by `e`
+  crosses about `r e` from the corner, and is refused where that passes the resolution, as 4.1422 is; nothing in the numbers tells them apart.
+- `loft::section::matched` calls it, so every loft through it refuses alike (`LoftRefusal::SectionCrosses`): plain, piecewise, to a
+  point, with rails, the walls alone, and the pairing queries. An unresolved one builds, as before,
+  with `WarningKind::SectionMayCross` by section and segments (`LoftFaces::warnings`; the planar G1 sheet notes it on the scratch). An
+  undecided one builds with `WarningKind::SectionNotChecked`, by section and the first such pair, where no pair of the section may cross;
+  under Prove and Sample alike, the search being one. A proved touch says nothing. Refusals and warnings count the segments as given, the points left out of the match too. Sheets through open or mixed sections
+  do not come this way and are not asked.
+- The pin builds these with free ends: `bug:loft-section-crosses-itself`.
+- An arc is read by its own two ends, its last control point then moved onto the next side's start, as the skin does. Read again from the
+  moved end, an arc of 2e-6 radians closed 4e-6 back over its start's ray went nearly all the way round and was proved to cross a line it
+  cannot reach; and one that does go round was lost. Such an arc is asked against every other side. One whose ends are on one ray from its
+  centre to rounding tells no way round: undecided.
+- A conic and a cubic cusp whose numbers are rounded: 2e-3 and 2e-4 from the corner at 5 and 6 digits they cross and are refused, from 8
+  digits on (2e-6) they are a corner. The transition is the resolution and the strip's width against the rounding; no digits are assumed.
+- No list outgrows what the budget paid for: one unit a segment, a step and a pair of the box tree's self-join
+  (`BoxTree::self_pairs_until`), a contact, and a pair asked; the stop is read with each. An arc asked against every other part gives its
+  pairs one part at a time. A segment with a coordinate a region does not take is undecided, not passed over.
+- Lofts made inside sweeps and blends (`sweep/skin.rs`, `path_sweep.rs`, `crease_trim.rs`) still drop both warnings: a row of its own.
+- Tests: scx-planar `loop_crossing.rs`, scx-make `loft_section_crosses.rs`. sampled: none. retries: none.
