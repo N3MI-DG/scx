@@ -144811,8 +144811,9 @@ Slow-downs: none.
   cheaper figures are for another solid. The first pass is 0.15 of the cylinder's 1.19; the rest is the junction's ten canal faces.
   What is done twice is the plan: traced whole to choose the route, then by each pass for its own edges (0.005 analytic, 0.4 to 0.8 on
   the nets, a tenth of the blend). One pass is enough only between stored planes, and is taken there up front.
-- The lab's points test builds up to 16 points at once, four before. In CI: lab job 1061 s and 23.2 GB peak (`VmHWM`) with 16, 1477 s and
-  11.1 GB with 4, both from the one queue. A point that panics fails the test with its own message.
+- The lab's points test was measured on this branch's own queue, one case at a time: in CI the lab job took 1061 s and 23.2 GB peak
+  (`VmHWM`) with 16 points at once, 1477 s and 11.1 GB with 4. Main's queue over every case, on every core (e25a704612), has taken its
+  place; its memory was not measured here. A point that panics now fails the test with its own message.
 - tests: `rim_over_corner.rs` (changed), `mixed_corner_alone.rs`, `rolled_corner_curved_side.rs`, `rolled_corner_on_cylinder.rs`, `sphere_box_every_edge.rs`, `t_mirrored_ring.rs`.
 - sampled: none new. retries: none.
 
