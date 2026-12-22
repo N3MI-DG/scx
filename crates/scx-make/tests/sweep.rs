@@ -8861,7 +8861,7 @@ fn a_bend_capped_at_one_end_turns_in_place_wherever_the_step_is_under_the_zone()
 /// two stretches of 10, swept, and the truth: the near side's sector and the stretches, less the
 /// kite both stretches cover past the axis (sides `e` and `e tan(theta / 2)`),
 /// `6 (theta 6^2 / 2 + 20 (6 + e) - e^2 tan(theta / 2))`.
-fn walled_square(
+fn square_between_stretches(
     radius: f64,
     theta: f64,
     e: f64,
@@ -8921,7 +8921,7 @@ fn a_bends_walls_within_the_resolution_past_its_axis_are_refused_by_name() {
     ] {
         for &e in near {
             let what = format!("radius {radius}, theta {theta}, e = {e:e}");
-            let (made, _) = walled_square(radius, theta, e);
+            let (made, _) = square_between_stretches(radius, theta, e);
             let Err(MakeError::Unsupported(Unsupported::WallsBesideAxis {
                 piece,
                 reach,
@@ -8940,7 +8940,7 @@ fn a_bends_walls_within_the_resolution_past_its_axis_are_refused_by_name() {
         }
         for &e in clear {
             let what = format!("radius {radius}, theta {theta}, e = {e:e}");
-            let (made, truth) = walled_square(radius, theta, e);
+            let (made, truth) = square_between_stretches(radius, theta, e);
             let m = made.unwrap_or_else(|err| panic!("{what}: {err:?}"));
             assert_full(&m.body, &what);
             let bad = violations(&m.body.edit(), Tolerance::default());
