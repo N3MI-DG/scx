@@ -1757,6 +1757,8 @@ pub enum RunOutWhy {
     Make(scx_make::MakeError),
     /// A face of a concave edge moved out.
     Move(scx_local::LocalError),
+    /// The slab behind a concave edge's face moved past the face.
+    Transform(scx_brep::TransformError),
     /// A read of the part.
     Bodyq(scx_bodyq::BodyqError),
     /// A face's band met with the face's edges.
@@ -1773,6 +1775,7 @@ impl RunOutWhy {
             Self::Boolean(cause) => cause.kind(),
             Self::Make(cause) => cause.kind(),
             Self::Move(cause) => cause.kind(),
+            Self::Transform(cause) => cause.kind(),
             Self::Bodyq(cause) => cause.kind(),
             Self::Curve(cause) => cause.kind(),
             Self::Trace(cause) => cause.kind(),
@@ -1786,6 +1789,7 @@ impl fmt::Display for RunOutWhy {
             Self::Boolean(cause) => write!(f, "a Boolean failed: {cause}"),
             Self::Make(cause) => write!(f, "a prism was not made: {cause}"),
             Self::Move(cause) => write!(f, "a face was not moved: {cause}"),
+            Self::Transform(cause) => write!(f, "a slab was not moved: {cause}"),
             Self::Bodyq(cause) => write!(f, "a read of the part failed: {cause}"),
             Self::Curve(cause) => write!(f, "a face's band was not read: {cause}"),
             Self::Trace(cause) => write!(f, "the blend was not traced: {cause}"),
@@ -1808,6 +1812,12 @@ impl From<scx_make::MakeError> for RunOutWhy {
 impl From<scx_local::LocalError> for RunOutWhy {
     fn from(e: scx_local::LocalError) -> Self {
         Self::Move(e)
+    }
+}
+
+impl From<scx_brep::TransformError> for RunOutWhy {
+    fn from(e: scx_brep::TransformError) -> Self {
+        Self::Transform(e)
     }
 }
 

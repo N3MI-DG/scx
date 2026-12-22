@@ -143024,6 +143024,7 @@ of the net read. No new constant.
   `narrow_end_meeting_curved_boss_at_sharp_crease_is_not_run_out` no longer ignored.
   `carry_on` unit tests with a failure put in one step: a defect in the prism or either Boolean of the tab's cut is the
   whole blend's answer, a refusal there leaves the blend's own `Unrolled`, owing `PinRetry`; the same for each step of a concave
-  edge's moved-faces fill.
+  edge's moved-faces fill and of its slab fill, the slab's own move included (a surface's defect inside the move's).
+  A slab that is refused its move owes `PinRetry` and leaves the moved faces to answer, as its other steps do.
 - retries: the pin's fall-through (`PinRetry`). sampled: none. slow-downs: an equal chamfer reads the kinds of the faces
   beside its edges' ends (`// perf:` at the site).

@@ -1221,10 +1221,9 @@ fn backing_slab(
 /// pin's `slab_fill`): the part with the faces at the edge's ends carried on past the face.
 fn slab_fill(p: &RunOut, slab: &Slab, behind: &Brep, cx: &mut Cx<'_>) -> Step {
     let mut draft = behind.edit();
-    if draft
-        .transform(&Affine::translation(slab.shift), cx.doc)
-        .is_err()
-    {
+    let shifted = draft.transform(&Affine::translation(slab.shift), cx.doc);
+    // where it does not move, the moved faces' fill (RD6, PF1205)
+    if step(shifted, p.edge, cx)?.is_none() {
         return Ok(None);
     }
     // the draft is this step's own: not finished, a defect
@@ -1891,10 +1890,10 @@ mod tests {
         (out, owes)
     }
 
-    /// A Boolean's, a prism's and a face move's defect, and a refusal of each.
-    fn faults() -> [[RunOutWhy; 2]; 3] {
+    /// A Boolean's, a prism's, a face move's and a draft move's defect, and a refusal of each.
+    fn faults() -> [[RunOutWhy; 2]; 4] {
         use scx_boolean::{BooleanDefect, BooleanError, BooleanRefusal};
-        use scx_brep::Operand;
+        use scx_brep::{Operand, TransformError};
         use scx_local::{LocalDefect, LocalError, LocalRefusal};
         let face = made::block(&Frame::WORLD, [mm(1.0); 3], &Document::default())
             .unwrap()
@@ -1922,6 +1921,15 @@ mod tests {
             [
                 LocalError::Defect(LocalDefect::Boundary).into(),
                 LocalError::Refused(LocalRefusal::NoFaces).into(),
+            ],
+            // the defect a surface's own, wrapped
+            [
+                TransformError::Surface {
+                    face,
+                    cause: scx_surface::SurfaceError::Defect { reason: "injected" },
+                }
+                .into(),
+                TransformError::MapSingular.into(),
             ],
         ]
     }
@@ -1969,7 +1977,7 @@ mod tests {
         };
         let chamfer = |cx: &mut Cx<'_>| crate::blend(&b, std::slice::from_ref(&ask), cx);
         assert!(with_cx(chamfer).is_ok());
-        let [boolean, make, _] = faults();
+        let [boolean, make, ..] = faults();
         // the prism, its part of the body, the cut
         for (at, [defect, refusal]) in [(0, make), (1, boolean.clone()), (2, boolean)] {
             let (got, _) = failing(at, defect.clone(), chamfer);
@@ -1990,14 +1998,11 @@ mod tests {
         }
     }
 
-    /// The same of a concave edge's fill by its faces moved out: a defect moving a face, making
-    /// the prism or in a Boolean ends it; a refusal goes on to the next face, or gives nothing,
-    /// owing the carry-on.
-    #[test]
-    fn a_defect_in_a_step_of_a_moved_faces_fill_is_its_answer() {
+    /// An L of 10 along y, its concave edge at x 4, z 4, and that edge's chamfer of 1 as a
+    /// run-out.
+    fn ell_run_out() -> (Brep, RunOut) {
         let doc = Document::default();
         let block = |size: [f64; 3]| made::block(&Frame::WORLD, size.map(mm), &doc).unwrap().body;
-        // an L of 10 along y, its concave edge at x 4, z 4
         let ell = with_cx(|cx| {
             let (a, b) = (block([20.0, 10.0, 4.0]), block([4.0, 10.0, 20.0]));
             boolean(&a, &b, BooleanOp::Union, cx).unwrap().body
@@ -2008,9 +2013,54 @@ mod tests {
             assert!(w.concave);
             one(&w, Kind::Chamfer, 1.0).unwrap()
         });
+        (ell, p)
+    }
+
+    /// t2's review 1222cZ: the same of a concave edge's fill by the slab behind a face. A defect
+    /// making the slab, taking the part within it, moving that part (a surface's own defect,
+    /// inside the move's), or making and cutting the prism ends the fill with its cause; a
+    /// refusal goes on to the next slab or to the moved faces, owing the carry-on.
+    #[test]
+    fn a_defect_in_a_step_of_a_slab_fill_is_its_answer() {
+        let (ell, p) = ell_run_out();
+        let filled = |cx: &mut Cx<'_>| fill(&ell, &p, cx);
+        assert!(with_cx(filled).unwrap().is_some());
+        let [boolean, make, _, transform] = faults();
+        // the slab, the part within it, that part moved, the prism, the prism within it
+        for (at, [defect, refusal]) in [
+            (0, make.clone()),
+            (1, boolean.clone()),
+            (2, transform),
+            (3, make),
+            (4, boolean),
+        ] {
+            let (got, _) = failing(at, defect.clone(), filled);
+            is_defect(&got.map(|_| ()), p.edge, &defect);
+            let (got, owes) = failing(at, refusal, filled);
+            assert!(got.unwrap().is_some(), "step {at}");
+            assert!(owes, "step {at}");
+        }
+        // the moved part itself: refused, the slab gives nothing, and the moved faces answer
+        let (slab, behind) = with_cx(|cx| backing_slab(&ell, &p, cx)).unwrap().unwrap();
+        let [.., [defect, refusal]] = faults();
+        let slabbed = |cx: &mut Cx<'_>| slab_fill(&p, &slab, &behind, cx);
+        assert!(with_cx(slabbed).unwrap().is_some());
+        let (got, _) = failing(0, defect.clone(), slabbed);
+        is_defect(&got.map(|_| ()), p.edge, &defect);
+        let (got, owes) = failing(0, refusal, slabbed);
+        assert!(got.unwrap().is_none() && owes);
+    }
+
+    /// The same of a concave edge's fill by its faces moved out: a defect moving a face, making
+    /// the prism or in a Boolean ends it; a refusal goes on to the next face, or gives nothing,
+    /// owing the carry-on.
+    #[test]
+    fn a_defect_in_a_step_of_a_moved_faces_fill_is_its_answer() {
+        let (ell, p) = ell_run_out();
+        let e = p.edge;
         let fill = |cx: &mut Cx<'_>| moved_faces_fill(&ell, &p, cx);
         assert!(with_cx(fill).unwrap().is_some());
-        let [boolean, make, moved] = faults();
+        let [boolean, make, moved, _] = faults();
         // each face moved, the prism, the prism within it, the two united
         for (at, [defect, refusal], gives) in [
             (0, moved.clone(), true),
