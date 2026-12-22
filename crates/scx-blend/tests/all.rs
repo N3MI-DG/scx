@@ -439,6 +439,7 @@ mod tangent_rollover;
 mod tangent_round_fit;
 mod tangent_seam_line;
 mod tangent_walls;
+mod tangent_walls_mesh;
 mod tess_corner_patches;
 mod thread_end;
 mod threaded_rim;
