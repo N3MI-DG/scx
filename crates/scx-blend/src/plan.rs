@@ -3029,7 +3029,7 @@ fn plan_body(
     // The links whose one side edge is sharp, joined across it all the same (row `PF1613`,
     // [`crate::join_gap`]): their corners are plain Joins, not cliffs.
     let mut across: BTreeSet<VertexId> = BTreeSet::new();
-    // those joined by the first-order bound, whose second link runs on past the vertex
+    // those joined by the first-order bound, one of whose links runs on past the vertex
     let mut behind: BTreeSet<VertexId> = BTreeSet::new();
     // a chamfer's links mitred at a sharp side edge, which still run on into each other within
     // the tangency tolerance: one chamfer's wedge chain all the same (the pin's
