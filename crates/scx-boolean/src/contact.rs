@@ -41,7 +41,7 @@ use scx_surface::{
     read_as,
 };
 
-use crate::ball_ring::{Ring, seam_dip};
+use crate::ball_ring::{Ring, on_edge, seam_dip};
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported, NurbsSite};
 use crate::geom::{EdgeFoot, Operands, Side, edge_foot, face_foot, recorded, surface_foot};
 use crate::given::{Given, Lies, false_fact, of_edge_face};
@@ -1928,8 +1928,8 @@ fn vv(ops: Operands<'_>, touched: &Touched, va: VertexId, vb: VertexId) -> Optio
     // PF6889: the poles of two balls either side of a lens they cross round are two places.
     // perf: a read of both vertices' faces only where both are a ball's poles.
     if let (Some((k, x)), Some((s, y))) = (pole_of(ops.a, va), pole_of(ops.b, vb))
-        && Ring::of(k, s, reach, rounding_of_copies(ops.size()).mm())
-            .is_some_and(|ring| ring.from(x) > reach && ring.from(y) > reach)
+        && Ring::of(k, s, reach, ops.a.resolution().zone().mm())
+            .is_some_and(|ring| ring.clear_of(x, reach) && ring.clear_of(y, reach))
     {
         return None;
     }
@@ -2453,8 +2453,8 @@ fn pole_apart(
         return Ok(false);
     }
     if let Surface::Sphere(s) = other.surface()
-        && Ring::of(k, s, reach, rounding_of_copies(ops.size()).mm())
-            .is_some_and(|ring| ring.from(p) > reach)
+        && Ring::of(k, s, reach, ops.a.resolution().zone().mm())
+            .is_some_and(|ring| ring.clear_of(p, reach))
     {
         return Ok(true);
     }
@@ -3156,13 +3156,13 @@ fn ef(
             c,
             s,
             t,
-            (reach, rounding_of_copies(ops.size()).mm()),
+            (reach, ops.a.resolution().zone().mm()),
         )
     {
-        let inside = |t: &f64| interval.contains_value(*t, 0.0);
+        let slack = reach / c.radius().mm();
         hits = dip
             .into_iter()
-            .filter(inside)
+            .filter_map(|t| on_edge(t, *interval, slack))
             .map(|t| {
                 let point = curve.point(t);
                 CurveSurfaceHit::Point {

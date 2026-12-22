@@ -75,7 +75,7 @@ use scx_surface::{
     Aim, Closed, GapError, Short, Surface, SurfaceKind, curve_surface_gap, one_period, read_as,
 };
 
-use crate::ball_ring::arc_in_ball;
+use crate::ball_ring::seam_dip;
 use crate::boolean::Interference;
 use crate::contact::{ByPlace, On, Refusal, Span, Touched, near_face};
 use crate::coplanar_circles;
@@ -9372,6 +9372,7 @@ fn stretch(
     if let Some(w) = t
         && !weld
         && (inside_between_crossings(line, w, other.face.surface(), reach)
+            || seam_inside(ops, (side, ed), line, w, other.face.surface(), reach)
             || net_inside_between_crossings(*other, line, *interval, w, reach, budget, stop)?)
     {
         return Ok(None);
@@ -9564,6 +9565,7 @@ fn crossing_runs(
                     // A window between two crossings the edge is proved to make with the
                     // surface is inside it, not on it (PF2234).
                     if inside_between_crossings(curve, over, other.face.surface(), reach)
+                        || seam_inside(ops, (side, ed), curve, over, other.face.surface(), reach)
                         || net_inside_between_crossings(
                             other, curve, *interval, over, reach, budget, stop,
                         )?
@@ -10217,18 +10219,10 @@ fn spread_end(
 /// provably farther than `reach` inside the cylinder (PF2938: a wall's top edge 1.00000125e-5
 /// inside a tilted hole between crossings 1.79e-2 apart, beside which the hole's section with
 /// the wall's top runs; lying on the hole, it left the hole's loops off its face). Such a
-/// stretch is no span at any reading. An arc bent away from the ball is inside a sphere as a line
-/// is ([`crate::ball_ring::arc_in_ball`]). Anything else is `false`, and the stretch is read as before.
+/// stretch is no span at any reading. Anything else is `false`, and the stretch is read as before.
 // perf: one closed-form root pair per line edge read against a sphere or a cylinder, and one
 // interval distance for a cylinder; nothing for other kinds.
 fn inside_between_crossings(e: &Curve, t: Extent1d, s: &Surface, reach: f64) -> bool {
-    if let (Curve::Circle(c), Surface::Sphere(k)) = (e, s) {
-        // each end between the two crossings, or within the reach of one
-        return arc_in_ball(c, k, t.mid(), reach).is_some_and(|dip| {
-            let slack = reach / c.radius().mm();
-            dip[0] - slack <= t.min() && t.max() <= dip[1] + slack
-        });
-    }
     let Curve::Line(l) = e else {
         return false;
     };
@@ -10256,6 +10250,29 @@ fn inside_between_crossings(e: &Curve, t: Extent1d, s: &Surface, reach: f64) -> 
     };
     let mid = (0.5 * (lo.mid() + hi.mid())).clamp(t.min(), t.max());
     between && depth_in_cylinder(o + d * mid, c, z, r).lo > reach
+}
+
+/// PF6889: [`inside_between_crossings`] for a ball's seam `ed` of `side`, on the curve `e`,
+/// against another ball `s`, where the two balls cross in a circle: the stretch `t` lies between
+/// the seam's two crossings ([`seam_dip`]), each end of `t` between them or within `reach` of one.
+/// `false` for any other edge or surface: an edge that bounds its faces is read as before.
+// perf: one kind match per window or stretch; two closed forms for a ball's seam near a ball.
+fn seam_inside(
+    ops: Operands<'_>,
+    (side, ed): (Side, Edge<'_>),
+    e: &Curve,
+    t: Extent1d,
+    s: &Surface,
+    reach: f64,
+) -> bool {
+    let (Curve::Circle(c), Surface::Sphere(k)) = (e, s) else {
+        return false;
+    };
+    let read = (reach, ops.a.resolution().zone().mm());
+    seam_dip(ops.of(side), ed, c, k, t.mid(), read).is_some_and(|dip| {
+        let slack = reach / c.radius().mm();
+        dip[0] - slack <= t.min() && t.max() <= dip[1] + slack
+    })
 }
 
 /// PF3434: [`inside_between_crossings`] for a line edge `e` (over `interval`) against a

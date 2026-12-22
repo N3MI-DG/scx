@@ -13,54 +13,95 @@ use core::f64::consts::{PI, TAU};
 
 use scx_brep::{Brep, Edge};
 use scx_curve::Circle;
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Sphere, Surface};
 
-/// The circle two balls cross in.
+/// The scalar product, enclosed.
+fn dot(p: Vec3<Ivl>, q: Vec3<Ivl>) -> Ivl {
+    p.x * q.x + p.y * q.y + p.z * q.z
+}
+
+/// The length, enclosed.
+fn length(p: Vec3<Ivl>) -> Ivl {
+    (p.x.square() + p.y.square() + p.z.square()).sqrt()
+}
+
+/// From `p` to `q`, both as stored, enclosed.
+fn between(p: Point3, q: Point3) -> Vec3<Ivl> {
+    q.map(Ivl::from) - p.map(Ivl::from)
+}
+
+/// The circle two balls cross in, enclosed: every length is read from the differences of the
+/// stored centres, so where the pair stands adds nothing to its bounds.
 pub(crate) struct Ring {
-    centre: Point3,
-    /// The unit vector from the one ball's centre to the other's, square to the circle.
-    axis: Vec3,
-    radius: f64,
+    /// The one ball's centre.
+    from: Point3,
+    /// From it to the other's, square to the circle.
+    to: Vec3<Ivl>,
+    /// How far apart the two centres are.
+    apart: Ivl,
+    /// How far along `to` the circle's centre is.
+    along: Ivl,
+    radius: Ivl,
 }
 
 impl Ring {
-    /// The circle `k` and `s` cross in, where their lens (or the crescent one leaves of the other) is
-    /// no thinner than `reach`, to `slack`, the rounding of copies: `reach` holds that rounding
-    /// ([`crate::geom::Operands::coincidence`]) and the lens's depth has its own. One thinner is a
-    /// touch, and what is in it a part of that.
-    pub(crate) fn of(k: &Sphere, s: &Sphere, reach: f64, slack: f64) -> Option<Self> {
-        let (c, o) = (k.frame().origin(), s.frame().origin());
-        let (r, q, d) = (k.radius().mm(), s.radius().mm(), c.distance(o));
-        let axis = (o - c).normalized()?.as_vec();
-        if (r + q - d).min(d - (r - q).abs()) < reach - 2.0 * slack {
+    /// The circle `k` and `s` cross in, where the pair's own section is that circle
+    /// ([`scx_ssi::analytic::spheres_cross`], the one decision of what is a touch) and its radius
+    /// is proved positive. `None` for a touch, which has no circle, for one ball, and for two
+    /// that are apart.
+    pub(crate) fn of(k: &Sphere, s: &Sphere, reach: f64, zone: f64) -> Option<Self> {
+        if !scx_ssi::analytic::spheres_cross(k, s, reach, zone) {
             return None;
         }
-        let x = (d * d + (r - q) * (r + q)) / (2.0 * d);
+        let from = k.frame().origin();
+        let to = between(from, s.frame().origin());
+        let (r, q, d) = (
+            Ivl::from(k.radius().mm()),
+            Ivl::from(s.radius().mm()),
+            length(to),
+        );
+        // the lens and the two crescents: a circle only where each is proved wider than nothing
+        let gaps = [r + q - d, d + q - r, d + r - q];
+        if !(d.is_positive() && gaps.iter().all(|g| g.is_positive())) {
+            return None;
+        }
+        let [lens, x, y] = gaps;
+        let two = d * Ivl::from(2.0);
         Some(Self {
-            centre: c + axis * x,
-            axis,
-            radius: ((r - x) * (r + x)).max(0.0).sqrt(),
+            from,
+            to,
+            apart: d,
+            along: (d * d + (r - q) * (r + q)) / two,
+            radius: (lens * x * y * (d + r + q)).sqrt() / two,
         })
     }
 
-    /// How far `p` is from the circle.
-    pub(crate) fn from(&self, p: Point3) -> f64 {
-        let w = p - self.centre;
-        let along = w.dot(self.axis);
-        let square = (w - self.axis * along).length();
-        fmath::hypot(along, square - self.radius)
+    /// Whether `p` is proved farther than `reach` from the circle.
+    pub(crate) fn clear_of(&self, p: Point3, reach: f64) -> bool {
+        let w = between(self.from, p);
+        let unit = self.to.map(|x| x / self.apart);
+        let up = dot(w, unit);
+        let square = length(w - unit.map(|x| x * up));
+        let away = (up - self.along).square() + (square - self.radius).square();
+        away.sqrt().lo > reach
     }
 
-    /// How far the circle runs past the plane of `c` on its nearer side, in the circle's own plane:
-    /// not positive where the plane misses it.
-    fn past(&self, c: &Circle) -> f64 {
-        let n = c.frame().z().as_vec();
-        let cos = n.dot(self.axis);
-        let sin = ((1.0 - cos) * (1.0 + cos)).max(0.0).sqrt();
-        self.radius * sin - n.dot(self.centre - c.frame().origin()).abs()
+    /// Whether the circle is proved to run farther than `reach` past the plane of `c` on both
+    /// sides, in its own plane.
+    fn passes(&self, c: &Circle, reach: f64) -> bool {
+        let n = c.frame().z().as_vec().map(Ivl::from);
+        let t = self.to.map(|x| x / self.apart);
+        let sin = length(Vec3::new(
+            n.y * t.z - n.z * t.y,
+            n.z * t.x - n.x * t.z,
+            n.x * t.y - n.y * t.x,
+        ));
+        let centre = between(c.frame().origin(), self.from) + t.map(|x| x * self.along);
+        (self.radius * sin).lo - dot(n, centre).mag() > reach
     }
 }
 
@@ -70,8 +111,7 @@ impl Ring {
 /// chord between those, so between them the arc is at least as deep in the ball as the chord. `None`
 /// for any other. (Centres on one side: two circles within the reach of each other all round may cross
 /// twice too, and there the arc does lie on the ball.)
-pub(crate) fn arc_in_ball(e: &Circle, s: &Sphere, near: f64, reach: f64) -> Option<[f64; 2]> {
-    let dot = |p: Vec3<Ivl>, q: Vec3<Ivl>| p.x * q.x + p.y * q.y + p.z * q.z;
+fn arc_in_ball(e: &Circle, s: &Sphere, near: f64, reach: f64) -> Option<[f64; 2]> {
     let (f, r, k) = (e.frame(), e.radius().mm(), s.radius().mm());
     let w = s.frame().origin().map(Ivl::from) - f.origin().map(Ivl::from);
     let n = f.z().as_vec().map(Ivl::from);
@@ -100,17 +140,17 @@ pub(crate) fn arc_in_ball(e: &Circle, s: &Sphere, near: f64, reach: f64) -> Opti
     Some([mid - span, mid + span])
 }
 
-/// Where the seam `ed` of a ball of `body`, on the circle `c`, crosses the ball `s` about the parameter
-/// `near` ([`arc_in_ball`]). A seam has its ball on both sides, so it meets `s` where the two balls'
-/// circle does ([`Ring`]). `None` for any other edge, and where that circle turns back within `reach`
-/// of the seam's plane: the two run along each other there.
+/// Where the seam `ed` of a ball of `body`, on the circle `c`, crosses the ball `s` about the
+/// parameter `near` ([`arc_in_ball`]). A seam has its ball on both sides, so it meets `s` where
+/// the two balls' circle does ([`Ring`]). `None` for any other edge, and where that circle turns
+/// back within `reach` of the seam's plane: the two run along each other there.
 pub(crate) fn seam_dip(
     body: &Brep,
     ed: Edge<'_>,
     c: &Circle,
     s: &Sphere,
     near: f64,
-    (reach, slack): (f64, f64),
+    (reach, zone): (f64, f64),
 ) -> Option<[f64; 2]> {
     let mut own = ed
         .fins()
@@ -120,8 +160,20 @@ pub(crate) fn seam_dip(
     else {
         return None;
     };
-    if k != l || Ring::of(k, s, reach, slack)?.past(c) <= reach {
+    if k != l || !Ring::of(k, s, reach, zone)?.passes(c, reach) {
         return None;
     }
     arc_in_ball(c, s, near, reach)
 }
+
+/// The parameter on `edge`, an edge along a circle, of the circle's own `t`; `None` where it is
+/// off the edge. One no more than `slack` past an end is that end: a crossing at the edge's
+/// vertex stays the edge's where its parameter comes out a rounding past it.
+pub(crate) fn on_edge(t: f64, edge: Extent1d, slack: f64) -> Option<f64> {
+    let turned = [t, t - TAU, t + TAU];
+    let on = |slack| turned.into_iter().find(|&x| edge.contains_value(x, slack));
+    on(0.0).or_else(|| on(slack).map(|x| x.clamp(edge.min(), edge.max())))
+}
+
+#[cfg(test)]
+mod tests;

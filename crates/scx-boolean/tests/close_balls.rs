@@ -19,7 +19,7 @@ use core::f64::consts::PI;
 use scx_boolean::{BooleanDefect, BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
-use scx_check::Contacts;
+use scx_check::{Contacts, Finding, Findings};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::{Length, Resolution};
@@ -691,58 +691,105 @@ fn balls_a_little_apart_under_sample_read_the_circles_gaps_at_samples() {
     }
 }
 
-/// Two balls sunk into each other by the resolution, or a little more, a seam or a pole of either in
-/// the lens or away from it (PF6889). The balls cross in a circle of radius 7e-3, and nothing of
-/// one lies on the other between: the seam read as lying there gave the lens an edge of four fins,
-/// and the pole was refused. Two poles facing each other exactly the resolution apart are two corners of
-/// the lens the Full check finds that near; everything else it leaves clean above that depth.
-#[test]
-fn a_seam_or_a_pole_in_the_lens_of_two_balls_lies_on_neither() {
+/// How the poles and the seam of a ball stand: its frame's z and x.
+type Placing = ([f64; 3], [f64; 3]);
+
+/// The seam facing the other ball, away from it, and at an angle; a pole facing it, and aslant.
+/// The other ball is on the first's +x side, and is placed the same five ways.
+const PLACED: [Placing; 5] = [
+    ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+    ([0.0, 0.0, 1.0], [-1.0, 0.0, 0.0]),
+    ([0.0, 0.0, 1.0], [0.6, 0.8, 0.0]),
+    ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+    ([0.6, 0.0, 0.8], [0.0, 1.0, 0.0]),
+];
+
+/// The two balls `d` apart along x at height `y`, placed `p` and `q`, under `op`: the result, its
+/// volume and its Full check, or what is wrong with it.
+fn placed(
+    [p, q]: [Placing; 2],
+    d: f64,
+    y: f64,
+    op: BooleanOp,
+) -> Result<(Brep, f64, Findings), String> {
     let doc = Document::with_resolution(Resolution::new(Length::from_mm(1e-5)).unwrap());
-    let ball = |x: f64, z: [f64; 3], turn: [f64; 3]| {
+    let ball = |x: f64, (z, turn): Placing| {
         let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
-        let at = Frame::new(Point3::new(x, 0.0, 0.0), v(z), v(turn)).unwrap();
+        let at = Frame::new(Point3::new(x, y, 0.0), v(z), v(turn)).unwrap();
         sphere(&at, Length::from_mm(R), &doc).unwrap().body
     };
-    let (up, along) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
-    let placed = [
-        (up, [1.0, 0.0, 0.0]),
-        (up, [-1.0, 0.0, 0.0]),
-        (up, [0.6, 0.8, 0.0]),
-        (along, [0.0, 1.0, 0.0]),
-        ([0.6, 0.0, 0.8], [0.0, 1.0, 0.0]),
-    ];
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let done =
+        boolean(&ball(0.0, p), &ball(d, q), op, &mut cx).map_err(|e| e.name().to_string())?;
+    let body = done.body;
+    if body.faces().count() == 0 {
+        return Err("empty".to_string());
+    }
+    scx_check::contract(&body, &mut cx, Contacts::Refused).map_err(|e| format!("{e:?}"))?;
+    let volume = scx_mass::volume(
+        &body,
+        scx_mass::RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .map_err(|e| format!("{e:?}"))?
+    .value;
+    let full =
+        scx_check::check(&body, &mut cx, scx_check::Scope::Full).map_err(|e| format!("{e:?}"))?;
+    Ok((body, volume, full))
+}
+
+/// Whether all `full` holds is one finding: the two facing poles, the two points on the line of
+/// centres, their distance measured to a few roundings of 1e-5 and not above the allowance.
+fn names_the_facing_poles(body: &Brep, full: &Findings) -> bool {
+    let [
+        Finding::VerticesWithinCoincidence {
+            a,
+            b,
+            distance,
+            allowed,
+        },
+    ] = full.list[..]
+    else {
+        return false;
+    };
+    let mut at = [a, b].map(|v| body.vertex(v).unwrap().point());
+    at.sort_by(|p, q| p.x.total_cmp(&q.x));
+    let poles = [R - 1e-5, R];
+    full.undecided.is_empty()
+        && at
+            .iter()
+            .zip(poles)
+            .all(|(p, x)| p.y.hypot(p.z) < 1e-12 && (p.x - x).abs() < 1e-14)
+        && allowed.mm() == 1e-5
+        && distance.upper() <= allowed.mm()
+        && distance.lower() > 1e-5 - 1e-14
+}
+
+/// Two balls sunk into each other by the resolution, or a little more, a seam or a pole of either
+/// in the lens or away from it (PF6889). The balls cross in a circle of radius 7e-3, and nothing
+/// of one lies on the other between: the seam read as lying there gave the lens an edge of four
+/// fins, and the pole was refused. Every result is clean in the Full check but one: two poles
+/// facing each other exactly the resolution apart are two corners of the lens, stored a rounding
+/// less than the allowance apart, and the check names that pair and nothing else.
+#[test]
+fn a_seam_or_a_pole_in_the_lens_of_two_balls_lies_on_neither() {
     let mut bad = Vec::new();
     for depth in [1e-5, 1.01e-5, 1.5e-5] {
         let d = 2.0 * R - depth;
-        for (i, p) in placed.iter().enumerate() {
-            for (j, q) in placed.iter().enumerate() {
-                let (a, b) = (ball(0.0, p.0, p.1), ball(d, q.0, q.1));
+        for (i, p) in PLACED.into_iter().enumerate() {
+            for (j, q) in PLACED.into_iter().enumerate() {
                 for op in [BooleanOp::Union, BooleanOp::Intersect, BooleanOp::Subtract] {
-                    let (settings, mut scratch, stop) =
-                        (Settings::new(), Scratch::new(), Stop::new());
-                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
                     let tag = format!("{depth:e} {i} {j} {op:?}");
-                    let done = match boolean(&a, &b, op, &mut cx) {
-                        Ok(done) => done.body,
+                    let (body, got, full) = match placed([p, q], d, 0.0, op) {
+                        Ok(got) => got,
                         Err(e) => {
-                            bad.push(format!("{tag}: {}", e.name()));
+                            bad.push(format!("{tag}: {e}"));
                             continue;
                         }
                     };
-                    if let Err(e) = scx_check::contract(&done, &mut cx, Contacts::Refused) {
-                        bad.push(format!("{tag}: {e:?}"));
-                        continue;
-                    }
-                    let got = scx_mass::volume(
-                        &done,
-                        scx_mass::RelAccuracy::new(1e-12).unwrap(),
-                        &mut Scratch::new(),
-                        &mut Budget::unlimited(),
-                        &Stop::new(),
-                    )
-                    .unwrap()
-                    .value;
                     // the lens is 7.9e-10 at 1e-5, under the rounding of a whole ball's volume
                     let within = if op == BooleanOp::Intersect {
                         want(op, d) * 1e-6
@@ -750,23 +797,18 @@ fn a_seam_or_a_pole_in_the_lens_of_two_balls_lies_on_neither() {
                         1e-10
                     };
                     if (got - want(op, d)).abs() > within
-                        || done.regions().filter(|r| r.is_solid()).count() != 1
+                        || body.regions().filter(|r| r.is_solid()).count() != 1
                     {
                         bad.push(format!("{tag}: {got} against {}", want(op, d)));
                     }
-                    let full = scx_check::check(&done, &mut cx, scx_check::Scope::Full).unwrap();
-                    // both poles on the line of centres, exactly the resolution apart
-                    let poles = full.list.iter().all(|f| {
-                        matches!(f, scx_check::Finding::VerticesWithinCoincidence { a, b, .. }
-                        if [*a, *b].iter().all(|v| {
-                            let at = done.vertex(*v).unwrap().point();
-                            at.y.hypot(at.z) < 1e-12 && (at.x - R).abs() < 1.1e-5
-                        }))
-                    });
-                    let tie = depth == 1e-5 && (i, j) == (3, 3) && op == BooleanOp::Intersect;
-                    if !(full.list.is_empty() || tie && poles) || (depth > 1e-5 && !full.is_clean())
-                    {
-                        bad.push(format!("{tag}: {full:?}").chars().take(300).collect());
+                    let facing = depth == 1e-5 && (i, j) == (3, 3) && op == BooleanOp::Intersect;
+                    let as_known = if facing {
+                        names_the_facing_poles(&body, &full)
+                    } else {
+                        full.is_clean()
+                    };
+                    if !as_known {
+                        bad.push(format!("{tag}: {full:?}").chars().take(400).collect());
                     }
                 }
             }
