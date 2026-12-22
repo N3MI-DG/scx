@@ -146881,3 +146881,17 @@ ordinary lane (PF6925). sampled: none new. retries: none.
   | n 600, the faces at the edge as nets | 249.5M, 249.9M | 2754M refused, 308.6M |
   | n 600, all 610 faces as nets | 521.9M, 521.9M | 6534M refused, 581.1M |
   | n 4, all 14 faces as nets | 194.1M, 194.1M | 675.3M refused, 69.9M |
+- Promotion disabled (PF6194): whether the ball touches the far edge is read all the same, since the crease trim would build the
+  round past it. A net on the kept face, the face rolled off or an open arc's end is not stood on: refused by name
+  (`Touch::promoted`, `FarEdge`, or the size that fits). A net at a straight edge's end cuts the strip itself, and the
+  round is built on the body's own nets. The setting reaches `on_edge::end_cut` from `roll` and from `outline`.
+- An end face flat and square to the edge on a surface that is not read as a plane has a reach of nothing, and the strip's cap
+  would lie on it: the strip is swept past it by the region's width, as past a plane a hair off square (PF6378).
+- A budget that runs out, or a stop, inside the gates is the answer (`flat::Halt`), as in every step of the region (sweep, cut,
+  union); none of them is read as "not a roll" or "not built".
+- `only_read` proves the rewrite on the two bodies: the same loops (edges, order, senses, a seam's two uses), each edge with the
+  same curve, interval and end points, and the surface `analytic_reading` gives for the net. Equal edge ids alone are not
+  enough: a face whose neighbour moved keeps them (unit test).
+- Tests added: every mix of the rib, the slanted rib, the boss and the L wall with promotion disabled, and the boss at a plate's corner
+  with nets at the arc's ends, each right or refused by name; an L wall whose end is a net flat on its trim and bent beyond it
+  (the round ends on the net); budgets from 1 up to the one the round needs, all exhausted; the gates at every budget.

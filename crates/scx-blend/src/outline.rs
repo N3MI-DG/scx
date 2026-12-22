@@ -539,6 +539,7 @@ pub(crate) fn decided(
     plan: &Plan,
     asks: &[BlendAsk],
     opts: &BlendOptions,
+    promotes: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Touch>, InsertError> {
@@ -549,7 +550,7 @@ pub(crate) fn decided(
         return Ok(None);
     };
     budget.charge(1)?;
-    touch(body, plan, edge, r, budget, stop)
+    touch(body, plan, edge, r, promotes, budget, stop)
 }
 
 /// The edge and radius of `plan`'s round where it is a lone constant circular convex round off
@@ -589,7 +590,7 @@ pub(crate) fn keep(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Kept>, InsertError> {
-    let Some(t) = decided(body, plan, asks, opts, budget, cx.stop)? else {
+    let Some(t) = decided(body, plan, asks, opts, cx.promotes(), budget, cx.stop)? else {
         cx.stop.check()?;
         return Ok(None);
     };
@@ -986,7 +987,8 @@ fn setup(
 
 /// The ball of the round of radius `r` on convex edge `e` touching a rim, where the pin's
 /// outline takes it (module docs: **Decided**), as the edge roll's touch; `None` where it does
-/// not.
+/// not. `promotes` ([`Cx::promotes`]) is whether a NURBS end face may cut the strip as its
+/// plane ([`crate::on_edge::end_cut`]).
 ///
 /// # Errors
 ///
@@ -997,6 +999,7 @@ fn touch(
     plan: &Plan,
     e: EdgeId,
     r: f64,
+    promotes: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Touch>, InsertError> {
@@ -1131,7 +1134,9 @@ fn touch(
             for ((g, at), ledge) in ends.iter().zip(ends3).zip(ledges) {
                 let cut = match ledge {
                     Some((o, n)) => crate::on_edge::plane_cut(o, n),
-                    None => crate::on_edge::end_cut(body, *g, at, &line, tol, budget, stop),
+                    None => {
+                        crate::on_edge::end_cut(body, *g, at, &line, tol, promotes, budget, stop)?
+                    }
                 };
                 let Some(cut) = cut else {
                     return Ok(None);
@@ -1158,6 +1163,7 @@ fn touch(
         edge: e,
         kept,
         kept_as,
+        promoted: false,
         off,
         onto,
         far,
@@ -1232,7 +1238,8 @@ fn rolled(
     // rolls past, as the pin's does once its outline gives the round up (row `PF5959`; a
     // decided ball whose arc stays clear of the axis is taken, a spindle too, row `PF6105`)
     // perf: the outline's reading is taken a second time here (the keep route read it first)
-    if law == EdgeOverflow::KeepEdges && touch(body, plan, e, r, budget, stop)?.is_some() {
+    // (an arc has no end cut, so the promotion setting changes nothing there)
+    if law == EdgeOverflow::KeepEdges && touch(body, plan, e, r, true, budget, stop)?.is_some() {
         return Ok(None);
     }
     let Some((pe, [s0, s1], _)) = sides_at(lines, c2, r, [r0, r1], tol) else {
@@ -1332,6 +1339,7 @@ fn rolled(
         edge: e,
         kept,
         kept_as,
+        promoted: false,
         off,
         onto,
         far,

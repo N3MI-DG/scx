@@ -67,6 +67,24 @@ pub(crate) enum Halt {
     Stopped,
 }
 
+impl From<Halt> for InsertError {
+    fn from(h: Halt) -> Self {
+        match h {
+            Halt::Exhausted(e) => e.into(),
+            Halt::Stopped => Self::Stopped,
+        }
+    }
+}
+
+impl From<Halt> for crate::PlanError {
+    fn from(h: Halt) -> Self {
+        match h {
+            Halt::Exhausted(e) => e.into(),
+            Halt::Stopped => scx_num::budget::Stopped.into(),
+        }
+    }
+}
+
 /// The plane `face`'s surface is: a plane as it is, or a NURBS surface proved within `acc`
 /// of one over the face's uv box (clipped to the surface's own domain) by
 /// [`scx_surface::recognize`]'s certificate. `None` where none is proved, or for another
@@ -101,8 +119,11 @@ pub(crate) fn proved_plane(
 /// `face`'s surface as what it is over the face: a NURBS surface proved within `tol` of a
 /// plane, cylinder or cone over the face's uv box ([`scx_surface::recognize`]'s certificate,
 /// which also proves the normals agree) is read as that, any other surface as it is. For a
-/// step that uses the surface on the face only. `None` for no such face, or where the budget
-/// ran out or the call was stopped.
+/// step that uses the surface on the face only. `None` for no such face.
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
 ///
 /// perf: one recognition per NURBS face read; an analytic face costs a clone.
 pub(crate) fn read_as(
@@ -111,17 +132,19 @@ pub(crate) fn read_as(
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Option<Surface> {
-    let f = body.face(face)?;
+) -> Result<Option<Surface>, Halt> {
+    let Some(f) = body.face(face) else {
+        return Ok(None);
+    };
     let s = f.surface();
     if !matches!(s, Surface::Nurbs(_)) {
-        return Some(s.clone());
+        return Ok(Some(s.clone()));
     }
     let (Some(over), Some(acc)) = (
         f.uv_box().and_then(|b| clipped(s, b)),
         Accuracy::new(Length::from_mm(tol)),
     ) else {
-        return Some(s.clone());
+        return Ok(Some(s.clone()));
     };
     match recognize(s, &over, acc, budget, stop) {
         Ok(Some(Recognized {
@@ -129,16 +152,21 @@ pub(crate) fn read_as(
             deviation,
             owed,
             ..
-        })) if owed.is_empty() && deviation <= acc.length() => Some(r),
-        Err(SurfaceError::Exhausted(_) | SurfaceError::Stopped) => None,
-        Ok(_) | Err(_) => Some(s.clone()),
+        })) if owed.is_empty() && deviation <= acc.length() => Ok(Some(r)),
+        Err(SurfaceError::Exhausted(e)) => Err(Halt::Exhausted(e)),
+        Err(SurfaceError::Stopped) => Err(Halt::Stopped),
+        Ok(_) | Err(_) => Ok(Some(s.clone())),
     }
 }
 
 /// The plane `face`'s whole surface is, past the face too: a plane as it is, or a NURBS
 /// surface proved within `tol` of one over its whole domain (the pin's `is_planar` on the
 /// surface). For a step that uses the surface past the face. `None` for any other surface, a
-/// net that leaves the plane past the face included, or a spent budget or a stop.
+/// net that leaves the plane past the face included.
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
 ///
 /// perf: one recognition per NURBS face read.
 pub(crate) fn whole_plane(
@@ -147,18 +175,14 @@ pub(crate) fn whole_plane(
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Option<Plane> {
-    match body.face(face)?.surface() {
-        Surface::Plane(p) => Some(*p),
-        s @ Surface::Nurbs(n) => plane_over(
-            s,
-            &n.domain(),
-            Accuracy::new(Length::from_mm(tol))?,
-            budget,
-            stop,
-        )
-        .ok()?,
-        _ => None,
+) -> Result<Option<Plane>, Halt> {
+    match body.face(face).map(scx_brep::Face::surface) {
+        Some(Surface::Plane(p)) => Ok(Some(*p)),
+        Some(s @ Surface::Nurbs(n)) => match Accuracy::new(Length::from_mm(tol)) {
+            Some(acc) => plane_over(s, &n.domain(), acc, budget, stop),
+            None => Ok(None),
+        },
+        _ => Ok(None),
     }
 }
 

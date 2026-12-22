@@ -18,7 +18,8 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, Blended, InsertError, Size, blend};
+use scx_blend::{BlendAsk, Blended, InsertError, RollWhy, Size, blend};
+use scx_brep::FaceId;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
@@ -26,11 +27,14 @@ use scx_curve::Curve;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::KnotVector;
+use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
@@ -91,10 +95,17 @@ fn rounded_in(
     body: &Brep,
     asks: &[(Vec<EdgeId>, f64)],
 ) -> Result<Blended, InsertError> {
+    rounded_with(&Settings::new().with_proofs(proofs), body, asks)
+}
+
+fn rounded_with(
+    settings: &Settings,
+    body: &Brep,
+    asks: &[(Vec<EdgeId>, f64)],
+) -> Result<Blended, InsertError> {
     let doc = Document::default();
-    let settings = Settings::new().with_proofs(proofs);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
-    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let mut cx = Cx::new(&doc, settings, &mut scratch, &stop, &NoTrace);
     let asks: Vec<BlendAsk> = asks
         .iter()
         .map(|(edges, r)| BlendAsk {
@@ -1006,7 +1017,7 @@ fn every_mix_adds(body: &Brep, e: EdgeId, r: f64, want: f64) {
 }
 
 /// The faces of `body` to write as nets, by name: all of them, each one, and all but each one.
-fn mixes(body: &Brep) -> Vec<(String, Vec<scx_brep::FaceId>)> {
+fn mixes(body: &Brep) -> Vec<(String, Vec<FaceId>)> {
     let ids: Vec<_> = body.faces().map(scx_brep::Face::id).collect();
     let mut mixes: Vec<(String, Vec<_>)> = vec![("all".into(), ids.clone())];
     for (i, &f) in ids.iter().enumerate() {
@@ -1079,4 +1090,243 @@ fn an_l_bracket_past_both_faces_is_refused_however_its_faces_are_written() {
         }
     }
     assert!(built.is_empty(), "{}", built.join("\n"));
+}
+
+/// Whether `e` refuses the round by name: the roll on the far edge not built, or a size too
+/// large with one that builds.
+fn by_name(e: &InsertError) -> bool {
+    matches!(
+        e,
+        InsertError::Unrolled {
+            why: RollWhy::FarEdge { .. },
+            ..
+        } | InsertError::TooLarge { .. }
+    )
+}
+
+/// With geometry promotion disabled (PF6194), on each mix of [`mixes`]: the round either adds
+/// `want` and leaves every net a net, or is refused by name. It never rolls on past the far
+/// edge, which the crease trim builds where the edge roll is not decided. Answers the mixes
+/// built.
+fn every_mix_unpromoted(body: &Brep, e: EdgeId, r: f64, want: f64) -> Vec<String> {
+    let (mut wrong, mut built) = (Vec::new(), Vec::new());
+    for (name, nets) in mixes(body) {
+        let mixed = scx_bodyq::nurbs_twin_of(body, &nets).unwrap().body;
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let settings = Settings::new()
+                .with_proofs(proofs)
+                .with_geometry_promotion_disabled(true);
+            match rounded_with(&settings, &mixed, &[(vec![e], r)]) {
+                Ok(got) => {
+                    let out = &got.done.body;
+                    sound(out);
+                    let added = vol(out) - vol(&mixed);
+                    let kept = nets.iter().all(|&f| {
+                        out.face(f)
+                            .is_none_or(|f| matches!(f.surface(), Surface::Nurbs(_)))
+                    });
+                    if (added - want).abs() > 1e-9 * want.max(1.0) || !kept {
+                        wrong.push(format!(
+                            "{name} {proofs:?}: added {added}, nets kept {kept}"
+                        ));
+                    }
+                    built.push(format!("{name} {proofs:?}"));
+                }
+                Err(e) if by_name(&e) => {}
+                Err(e) => wrong.push(format!("{name} {proofs:?}: {e:?}")),
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "r {r}, want {want}:\n{}",
+        wrong.join("\n")
+    );
+    built
+}
+
+/// How many mixes of `body` write one face alone as a net, over both proof modes.
+fn alone(body: &Brep) -> usize {
+    2 * body.faces().count()
+}
+
+/// The rib, promotion disabled: a net on the floor kept or on the side rolled off refuses the
+/// round; a net anywhere else (the ends included, which cut the strip themselves) builds it.
+#[test]
+fn a_round_past_a_rib_s_side_without_promotion_is_right_or_refused() {
+    let body = rib(1.0);
+    let e = edge_at(&body, Point3::new(1.0, 0.0, 0.0));
+    let built = every_mix_unpromoted(&body, e, 1.25, 20.0 * edge_contact_section(1.25, 1.0));
+    let only = built.iter().filter(|n| n.starts_with("only")).count();
+    assert_eq!(only, alone(&body) - 4, "{built:?}");
+}
+
+#[test]
+fn a_round_past_a_rib_with_slanted_ends_without_promotion_is_right_or_refused() {
+    let (body, e) = slanted_rib();
+    let built = every_mix_unpromoted(&body, e, 2.0, 20.0 * edge_contact_section(2.0, 1.0));
+    let only = built.iter().filter(|n| n.starts_with("only")).count();
+    assert_eq!(only, alone(&body) - 4, "{built:?}");
+}
+
+#[test]
+fn a_round_past_a_shallow_boss_without_promotion_is_right_or_refused() {
+    let (body, e) = shallow_boss();
+    every_mix_unpromoted(&body, e, 0.6, shallow_boss_added());
+}
+
+#[test]
+fn a_round_just_past_an_l_wall_without_promotion_is_right_or_refused() {
+    let (body, e) = l_bracket(2.0, 20.0, 10.0);
+    every_mix_unpromoted(&body, e, 8.1, 20.0 * edge_contact_section(8.1, 8.0));
+}
+
+/// [`l_bracket`] `(2, 20, 10)` with its end at y = 10 a net over x from 0 to `reach` and z from
+/// 0 to 10: `y = 10 + 4 ((x - x0) / (reach - x0))^2 ((z - 2) / 8)^2` past `x0` and z = 2, and
+/// the plane y = 10 elsewhere, so its L-shaped trim is flat for any `x0` of 2 or more.
+fn l_bracket_with_a_bent_end(x0: f64, reach: f64) -> (Brep, EdgeId) {
+    let doc = Document::default();
+    let (body, e) = l_bracket(2.0, 20.0, 10.0);
+    let end = body
+        .faces()
+        .find(|f| {
+            f.uses().all(|u| {
+                let g = body.edge(u.record().edge).unwrap();
+                [g.start(), g.end()]
+                    .iter()
+                    .all(|v| (v.point().y - 10.0).abs() < 1e-9)
+            })
+        })
+        .unwrap()
+        .id();
+    let Surface::Plane(p) = body.face(end).unwrap().surface() else {
+        panic!("the bracket's end is a plane");
+    };
+    let along: Vec3 = p.frame().z().into();
+    let knots = |t: f64, l: f64| KnotVector::new(2, vec![0.0, 0.0, 0.0, t, l, l, l]).unwrap();
+    // a coordinate's control values are its Greville abscissae; the last basis function alone
+    // is ((s - t) / (l - t))^2 past t and zero before it
+    let greville = |t: f64, l: f64| [0.0, 0.5 * t, 0.5 * (t + l), l];
+    let (xs, zs) = (greville(x0, reach), greville(2.0, 10.0));
+    let y = |i: usize, k: usize| if i == 3 && k == 3 { 14.0 } else { 10.0 };
+    // x across z points to -y: the parameters are taken in the order the plane's normal has
+    let net = if along.y < 0.0 {
+        let points = (0..4)
+            .flat_map(|i| (0..4).map(move |k| (i, k)))
+            .map(|(i, k)| [xs[i], y(i, k), zs[k]])
+            .collect();
+        NurbsSurface::new(
+            knots(x0, reach),
+            knots(2.0, 10.0),
+            Net::new(4, 4, points).unwrap(),
+            None,
+        )
+    } else {
+        let points = (0..4)
+            .flat_map(|k| (0..4).map(move |i| (i, k)))
+            .map(|(i, k)| [xs[i], y(i, k), zs[k]])
+            .collect();
+        NurbsSurface::new(
+            knots(2.0, 10.0),
+            knots(x0, reach),
+            Net::new(4, 4, points).unwrap(),
+            None,
+        )
+    }
+    .unwrap();
+    let mut d = body.into_draft();
+    d.face_mut(end).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(net));
+    d.write_pcurves_fitting(
+        end,
+        &doc,
+        Proofs::Prove,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    (d.finish(&doc).map_err(|u| u.cause).unwrap().0, e)
+}
+
+/// What the end of [`l_bracket_with_a_bent_end`] bent from x = 2 adds beyond its plane to the
+/// round of radius `r`: `4 ((x - 2) / 18)^2 ((z - 2) / 8)^2` over the round's section, along
+/// the ball's arc by Simpson's rule.
+fn bent_end_adds(r: f64) -> f64 {
+    let c = (r * r - (r - 8.0) * (r - 8.0)).sqrt();
+    let end = fmath::acos((r - 8.0) / r);
+    let f = |p: f64| {
+        let z = r * (1.0 - fmath::cos(p));
+        let x = c - r * fmath::sin(p);
+        x * x * x / (3.0 * 18.0 * 18.0) * (z * z / 64.0) * r * fmath::sin(p)
+    };
+    let n = 20_000;
+    let h = end / f64::from(n);
+    let inner: f64 = (1..n)
+        .map(|i| if i % 2 == 1 { 4.0 } else { 2.0 } * f(h * f64::from(i)))
+        .sum();
+    4.0 * (f(0.0) + f(end) + inner) * h / 3.0
+}
+
+/// A flat trim on a net that bends beyond it. The net is what the face continues on, so the
+/// strip ends on the net: read as the trim's plane it would end short by [`bent_end_adds`].
+/// Bent only past the strip (x from 20 on) the net is flat where it cuts, and the plane's
+/// answer is the net's. Either way the same with promotion disabled: nothing is read as a plane.
+#[test]
+fn a_round_past_an_l_wall_ends_on_a_net_that_bends_beyond_its_flat_trim() {
+    let r = 9.0;
+    let flat = 20.0 * edge_contact_section(r, 8.0);
+    let bent = flat + bent_end_adds(r);
+    assert!(bent - flat > 1e-2);
+    let mut wrong = Vec::new();
+    for (x0, reach, want) in [(2.0, 20.0, bent), (20.0, 40.0, flat)] {
+        let (body, e) = l_bracket_with_a_bent_end(x0, reach);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for disabled in [false, true] {
+                let at = format!("bent from {x0}, {proofs:?}, promotion disabled {disabled}");
+                let settings = Settings::new()
+                    .with_proofs(proofs)
+                    .with_geometry_promotion_disabled(disabled);
+                match rounded_with(&settings, &body, &[(vec![e], r)]) {
+                    Ok(got) => {
+                        sound(&got.done.body);
+                        let added = vol(&got.done.body) - vol(&body);
+                        if (added - want).abs() > 1e-6 {
+                            wrong.push(format!("{at}: added {added}, want {want}, flat {flat}"));
+                        }
+                    }
+                    Err(e) => wrong.push(format!("{at}: {e:?}")),
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A budget that runs out anywhere, reading a net's plane included, is the answer: never
+/// another route's body, nor a refusal by geometry.
+#[test]
+fn a_round_past_a_wall_of_nets_short_of_budget_is_exhausted() {
+    let (body, e) = l_bracket(2.0, 20.0, 10.0);
+    let want = 20.0 * edge_contact_section(8.1, 8.0);
+    let ids: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
+    let mixed = scx_bodyq::nurbs_twin_of(&body, &ids).unwrap().body;
+    let mut wrong = Vec::new();
+    let mut limit = 1_u64;
+    let mut halted = 0;
+    loop {
+        let settings = Settings::new().with_budget(limit);
+        match rounded_with(&settings, &mixed, &[(vec![e], 8.1)]) {
+            Err(x) if x.kind() == ErrorKind::Exhausted => halted += 1,
+            Err(x) => wrong.push(format!("{limit}: {x:?}")),
+            Ok(got) => {
+                let added = vol(&got.done.body) - vol(&mixed);
+                if (added - want).abs() > 1e-9 * want {
+                    wrong.push(format!("{limit}: added {added}, want {want}"));
+                }
+                break;
+            }
+        }
+        limit += 1 + limit / 12;
+    }
+    assert!(halted > 0);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
