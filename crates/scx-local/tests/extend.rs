@@ -1803,8 +1803,8 @@ fn coplanar_plane_faces_grow_together_on_either_half() {
     let half = {
         let fr = scx_num::frame::Frame::new(
             Point3::new(5.0, 5.0, 0.0),
-            scx_num::vector3d::Vec3::new(0.0, 0.0, 1.0),
-            scx_num::vector3d::Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
         )
         .unwrap();
         let c = scx_curve::Circle::new(fr, mm(5.0), Sense::Forward).unwrap();
@@ -1926,7 +1926,7 @@ fn a_one_face_extrusion_grows_by_its_exact_form() {
     let e = scx_surface::Extrusion::new(
         &scx_curve::Curve::Circle(c),
         Extent1d::new(0.0, PI / 2.0).unwrap(),
-        scx_num::vector3d::Vec3::new(0.0, 0.0, 10.0),
+        Vec3::new(0.0, 0.0, 10.0),
         Extent1d::new(0.0, 1.0).unwrap(),
     )
     .unwrap();
@@ -1968,16 +1968,12 @@ fn a_one_face_extrusion_grows_by_its_exact_form() {
 #[test]
 fn a_one_face_revolution_grows_by_its_exact_form() {
     let r = 5.0;
-    let line = scx_curve::Line::new(
-        Point3::new(r, 0.0, 0.0),
-        scx_num::vector3d::Vec3::new(0.0, 0.0, 1.0),
-    )
-    .unwrap();
+    let line = scx_curve::Line::new(Point3::new(r, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0)).unwrap();
     let rev = scx_surface::Revolution::new(
         &scx_curve::Curve::Line(line),
         Extent1d::new(0.0, 10.0).unwrap(),
         Point3::new(0.0, 0.0, 0.0),
-        scx_num::vector3d::Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(0.0, 0.0, 1.0),
     )
     .unwrap();
     let s: Surface = scx_surface::Procedural::new(rev).unwrap().into();
@@ -2282,7 +2278,7 @@ fn a_ball_whose_parameter_runs_out_stops_at_its_own_reach() {
         assert!((limit_at(lat) - want).abs() < 1e-6, "{lat}");
         let ray = scx_surface::Ray {
             from: Point3::new(4.0 * fmath::cos(lat), 0.0, 4.0 * fmath::sin(lat)),
-            along: scx_num::vector3d::Vec3::new(0.0, -1.0, 0.0),
+            along: Vec3::new(0.0, -1.0, 0.0),
             length: mm(4.0),
         };
         let mut budget = Budget::new(50_000_000);
@@ -3298,7 +3294,7 @@ fn wave(n: u32) -> Brep {
     use scx_nurbs_surface::{Net, NurbsSurface};
     let wall = |k: u32| {
         let x = 10.0 * f64::from(k);
-        let y = if k % 2 == 0 { 4.0 } else { -4.0 };
+        let y = if k.is_multiple_of(2) { 4.0 } else { -4.0 };
         let row = |x: f64, y: f64| [[x, y, 0.0], [x, y, 10.0]];
         let points = [row(x, 0.0), row(x + 5.0, y), row(x + 10.0, 0.0)].concat();
         let along = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
