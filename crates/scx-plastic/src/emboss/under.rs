@@ -256,7 +256,7 @@ fn further_down(
     let plane = matches!(face.surface(), Surface::Plane(_));
     let ends = if plane { None } else { edge_heights(edge, n) };
     // From a level edge the heights of a curved face can say it, whatever its slope at the edge.
-    if let Some((lo, hi)) = ends.filter(|(lo, hi)| hi - lo <= tol) {
+    if let Some((_, hi)) = ends.filter(|(lo, hi)| hi - lo <= tol) {
         if h.lo >= hi - tol {
             return Ok(Some(false));
         }
