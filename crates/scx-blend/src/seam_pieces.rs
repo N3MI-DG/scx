@@ -2017,19 +2017,21 @@ fn sphere_seam_plan(body: &Brep, edges: &[EdgeId]) -> Option<TipPlan> {
         }
         for v in ends {
             let Some(vx) = body.vertex(v) else { continue };
-            let mut seam_of: Vec<FaceId> = Vec::new();
+            let mut seam_of: Vec<(FaceId, EdgeId)> = Vec::new();
             let mut next: Vec<EdgeId> = Vec::new();
             for x in vx.edges().filter(|x| x.id() != e) {
                 let on = faces_of(&x);
                 match on.as_slice() {
-                    [p, q] if p == q && (*p == f || *p == g) => seam_of.push(*p),
+                    [p, q] if p == q && (*p == f || *p == g) => {
+                        seam_of.push((*p, x.id()));
+                    }
                     _ => next.push(x.id()),
                 }
             }
-            let (&[n], &[sphere]) = (next.as_slice(), seam_of.as_slice()) else {
+            let (&[n], &[(sphere, seam)]) = (next.as_slice(), seam_of.as_slice()) else {
                 continue;
             };
-            let Some(about) = SeamTurn::of(body, sphere) else {
+            let Some(about) = SeamTurn::of(body, sphere, seam, v) else {
                 continue;
             };
             let Some(ne) = body.edge(n) else { continue };
@@ -2106,16 +2108,25 @@ impl SeamTurn {
     /// proves closed in `u`, smooth across its cut (row PF6209: the pin reads a closed
     /// B-spline's seam from its net, `surface/spline_seam.rs` `spline_seam_at`; no
     /// recognition, so a sphere's NURBS twin is turned with geometry promotion disabled
-    /// too, row PF6194). Whether its seam runs from a pole to the chain is the move's to
-    /// prove ([`turn_seam_through`]: a refusal leaves the body as given). `None` for any
-    /// other face.
-    fn of(body: &Brep, f: FaceId) -> Option<Self> {
+    /// too, row PF6194), and its `seam` runs from `v` to a pole, a vertex no other edge with a
+    /// curve ends at: a closed side from rim to rim (a cylinder's NURBS image) is no sphere's,
+    /// and its seam is read where it is. `None` for any other face.
+    fn of(body: &Brep, f: FaceId, seam: EdgeId, v: VertexId) -> Option<Self> {
         let face = body.face(f)?;
         let n = match face.surface() {
             Surface::Sphere(s) => return Some(Self::Axis(*s.frame())),
             Surface::Nurbs(n) => n,
             _ => return None,
         };
+        let pole = body.edge(seam)?.ends().into_iter().find(|&w| w != v)?;
+        let curved = |x: Edge<'_>| !matches!(x.shape(), EdgeShape::Collapsed);
+        if body
+            .vertex(pole)?
+            .edges()
+            .any(|x| x.id() != seam && curved(x))
+        {
+            return None;
+        }
         // the period the net is proved to close with, smooth across its cut, as the seam's
         // move reads it (`scx_brep::seam`)
         let period = std::sync::Arc::clone(n)
