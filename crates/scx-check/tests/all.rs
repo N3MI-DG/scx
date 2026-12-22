@@ -25,6 +25,7 @@ mod gaps;
 mod gaps_deferred;
 mod gaps_since;
 mod horn;
+mod knee_sharper;
 mod largest_gap;
 mod loft_tip;
 mod loops_cross;

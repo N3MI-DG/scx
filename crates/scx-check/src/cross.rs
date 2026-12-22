@@ -326,10 +326,12 @@
 //! speeds and partials), so the strips, the bands and the asks are of the same points
 //! (PF1579). A blend face whose pair shares an edge it parts from slowly (a smooth joint, as
 //! a blend meets its supports) is asked as its net only where the bands along every such
-//! edge are proved, so no ask runs along the joint; otherwise it is still refused: asked
-//! whole as nets, those pairs ran to the budget (1207 after-boss round 1.7 s -> 154 s, two
-//! pairs Exhausted) where the refusal was immediate, and the joint's proof is G-25's (PF1483,
-//! PF1487).
+//! edge are proved, so no ask runs along the joint; otherwise it is still refused (but for an
+//! edge the faces leave as a crease at an end, row `PF6383`: not smooth all along, so the pair
+//! is asked. The faces may still part slowly over any part of it, and what the asks cannot
+//! settle there is undecided, within the budget): asked whole as nets, those pairs ran to the
+//! budget (1207 after-boss round 1.7 s -> 154 s, two pairs Exhausted) where the refusal was
+//! immediate, and the joint's proof is G-25's (PF1483, PF1487).
 //!
 //! **Procedural faces as their nets** (PF1620). A procedural face other than a blend's is not
 //! its net, but its net is within `Procedural::bound` of it at the same parameters, a
@@ -613,6 +615,8 @@ mod asks;
 mod band;
 mod conic_at;
 mod corner;
+#[cfg(test)]
+mod crease_end;
 mod cusp;
 mod fan;
 mod narrow;
@@ -2260,9 +2264,10 @@ fn pair<'n, 'b: 'n>(
         // A blend face is asked as its net, whose points it is (module doc, "Blend faces"),
         // except beside a slow parting whose bands are not proved: decided from the pair's
         // shared edges and their bands before anything is asked (PF1501, PF1579).
-        let unbanded = slow_edges
-            .iter()
-            .any(|e| !bands.iter().any(|(b, _)| b == e));
+        // perf: a pair whose unbanded slow edges are all creased at an end was refused at once;
+        // now its nets are asked (row PF6383)
+        let banded = |e: EdgeId| bands.iter().any(|(b, _)| *b == e);
+        let unbanded = shares_unbanded_joint(body, &slow_edges, banded, [ia, ib], zone);
         let (sa, sb) = match Asked::of_pair(unbanded) {
             Asked::BlendAsNet => (&*nets[0], &*nets[1]),
             Asked::AsIs => (a.surface(), b.surface()),
@@ -3306,6 +3311,24 @@ impl Asked {
             Self::BlendAsNet
         }
     }
+}
+
+/// Whether the faces `pair` share an edge in `slow` (one they part from slowly at its middle)
+/// that is not `banded` and that no end shows to be anything but a joint all along
+/// ([`crate::creased_at_an_end`], row `PF6383`). Each edge answers for itself: one creased at an
+/// end does not excuse another. It chooses the route ([`Asked`]) and claims nothing of where
+/// the faces meet: an edge creased at an end may be tangent over any part of the rest.
+fn shares_unbanded_joint(
+    body: &Brep,
+    slow: &[EdgeId],
+    banded: impl Fn(EdgeId) -> bool,
+    pair: [FaceId; 2],
+    zone: f64,
+) -> bool {
+    slow.iter().any(|&e| {
+        let creased = |x| crate::creased_at_an_end(x, pair, zone);
+        !banded(e) && !body.edge(e).is_some_and(creased)
+    })
 }
 
 /// The surface the general intersector is asked about for a face on `s`: a procedural

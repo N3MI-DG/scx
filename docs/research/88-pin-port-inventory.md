@@ -145821,3 +145821,56 @@ unplaced.
 - **Checked.** With the window at zero the four tests that show the fault fail, the unions with `ThinWall`. The four
   twins that merge gained (`pt-405955f24fc9845b` and its like) and the 41 notch positions build as before.
 - **Open.** A piece that itself ends a rounding from a knot has a cell of that width and can stay undecided.
+
+## PF6383 as built (12-22, area-knee-check-3): a crease's tight turn is an edge of its own
+
+- Fault: `two_cylinders` rb 0.49, round 0.1, lean 29.8694463 and 29.86944632 built the right solid (volume within
+  3.1e-12 of the derived truth) and failed Full (`TrimShape`, `Sharp`) on one of the crease's two mirror arcs. The arcs
+  are the round's crossing with the rod's end plane, nearly tangent there: hyperbolas whose knees turn at 2.4e-5 and
+  1.1e-5 mm, under the tolerance on the whole arc (a ten-thousandth of its box).
+- Not in the check: the fitted arcs read up to 1.2 times (29.8694463) and 1.7 times (29.86944632) the crossing's
+  curvature at single places of the knee, within 5.1e-8 and 2.4e-7 mm of it. No bound from the record tells that from an edge that is really
+  sharper: one 1.8 times as sharp passes any comparison of the turning over an arc once its bend is within the accuracy
+  or its length short enough. So `knee::true_knee` keeps its comparison at the reading's place, `8 a k^2`.
+- Rule (`crease_ring::cut_turn`): a crease that reads a radius under the check's tolerance (`scx_check::sharp_places`,
+  the readings of tests 13 and 14) is cut either side of the turn, the piece the longest by halving toward the arc's
+  ends for which neither it nor what is left reads so. Same curve, trims and record. The pieces meet the ordinary tests;
+  no reading is excused (`Findings::knees` is empty). As a rib that bends so at its end (PF4052), after the pin's
+  `split_sharp_ends`; the pin refuses this blend.
+- The result has two vertices and two edges more on each such arc. At 29.869 (knee 3.2e-3 mm) the arc stays whole.
+- The check (`cross`, "Blend faces"): a round is not asked against a face where a shared edge reads as a smooth joint
+  at its middle and has no proved bands (`Asked::AsIs`). A turn cut off as its own edge reads so where its middle falls
+  near the tangency (29.86944632 under Prove: undecided, `SsiRefused`). An edge the faces leave as a crease at an end
+  (`creased_at_an_end`, past what the two directions may be off) is not smooth all along, and the pair is asked on its
+  nets. That is a choice of route only: the faces may still be tangent over most of the edge. Each edge answers for
+  itself (`shares_unbanded_joint`), an end that cannot be read shows nothing, and what the asks cannot settle within the
+  budget is undecided.
+- PF6104: the crescent's searches give a spent budget as spent (`crease_ring`'s
+  `a_budget_short_of_the_crescent_s_searches_is_spent_not_a_refusal`).
+- Tests: scx-check `knee_sharper` (`an_edge_too_short_to_show_its_sharper_turn_is_no_true_knee`,
+  `a_short_bump_on_a_long_crossing_is_no_true_knee`); scx-blend `lean_boss_round_past_rod_end`
+  (`just_below_the_dip_s_lower_transition_builds`, `a_crease_s_tight_turn_is_an_edge_of_its_own`); scx-check
+  `cross::crease_end` (a wall and a sheet tangent along three quarters of their edge and creased at one end: either end
+  and either way round, an end with no normal, a second unbanded edge, a crossing found, never clean on sixteen smaller budgets).
+- sampled: none new (where to cut is chosen from readings; the check judges the pieces). retries: none; the halving is a
+  search for the cut, on the finished geometry (one or two halvings in every case measured).
+- slow-downs (instructions, best of 3 on one core, release, before -> after; the pin refuses these blends, `TooLarge`, at
+  48.1e9 at lean 29, 83.3e9 at 29.869, 86.9e9 at 29.86944632, 32.0e9 at 30.5; on the main this
+  landed on every figure is within 0.3% of these):
+  | lean | blend, Prove | blend, Sample | Full, Prove | Full, Sample |
+  |---|---|---|---|---|
+  | 29 | 13.454e9 -> 13.465e9 | 12.463e9 -> 12.477e9 | 39.15e9, same | 40.98e9, same |
+  | 29.869 | 13.734e9 -> 13.768e9 | 13.098e9 -> 14.022e9 | 65.74e9, same | 79.04e9, same |
+  | 29.8694463 | 13.820e9 -> 13.892e9 | 12.868e9 -> 12.974e9 | 65.30e9 -> 87.48e9 | 67.75e9 -> 79.37e9 |
+  | 29.86944632 | 13.821e9 -> 13.920e9 | 12.877e9 -> 13.022e9 | 65.33e9 -> 144.99e9 | 67.87e9 -> 153.51e9 |
+  | 29.9 | 13.707e9 -> 13.740e9 | 12.758e9 -> 12.807e9 | 174.4e9, same | 199.7e9, same |
+  | 30.3 | 13.387e9 -> 13.402e9 | 11.800e9 -> 11.853e9 | | |
+  | 30.5 | 13.164e9 -> 13.173e9 | 12.043e9 -> 12.053e9 | | |
+- 29.869 under Sample, 7.1% and a work count of 26852 -> 424322: the readings, not the search. The knee is over the
+  tolerance, so nothing is cut and `cut_turn` stops after its first look. That look takes ten readings a knot span on
+  three curves, and on a Sample union the two arcs' fits have 6612 and 6637 spans (median 8.4e-6 of a parameter range of
+  0.356), against 249 and 244 on a Prove union: 397470 units of the 397470 added. The fits are the crease trace's, as
+  before this row; at 29.8694463 the same union's have 334 and 362.
+- Full at the last lean, 2.2 to 2.3 times (PF6790): one pair, the round against the rod's end plane, which share two edges
+  before and six after. Its asks take 152242 -> 459180 units at 29.8694463 and 158487 -> 1150836 at 29.86944632 (Prove);
+  every other pair is as it was, and the two rises are all of Full's to within 200 units.
