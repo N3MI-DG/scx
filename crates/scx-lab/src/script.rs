@@ -40,8 +40,14 @@
 //!   the solid loft between two profiles leaving each end at an angle (degrees, `()` for none),
 //!   and `loft_seams(shape)`, the edges a loft of `shape`'s made at its first section's corners
 //!   ([`crate::loft`], PF6126);
+//! - `swept(frame, profile, path[, #{ twist: deg, scale: s }])`, a profile (or `holed(outer,
+//!   [inner, ...])`) swept along `line(length)`, `arc_path(radius, deg)`, `helix_path(radius,
+//!   pitch, turns)` or `spline_path([[x, y, z], ...])` in the frame's coordinates, twisted and
+//!   scaled along it; `sweep_edges(shape, "along" | "start" | "end")` the edges it made, kept to a
+//!   distance from the path by `near_path(edges, lo, hi)` and to a corner by
+//!   `ends_at(edges, [x, y, z])` ([`crate::swept`], PF6366);
 //! - `round(body, edges, radius)`, `chamfer(body, edges, distance)`, the edges `between`,
-//!   `in_plane`, `meeting`, `convex`, `concave` or `loft_seams`, or an array of them (one blend
+//!   `in_plane`, `meeting`, `convex`, `concave`, `loft_seams` or `sweep_edges`, or an array of them (one blend
 //!   of all their edges), and an optional
 //!   fourth argument, the options map `#{ overflow: "keep_edges" | "roll_past" }` (what a round
 //!   larger than a face beside its edge does at that face's far edge; each kernel's default,
@@ -589,6 +595,7 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
         .register_type_with_name::<Pick>("Face")
         .register_type_with_name::<Place>("Frame");
     crate::taper::register(&mut e);
+    crate::swept::register(&mut e);
 
     // Maths: scx's own, the same bits on every platform.
     e.register_fn("sin", fmath::sin)
@@ -874,6 +881,115 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
             }))
         },
     );
+    for with_how in [false, true] {
+        for holed in [false, true] {
+            let s = Rc::clone(state);
+            let make = move |at: Place,
+                             section: crate::swept::Holed,
+                             path: crate::swept::Path,
+                             how: &Map|
+                  -> Fallible<Shape> {
+                let (mut twist, mut scale) = (0.0, 1.0);
+                for (k, v) in how {
+                    match k.as_str() {
+                        "twist" => twist = finite(num(v, "swept twist")?, "swept twist")?,
+                        "scale" => scale = finite(num(v, "swept scale")?, "swept scale")?,
+                        other => return fail(format!("swept: no option {other:?} (twist, scale)")),
+                    }
+                }
+                if scale <= 0.0 {
+                    return fail(format!("swept: scale {scale} is not above 0"));
+                }
+                let node = Node::Swept(crate::swept::Swept {
+                    at,
+                    section,
+                    path,
+                    twist,
+                    scale,
+                });
+                Ok(s.lock().unwrap_or_else(PoisonError::into_inner).push(node))
+            };
+            let plain = |p: crate::taper::Profile| crate::swept::Holed {
+                outer: p,
+                holes: Vec::new(),
+            };
+            match (with_how, holed) {
+                (false, false) => {
+                    e.register_fn(
+                        "swept",
+                        move |at: Place, p: crate::taper::Profile, path: crate::swept::Path| {
+                            make(at, plain(p), path, &Map::new())
+                        },
+                    );
+                }
+                (false, true) => {
+                    e.register_fn(
+                        "swept",
+                        move |at: Place, h: crate::swept::Holed, path: crate::swept::Path| {
+                            make(at, h, path, &Map::new())
+                        },
+                    );
+                }
+                (true, false) => {
+                    e.register_fn(
+                        "swept",
+                        move |at: Place,
+                              p: crate::taper::Profile,
+                              path: crate::swept::Path,
+                              how: Map| make(at, plain(p), path, &how),
+                    );
+                }
+                (true, true) => {
+                    e.register_fn(
+                        "swept",
+                        move |at: Place,
+                              h: crate::swept::Holed,
+                              path: crate::swept::Path,
+                              how: Map| make(at, h, path, &how),
+                    );
+                }
+            }
+        }
+    }
+    e.register_fn(
+        "sweep_edges",
+        |of: Shape, part: ImmutableString| -> Fallible<Joint> {
+            let Some(part) = crate::swept::Part::named(&part) else {
+                return fail(format!("sweep_edges: no part {part:?} (along, start, end)"));
+            };
+            Ok(Joint(Edges::Swept {
+                of: of.0,
+                part,
+                at: crate::swept::Where::default(),
+            }))
+        },
+    );
+    e.register_fn(
+        "near_path",
+        |j: Joint, lo: Dynamic, hi: Dynamic| -> Fallible<Joint> {
+            let (lo, hi) = (
+                finite(num(&lo, "near_path lo")?, "near_path lo")?,
+                finite(num(&hi, "near_path hi")?, "near_path hi")?,
+            );
+            let mut j = j.0;
+            match &mut j {
+                Edges::Swept { at, .. } if at.path.is_none() && lo <= hi => {
+                    at.path = Some([lo, hi]);
+                }
+                _ => return fail("near_path: a sweep_edges(..) selection, lo <= hi".to_string()),
+            }
+            Ok(Joint(j))
+        },
+    );
+    e.register_fn("ends_at", |j: Joint, point: Array| -> Fallible<Joint> {
+        let p = vec3(&point, "ends_at point")?;
+        let mut j = j.0;
+        match &mut j {
+            Edges::Swept { at, .. } if at.end.is_none() => at.end = Some(p),
+            _ => return fail("ends_at: a sweep_edges(..) selection and a point".to_string()),
+        }
+        Ok(Joint(j))
+    });
     e.register_fn("loft_seams", |of: Shape| {
         Joint(Edges::LoftSeams { of: of.0 })
     });

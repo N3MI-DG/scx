@@ -5840,3 +5840,22 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF5080): 100, from one pass over the strokes and a sort of those in line.
 - Evidence: scx-drawing `tests/in_line.rs` `a_chain_of_any_length_is_followed_to_its_end`.
 - Row: none (scx right). Seen: SolidCraft 54472e42f5 (vendored solidcore `cad-geom`).
+### `controlled-sweep-past-arc-axis`
+
+**solidcore's controlled sweep round an arc builds a body that overlaps itself, valid by its own check, where the section reaches past the arc's axis: its volume is the plain Pappus figure, the part past the axis counted negative.**
+- Input (user case 19, lab case `twisted_star_sweeps`): the star section (disc r 6 and two crossing lenses with tips at r 10, less the lenses' common middle; area 120.677966735) swept perpendicular round 90 degrees of an arc of radius 9 (`path=arc rp=9 edges=none`), untwisted and with a 90 degree twist.
+- Truth, untwisted: the part of the +x tip past the axis sweeps out on the axis's far side, clear of the rest, so V = A rp th + 2 th M, M = the integral over 9 <= x <= 10 of (x - 9) 2 (sqrt(26^2 - x^2) - 24) = 0.134855013 (Simpson, 20000 steps): 1706.044561852 + 0.423659517 = 1706.468221369. Twisted: the tips turn into the axis at both ends and the swept walls cross; no single sweep of the walls is a solid.
+- solidcore (pin 784a872481, `solidcore_ops::sweep::controlled::sweep_controlled`): 1706.044561519 untwisted and 1706.044561711 twisted, both 18 faces and valid.
+- scx: 1706.468221371 untwisted, Full clean, 22 faces; refuses the twisted one (`tight_arc`).
+- Row: none (scx right). Evidence: crates/scx-lab `tests/swept.rs` `a_section_past_the_arcs_axis_is_the_swept_set_or_refused`; the lab point `arc9_untwisted`.
+- Seen: pin 784a872481.
+
+### `twisted-sweep-along-rounds-volume`
+
+**solidcore's rounds on the edges along a strongly twisted straight sweep stand off their screw surface: 0.0655 mm^3 too much at a full turn in 10 mm, the body valid.**
+- Input (user case 19, lab case `twisted_star_sweeps`): the same star swept 10 mm straight, r 0.2 on its 16 edges along the path (`edges=along r=0.2`), twist 90 and 360.
+- Truth: body and rounds are screw symmetric and the ends are sections, so V = 10 (A - 4 tip + 8 root + 4 hole), each the slice area between the two walls and the envelope of the rolling ball's discs (derived in crates/scx-lab `tests/swept.rs`, `along_volumes`; independent of the envelope's step count to 1e-6): 1198.804820 at 90 and 1117.540970 at 360.
+- solidcore (pin 784a872481): 1198.805513 (+6.9e-4) and 1117.606482 (+6.55e-2).
+- scx: 1198.804815 (-5e-6) and 1117.540908 (-6.2e-5), 34 faces, warned (sampled steps owed) under Sample.
+- Row: none (scx right). A family with `twisted-notch-bottom-round-volume`. Evidence: `tests/swept.rs` `rounds_along_a_twisted_path_meet_the_screw_derivation`.
+- Seen: pin 784a872481.
