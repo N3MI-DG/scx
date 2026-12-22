@@ -146822,3 +146822,22 @@ ordinary lane (PF6925). sampled: none new. retries: none.
 - pin: none, its check asks no pair. sampled: none. retries: none.
 - slow-downs: a pair the proof does not decide pays for its cells and then the search, 131 to 346 units on the controls.
 - Tests: scx-check `faces_cross_flat_net.rs`; scx-blend `wing_cap.rs` `a_round_s_slanting_ends_are_searched_in_bounded_work`.
+## PF5100 (tilted rim) as built (12-22, area-rim-glue-1): a step between two drawings wider than the zone is closed
+
+- Case: two unrolled walls whose rims are the same slow wave at two radii (150 and 147, 5e-5 of each), each drawn by its
+  own 128 cubics. Intersect and Union were refused: the restored region was open by 1.4751e-5 at a joint.
+- Cause: the loop goes over from one drawing's curve to the other's where the two are between the zone (1e-5) and the
+  section tolerance (2e-5) apart, at a pair of their own joints. `glue_vertices` moved the end of a run cut inside its
+  cubic, and left two runs that each end at their own piece's end.
+- Fix, two parts. Two such runs within reach are glued, the later carried to the earlier's vertex. Where the joints do
+  not face each other (the slit's half width is 0.05 over each radius, so they lie 6.8e-6 apart along the wall) what is
+  left of the run between them is the step itself: it is carried whole where the gap is wider than the zone and its
+  control polygon no longer than the gap. A longer run is carried over a short part, or left for the region to refuse.
+- The short part's length is its control polygon's, not the parameter's step by the speed at the end: a cubic a hundred
+  long with a handle of 2e-5 read as too short to hold a part, and the first form of this fix moved all of it.
+- Pin: builds the captured rim (Intersect and Union 131 segments, Subtract 116) by `prism::planar_regions_boolean` at the
+  same zone. No pin function's state changes.
+- Test: `boolean_chorded::two_waves_that_part_slowly_from_a_crossing_have_the_closed_form_areas`, joints facing and not, the waves'
+  area read between the straight sides where they stand (at either drawing's or between, within the zone);
+  `profiles::tests`, a long run with a slow start at either end and both, and the step's length either side of the gap.
+- sampled: no new site. retries: none. splits: none.
