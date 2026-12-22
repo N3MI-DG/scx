@@ -1025,7 +1025,7 @@ fn rail_hull(planned: &crate::Planned, edge: EdgeId, face: FaceId) -> Option<Vec
         let k = run.faces().iter().position(|&f| f == face)?;
         let support = run.blend().supports().get(k)?.surface();
         for span in run.spans() {
-            let cell = span.cells().get(k)?;
+            let cell = *span.cells().get(k)?;
             match support {
                 Surface::Plane(p) => out.extend(
                     [
