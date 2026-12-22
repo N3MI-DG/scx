@@ -1141,7 +1141,7 @@ pub(crate) fn interferences(
         let doubles = runs_beside_an_edge(ops, found, budget, stop)?;
         if !doubles.is_empty() {
             found.contacts.truncate(hits);
-            drop_runs(ops, found, &doubles);
+            drop_runs(ops, found, &doubles, budget)?;
             read_spans(ops, &touched, found, budget, stop)?;
         }
         // PF3279: a crossing that is an end vertex's touch on the face is that vertex's.
@@ -1241,13 +1241,37 @@ struct FromVertex {
     made: usize,
 }
 
+/// The contacts and spans read by the passes of [`runs_beside_an_edge`], charged one unit per
+/// 64 in all: a unit is an evaluation or a search step, and an entry read and compared is a
+/// small part of one.
+#[derive(Default)]
+struct Scanned(usize);
+
+impl Scanned {
+    /// Charges a pass over `entries` more.
+    fn pass(&mut self, entries: usize, budget: &mut Budget) -> Result<(), BooleanError> {
+        let before = self.0 / 64;
+        self.0 += entries;
+        budget.charge((self.0 / 64 - before) as u64)?;
+        Ok(())
+    }
+}
+
 /// `g` as a run from a vertex of its edge to a place inside it, where [`inner_end`] made one
 /// contact at that place. `None` for any other span: one with both ends at vertices or neither,
 /// and one whose inner end is on the face's boundary, which is a place of its own.
-fn run_from_vertex(ops: Operands<'_>, found: &Found, g: &Span) -> Option<FromVertex> {
-    let ed = ops.of(g.side).edge(g.edge)?;
+fn run_from_vertex(
+    ops: Operands<'_>,
+    found: &Found,
+    g: &Span,
+    scanned: &mut Scanned,
+    budget: &mut Budget,
+) -> Result<Option<FromVertex>, BooleanError> {
+    let Some(ed) = ops.of(g.side).edge(g.edge) else {
+        return Ok(None);
+    };
     let EdgeShape::Curve { curve, interval } = ed.shape() else {
-        return None;
+        return Ok(None);
     };
     // an end of the edge by its point, as [`inner_end`] reads it: a span's end is read a
     // rounding off the interval's
@@ -1259,8 +1283,9 @@ fn run_from_vertex(ops: Operands<'_>, found: &Found, g: &Span) -> Option<FromVer
     ) {
         (true, false) => (ed.ends()[0], g.t.max()),
         (false, true) => (ed.ends()[1], g.t.min()),
-        _ => return None,
+        _ => return Ok(None),
     };
+    scanned.pass(found.contacts.len(), budget)?;
     let made = found.contacts.iter().position(|c| {
         let [mine, theirs] = match g.side {
             Side::A => c.members,
@@ -1269,26 +1294,34 @@ fn run_from_vertex(ops: Operands<'_>, found: &Found, g: &Span) -> Option<FromVer
         !c.tangent
             && matches!(mine.on, On::Edge { edge, t } if edge == g.edge && t == inner)
             && matches!(theirs.on, On::Face { face, .. } if face == g.face)
-    })?;
-    Some(FromVertex {
+    });
+    Ok(made.map(|made| FromVertex {
         vertex,
         at: curve.point(inner),
         made,
-    })
+    }))
 }
 
 /// Whether anything but the span `k` and the contact its end made is at that end: another
 /// contact with a member there, or another span's end, within the larger of the two distances
-/// they were read at (a distance that is not a number is within). The pin's
-/// `other_event_at_point` (`duplicate_edge_run.rs`).
+/// they were read at (a distance that is not a number is within); or another contact whose
+/// midpoint is within the larger of the two contacts' reaches of the made one's, which stage 3
+/// would put at one point with it though both its members stand off the edge's
+/// ([`crate::points`], asked here without its exceptions). The pin's `other_event_at_point`
+/// (`duplicate_edge_run.rs`), which has no such midpoints.
 fn other_event_at(ops: Operands<'_>, found: &Found, k: usize, run: &FromVertex) -> bool {
     let read = found.spans.get(k).map_or(f64::NAN, |g| g.read);
     let apart = |q: Point3, reach: f64| run.at.distance(q) > read.max(reach);
-    let contact = found
-        .contacts
-        .iter()
-        .enumerate()
-        .any(|(i, c)| i != run.made && c.members.iter().any(|m| !apart(m.point, c.reach)));
+    let made = found.contacts.get(run.made);
+    let joined = |c: &Contact| {
+        made.is_none_or(|m| {
+            let gap = m.mid().distance(c.mid());
+            gap.is_nan() || gap <= m.reach.max(c.reach)
+        })
+    };
+    let contact = found.contacts.iter().enumerate().any(|(i, c)| {
+        i != run.made && (joined(c) || c.members.iter().any(|m| !apart(m.point, c.reach)))
+    });
     contact
         || found.spans.iter().enumerate().any(|(i, s)| {
             i != k
@@ -1406,9 +1439,9 @@ fn within_gap(
 /// The pin's `merge_runs_read_on_neighbour_edges` (`duplicate_edge_run.rs`, pin #29445 and
 /// #29753), which reads the same two edges on the section curve: a run along `e` read on `g`,
 /// or split at `g`, near `v` is one run along `e`. It samples the gap at 17 points.
-// perf: per span that ends at a vertex of its edge and inside it, a pass over the contacts and
-// the spans; for each span on the same face of an edge at that vertex that shares a face with
-// it, one foot and two curve gaps.
+// perf: per span that ends at a vertex of its edge and inside it, two passes over the contacts
+// and two over the spans, charged to the budget ([`Scanned`]); for each span on the same face
+// of an edge at that vertex that shares a face with it, one foot and two curve gaps.
 pub(crate) fn runs_beside_an_edge(
     ops: Operands<'_>,
     found: &Found,
@@ -1417,10 +1450,13 @@ pub(crate) fn runs_beside_an_edge(
 ) -> Result<Vec<usize>, BooleanError> {
     // each run that could go, with the spans that cover it
     let mut runs: Vec<(usize, Vec<usize>)> = Vec::new();
+    let mut scanned = Scanned::default();
     for (k, g) in found.spans.iter().enumerate() {
-        let Some(run) = run_from_vertex(ops, found, g) else {
+        stop.check()?;
+        let Some(run) = run_from_vertex(ops, found, g, &mut scanned, budget)? else {
             continue;
         };
+        scanned.pass(found.contacts.len() + 2 * found.spans.len(), budget)?;
         if other_event_at(ops, found, k, &run) {
             continue;
         }
@@ -1444,12 +1480,21 @@ pub(crate) fn runs_beside_an_edge(
 
 /// Takes the spans at `doubles` ([`runs_beside_an_edge`]) out of `found`, each with the one
 /// contact its inner end made.
-fn drop_runs(ops: Operands<'_>, found: &mut Found, doubles: &[usize]) {
-    let made: BTreeSet<usize> = doubles
-        .iter()
-        .filter_map(|&k| run_from_vertex(ops, found, found.spans.get(k)?))
-        .map(|run| run.made)
-        .collect();
+///
+/// # Errors
+///
+/// [`BooleanError`] where the passes over the contacts exhaust `budget`.
+// perf: charged as the passes of [`runs_beside_an_edge`] are.
+fn drop_runs(
+    ops: Operands<'_>,
+    found: &mut Found,
+    doubles: &[usize],
+    budget: &mut Budget,
+) -> Result<(), BooleanError> {
+    let (mut made, mut scanned) = (BTreeSet::new(), Scanned::default());
+    for g in doubles.iter().filter_map(|&k| found.spans.get(k)) {
+        made.extend(run_from_vertex(ops, found, g, &mut scanned, budget)?.map(|run| run.made));
+    }
     let mut i = 0_usize;
     found.contacts.retain(|_| {
         i += 1;
@@ -1460,6 +1505,7 @@ fn drop_runs(ops: Operands<'_>, found: &mut Found, doubles: &[usize]) {
         k += 1;
         !doubles.contains(&(k - 1))
     });
+    Ok(())
 }
 
 /// A touch of an edge on a face within coincidence of another edge of the same side lying on

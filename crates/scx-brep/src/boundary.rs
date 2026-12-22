@@ -1455,9 +1455,11 @@ fn enclosed(
     enclosed(curve, m, b, depth - 1, left, out)
 }
 
-/// The box of a NURBS pcurve's control points, exact: with weights above zero the whole curve
-/// is in it over its domain. `None` for any other curve, and where `over`, the use's
-/// parameters, runs past the domain: there the end piece is continued, out of the box.
+/// The box of a NURBS pcurve's control points, exact: with every weight 1 the whole curve is
+/// in it over its domain. `None` for any other curve; for one with another weight, whose
+/// stored points are its numerators over its weights only to rounding, so that their box can
+/// miss a point of the curve (1/3 rounds down); and where `over`, the use's parameters, runs
+/// past the domain: there the end piece is continued, out of the box.
 // perf: one pass over the control points, twice per NURBS use of a face's boundary.
 fn control_box(curve: &Curve2, over: &Extent1d) -> Option<Extent2d> {
     let Curve2::Nurbs(n) = curve else {
@@ -1465,7 +1467,7 @@ fn control_box(curve: &Curve2, over: &Extent1d) -> Option<Extent2d> {
     };
     let on = n.domain();
     if !(on.min() <= over.min() && over.max() <= on.max())
-        || n.weights().is_some_and(|w| !w.iter().all(|&w| w > 0.0))
+        || n.weights().is_some_and(|w| !w.iter().all(|&w| w == 1.0))
     {
         return None;
     }
@@ -1791,6 +1793,45 @@ mod tests {
         assert!(b.max().x >= 1.25, "{b:?}");
         assert_eq!(side(&rec, 1.1, 0.5), Some(UvSide::Inside));
         assert_eq!(side(&rec, 1.3, 0.5), Some(UvSide::Outside));
+    }
+
+    /// PF5098: a rational pcurve that ends at numerator 1 over weight 3, or 1 over 49 as
+    /// [`scx_nurbs::NurbsCurve::new`] stores it (its numerator then 1 less a rounding), is not
+    /// held to its stored points: a third is above the stored one. With every weight 1 it is.
+    #[test]
+    fn a_rational_pcurve_is_not_held_to_its_rounded_control_points() {
+        let knots = || scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let of = |c| Curve2::Nurbs(std::sync::Arc::new(c));
+        let homogeneous = |w: f64| {
+            let ends = vec![[0.0, 0.0], [1.0, 1.0]];
+            scx_nurbs::NurbsCurve::<2>::from_homogeneous(knots(), ends, vec![w, w]).unwrap()
+        };
+        let third = homogeneous(3.0);
+        // the stored point is short of a third
+        let stored = third.points()[1][0];
+        let mantissa = (stored.to_bits() & ((1 << 52) - 1)) | (1 << 52);
+        // `mantissa / 2^54`, in [1/4, 1/2)
+        assert!((0.25..0.5).contains(&stored) && 3 * mantissa < 1 << 54);
+        let third = of(third);
+        assert_eq!(control_box(&third, &over), None);
+        let end = use_ends(&EdgeUse::new(
+            EdgeId::from_raw(0),
+            Sense::Forward,
+            UseGeom::Pcurve {
+                curve: third,
+                interval: over,
+            },
+        ))
+        .unwrap()
+        .1;
+        assert!(end.x.lo <= stored && stored < end.x.hi, "{end:?}");
+
+        let points = vec![[0.0, 0.0], [1.0 / 49.0, 1.0 / 49.0]];
+        let new = scx_nurbs::NurbsCurve::<2>::new(knots(), points, Some(vec![49.0, 49.0]));
+        assert_eq!(control_box(&of(new.unwrap()), &over), None);
+        let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0);
+        assert_eq!(control_box(&of(homogeneous(1.0)), &over), whole);
     }
 
     /// The pin's `a_circle_of_conic_arcs_decides_with_no_cell` (#34993, repin-c22), as a

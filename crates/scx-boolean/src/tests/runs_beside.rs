@@ -216,6 +216,84 @@ fn a_run_whose_inner_end_something_else_hits_stays() {
     assert_eq!(w.gone(&spans, &[own, clear]), [w.rising]);
 }
 
+/// A crossing stage 3 would join to the run's end by the two midpoints, though both its members
+/// stand off the edge there, keeps the run: with the reach 1, the edge's point at the origin
+/// and its foot on the face at (0, 0, 1), another crossing with both members at (0.8, 0, 1) is
+/// 1.28 from the edge's point and `sqrt(0.89)` between midpoints. At 1.2 it is clear.
+#[test]
+fn a_run_whose_end_stage_3_would_join_to_another_crossing_stays() {
+    let w = bodies();
+    let (x, r) = (w.inner(), w.reach);
+    let spans = [w.span(w.flat, 10.0), w.span(w.rising, x)];
+    let mut own = w.hit(w.rising, x, false);
+    let at = own.members[0].point;
+    own.members[1].point = at + Vec3::Z * r;
+    let crossing = |along: f64| {
+        let mut c = w.hit(w.flat, x, false);
+        c.members[0].on = On::Edge {
+            edge: w.far,
+            t: 0.0,
+        };
+        for m in &mut c.members {
+            m.point = at + Vec3::X * (along * r) + Vec3::Z * r;
+        }
+        c
+    };
+    let near = crossing(0.8);
+    assert!(near.members.iter().all(|m| m.point.distance(at) > r));
+    assert!(near.mid().distance(own.mid()) < r);
+    assert!(w.gone(&spans, &[own, near]).is_empty());
+    assert!(w.gone(&spans, &[near, own]).is_empty());
+    assert_eq!(w.gone(&spans, &[own, crossing(1.2)]), [w.rising]);
+
+    // the larger of the two reaches decides, whichever contact has it
+    let mut wide = crossing(1.2);
+    wide.reach = 1.31 * r;
+    assert!(
+        wide.members
+            .iter()
+            .all(|m| m.point.distance(at) > wide.reach)
+    );
+    assert!(w.gone(&spans, &[own, wide]).is_empty());
+}
+
+/// The rule's passes are charged to the budget, and it stops when asked.
+#[test]
+fn the_passes_over_contacts_and_spans_are_charged_and_stop() {
+    let w = bodies();
+    let x = w.inner();
+    let found = Found {
+        contacts: vec![w.hit(w.rising, x, false)],
+        spans: vec![w.span(w.flat, 10.0), w.span(w.rising, x)],
+        ..Found::default()
+    };
+    let ask = |budget: &mut Budget, stop: &Stop| runs_beside_an_edge(w.ops(), &found, budget, stop);
+    assert!(ask(&mut Budget::new(0), &Stop::new()).is_err());
+    // with no other span nothing is asked of the curves: the passes alone are charged
+    let alone = |more: usize, mut budget: Budget| {
+        let far = w.hit(w.flat, x + 5.0 * w.reach, true);
+        let mut contacts = vec![w.hit(w.rising, x, false)];
+        contacts.extend(vec![far; more]);
+        let found = Found {
+            contacts,
+            spans: vec![w.span(w.rising, x)],
+            ..Found::default()
+        };
+        let gone = runs_beside_an_edge(w.ops(), &found, &mut budget, &Stop::new());
+        gone.map(|gone| (gone.len(), budget.used()))
+    };
+    // 641 contacts, then those again and twice the one span: 1284 entries
+    assert_eq!(alone(640, Budget::unlimited()).unwrap(), (0, 20));
+    assert!(alone(640, Budget::new(19)).is_err());
+    assert_eq!(alone(0, Budget::unlimited()).unwrap(), (0, 0));
+    let stop = Stop::new();
+    stop.set();
+    assert!(matches!(
+        ask(&mut Budget::unlimited(), &stop),
+        Err(crate::BooleanError::Cancelled)
+    ));
+}
+
 /// A run whose end made no contact ends on the face's boundary, a place of its own.
 #[test]
 fn a_run_that_ends_on_the_faces_boundary_stays() {

@@ -5388,18 +5388,23 @@ impl NetFeet {
 
 /// The sides of `e` that the coordinate `of` of `rail` over `over` is not proved inside of, the
 /// other as far off as may be; `None` where it is proved inside both. By halving: a piece whose
-/// enclosure is inside is done, and one still across a side when it can be halved no further
-/// touches the side or passes it.
+/// enclosure is inside is done. One still across a side when it can be halved no further, or
+/// when the halvings are spent, counts as reaching it: it may touch the side or pass it, or be
+/// inside it with an enclosure too loose to show so.
 fn sides_reached(
     rail: &Curve2,
     over: &Extent1d,
     e: Extent1d,
     of: impl Fn(Point2<Ivl>) -> Ivl,
-) -> Option<[f64; 2]> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[f64; 2]>, GeomError> {
     let (mut low, mut high) = (false, false);
     let mut left = 4096_u32;
     let mut todo = vec![(over.min(), over.max())];
     while let Some((a, b)) = todo.pop() {
+        stop.check()?;
+        budget.charge(1)?;
         let x = of(rail.point_over(Ivl::new(a, b)));
         let (under, above) = (!(x.lo >= e.min()), !(x.hi <= e.max()));
         // nothing here that is not known already
@@ -5417,10 +5422,10 @@ fn sides_reached(
             todo.extend([(m, b), (a, m)]);
         }
     }
-    (low || high).then_some([
+    Ok((low || high).then_some([
         if low { e.min() } else { f64::NEG_INFINITY },
         if high { e.max() } else { f64::INFINITY },
-    ])
+    ]))
 }
 
 /// `rail`, a pcurve on the procedural support `s`, with each control point past a side of the
@@ -5428,12 +5433,14 @@ fn sides_reached(
 /// far any of its points moved in model space ([`move_lifted`]). `None` where the rail is
 /// proved inside every side ([`sides_reached`]), though control points of it may not be; where
 /// `over` runs past the rail's own domain (its points there are no mean of the control
-/// points); or where a control point is past the side by more than `zone`: that is a rail
-/// continued off the net, kept as it is for the reader to refuse.
+/// points); where it has a weight other than 1 (its stored points are then its numerators over
+/// its weights only to rounding, which the bound does not hold); or where a control point is
+/// past the side by more than `zone`: that is a rail continued off the net, kept as it is for
+/// the reader to refuse.
 ///
 /// The rail reaches a side at its end, or between its ends: a chamfer as deep as a round
-/// pocket touches the pocket's rim, the wall's side, at its lowest point, and is traced over
-/// it there by rounding. Only the control points then show the rail to be on the net.
+/// pocket (#29753) touches the pocket's rim, the wall's side, at the middle of its rail, read
+/// at stations as 7e-15 over the side there and 7e-4 inside it at both ends.
 ///
 /// A rail that ends on its support's side is traced there, so its foot is the side's to the
 /// trace's rounding only (a wrapped wall's rim at `v = 0.2`, met at `0.2 + 6e-15`, PF5044).
@@ -5446,33 +5453,44 @@ fn sides_reached(
 /// a NURBS support ends at its knots and the face's box is cut there. A direction the net
 /// covers a whole period of has no side.
 // perf: one pass over the control points per rail on a procedural support, and one enclosure of
-// the support's partials where one is past a side; first a search by halving, at most 4096 pieces
-// a direction, which a rail clear of the sides ends in a few.
+// the support's partials where one is past a side; before that, for a direction with a control
+// point past a side, a search by at most 4096 halvings, each piece charged to the budget.
 fn held_to_net(
     rail: &Curve2,
     over: &Extent1d,
     s: &Surface,
     zone: f64,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Option<(Curve2, f64)>, GeomError> {
     let (Curve2::Nurbs(n), Surface::Procedural(p)) = (rail, s) else {
         return Ok(None);
     };
     let on = n.domain();
     if !(on.min() <= over.min() && over.max() <= on.max())
-        || n.weights().is_some_and(|w| !w.iter().all(|&w| w > 0.0))
+        || n.weights().is_some_and(|w| !w.iter().all(|&w| w == 1.0))
     {
         return Ok(None);
     }
     let (have, dom) = (p.net().domain(), s.domain());
-    let side = |e: Extent1d, d: ParamDomain| match d {
+    // a side only where a control point is past it: elsewhere there is nothing to move
+    let side = |e: Extent1d, d: ParamDomain, k: usize| match d {
         ParamDomain::Periodic { period, .. } if e.length() >= period => None,
-        _ => Some(e),
+        _ => n
+            .points()
+            .iter()
+            .filter_map(|q| q.get(k))
+            .any(|x| !(e.min() <= *x && *x <= e.max()))
+            .then_some(e),
     };
-    let sides = [
-        side(have.x_interval(), dom.u).and_then(|e| sides_reached(rail, over, e, |p| p.x)),
-        side(have.y_interval(), dom.v).and_then(|e| sides_reached(rail, over, e, |p| p.y)),
-    ];
+    let [mut on_u, mut on_v] = [None; 2];
+    if let Some(e) = side(have.x_interval(), dom.u, 0) {
+        on_u = sides_reached(rail, over, e, |p| p.x, budget, stop)?;
+    }
+    if let Some(e) = side(have.y_interval(), dom.v, 1) {
+        on_v = sides_reached(rail, over, e, |p| p.y, budget, stop)?;
+    }
+    let sides = [on_u, on_v];
     if sides == [None, None] {
         return Ok(None);
     }
@@ -5911,7 +5929,7 @@ impl Ctx<'_> {
         };
         let rail = on_knots.as_ref().unwrap_or_else(|| s.rail());
         let zone = self.res.zone().mm();
-        let held = held_to_net(rail, &over, s.surface(), zone, budget)?;
+        let held = held_to_net(rail, &over, s.surface(), zone, budget, self.stop)?;
         let (rail, moved) = held.as_ref().map_or((rail, 0.0), |(c, by)| (c, *by));
         let Some(traced) = traced else {
             return Ok((rail.clone(), false, None));
@@ -13005,9 +13023,9 @@ impl scx_brep::Located for GeomError {
 #[cfg(test)]
 mod tests {
     use super::{
-        FaceRail, Grown, Leg, Lift, Off, Projected, ends_meet, grown_box, held_to_net, in_face_box, leaves_at,
-        lift_over, nearest_run, padded, padded_in_period, pcurve_of, pcurves_meet, projected,
-        slopes_corner, to_feet, within_reach,
+        FaceRail, Grown, Leg, Lift, Off, Projected, ends_meet, grown_box, held_to_net, in_face_box,
+        leaves_at, lift_over, nearest_run, padded, padded_in_period, pcurve_of, pcurves_meet,
+        projected, slopes_corner, to_feet, within_reach,
     };
     use scx_curve::{Circle, Curve, Curve2, Line, Line2};
     use scx_num::budget::{Budget, Stop};
@@ -13106,7 +13124,15 @@ mod tests {
             };
             let whole = Extent1d::new(0.0, 1.0).unwrap();
             let held = |rail: &Curve2, over: Extent1d| {
-                held_to_net(rail, &over, &wall, zone, &mut Budget::unlimited()).unwrap()
+                held_to_net(
+                    rail,
+                    &over,
+                    &wall,
+                    zone,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap()
             };
             let hold = |past: f64| held(&rail(past), whole);
             for past in [6e-15 * (1.0 + side), 1e-9, 0.5 * zone] {
@@ -13168,6 +13194,54 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// PF5098: a rail with a weight other than 1 is left as traced, whichever way its points were
+    /// rounded: rebuilt from them its numerators move even in `u`, where nothing is held (49
+    /// times the stored 1/49 is not 1). With every weight 1 the same rail is held. The search
+    /// for the sides it reaches is charged, and stops when asked.
+    #[test]
+    fn a_rational_rail_past_its_supports_side_is_left_as_traced() {
+        let rebuilt = |w: f64| 1.0 / w * w;
+        assert!(rebuilt(49.0) < 1.0);
+        let (side, over) = (0.2, Extent1d::new(0.0, 1.0).unwrap());
+        let wall = wrapped(3.0, [0.0, side]);
+        let knots = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let rail = |w: f64| {
+            let to = [1.0 / 49.0, side + 1e-9];
+            // numerators whose quotients are the ends, stored rounded
+            let ends = vec![[0.0, 0.1 * w], to.map(|x| x * w)];
+            let c = NurbsCurve::from_homogeneous(knots(), ends, vec![w, w]).unwrap();
+            Curve2::Nurbs(std::sync::Arc::new(c))
+        };
+        let zone = Resolution::default().zone().mm();
+        let held = |rail: &Curve2, budget: &mut Budget, stop: &Stop| {
+            held_to_net(rail, &over, &wall, zone, budget, stop)
+        };
+        for w in [3.0, 49.0] {
+            let got = held(&rail(w), &mut Budget::unlimited(), &Stop::new());
+            assert_eq!(got.unwrap(), None, "{w}");
+            let points = vec![[0.0, 0.1], [1.0 / 49.0, side + 1e-9]];
+            let new = NurbsCurve::new(knots(), points, Some(vec![w, w])).unwrap();
+            let new = Curve2::Nurbs(std::sync::Arc::new(new));
+            let got = held(&new, &mut Budget::unlimited(), &Stop::new());
+            assert_eq!(got.unwrap(), None, "{w}");
+        }
+        let mut budget = Budget::unlimited();
+        let got = held(&rail(1.0), &mut budget, &Stop::new()).unwrap();
+        let (on, _) = got.unwrap();
+        assert_eq!(on.point(1.0), Point2::new(1.0 / 49.0, side));
+        assert!(budget.used() > 0);
+        assert!(matches!(
+            held(&rail(1.0), &mut Budget::new(0), &Stop::new()),
+            Err(super::GeomError::Exhausted(..))
+        ));
+        let stop = Stop::new();
+        stop.set();
+        assert!(matches!(
+            held(&rail(1.0), &mut Budget::unlimited(), &stop),
+            Err(super::GeomError::Stopped)
+        ));
     }
 
     /// Row PF5970: a rail's pcurve on the round (the row `v = 1`) and a cut's crossing it at
