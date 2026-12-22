@@ -215,7 +215,9 @@ const SHORT: NurbsError = NurbsError::Defect {
     why: "a continued polygon's index is outside the knot vector",
 };
 
-/// The weights of continued homogeneous points are positive; else the first that is not.
+/// The weights of continued homogeneous points are positive as computed; else the first that is
+/// not. Enough to make the computed net, not to say that the exact continuation's weights are
+/// positive: a bound on the points in space needs the least weight above its own bound.
 fn check_positive<const D: usize>(points: &[Weighted<D>], n: usize) -> Result<()> {
     match points
         .iter()
@@ -340,7 +342,9 @@ impl<const D: usize> CompatibleCurves<D> {
     /// [`Self::extended`], and a certified bound on how far each control coordinate of the
     /// result (homogeneous on rational curves, the weights counted) is from the exact
     /// continuation's of curves whose coordinates are each within `err` of these (module
-    /// docs): `err` where nothing is continued.
+    /// docs): `err` where nothing is continued. It bounds the homogeneous coordinates only: the
+    /// weights are positive as computed, and a caller that wants a distance in space checks that
+    /// the least is above the bound.
     ///
     /// # Errors
     ///
