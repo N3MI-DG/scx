@@ -1513,10 +1513,10 @@ fn onto_edge_at(
         edge_foot(edge, p, budget, stop)?.map(|(t, q, d)| (d, q, t))
     };
     let mut best = foot.map(|(d, q, t)| (d, Spot::body(Entity::Edge(edge.id()), q), Some(t)));
-    for v in [edge.start(), edge.end()] {
-        let d = v.point().distance(p);
+    for spot in ends(edge) {
+        let d = spot.point.distance(p);
         if best.is_none_or(|(e, _, _)| d < e) {
-            best = Some((d, Spot::body(Entity::Vertex(v.id()), v.point()), None));
+            best = Some((d, spot, None));
         }
     }
     let (_, foot, t) = best.unwrap_or_else(|| {
@@ -1527,6 +1527,26 @@ fn onto_edge_at(
         )
     });
     Ok((foot, t))
+}
+
+/// The two ends of `edge` as points of its faces: where its curve ends, which is its vertex's
+/// point to rounding or, where the vertex is stored a reach from the curve, not the vertex's (a
+/// ball's pole a zone past the rim that stops short of it, row PF6524). A collapsed edge is its
+/// vertex.
+fn ends(edge: Edge<'_>) -> [Spot; 2] {
+    let (start, end) = (edge.start(), edge.end());
+    let at = match edge.shape() {
+        EdgeShape::Curve { curve, interval } => {
+            [curve.point(interval.min()), curve.point(interval.max())]
+        }
+        EdgeShape::Collapsed => [start.point(), end.point()],
+    };
+    let spot = |v: scx_brep::Vertex<'_>, q: Point3| {
+        let held = v.point().distance(q) <= ROUND * v.point().to_vec().max_dimension();
+        Spot::body(Entity::Vertex(v.id()), if held { v.point() } else { q })
+    };
+    let [s, e] = at;
+    [spot(start, s), spot(end, e)]
 }
 
 /// The nearest point of the face, edge or probe curve a cell or piece is of, as [`onto`],

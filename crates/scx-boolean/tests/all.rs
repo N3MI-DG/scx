@@ -96,6 +96,7 @@ mod point_dip;
 mod point_touch;
 mod pole_ball_union;
 mod pole_caps;
+mod pole_contact;
 mod pole_on_rims;
 mod probe3_c_section_face_plane;
 mod probe3_tolerance_cases;
