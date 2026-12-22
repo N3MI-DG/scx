@@ -46,22 +46,27 @@
 //! **The faces.** Each circle's contact is written on `q`, the tangent of half its angle from
 //! the middle of its arc, and `q(z)` is fitted by cubics with matching slopes. The circle is
 //! rational of degree 2 in `q`, so each rim is a rational curve of degree 6 that lies on its
-//! circle whatever the fit: only which points a ruling joins is approximate. Weights are scaled
-//! to 1 at both ends, so the straight edges run at constant speed on their faces. Both panels
+//! circle whatever the fit: only which points a ruling joins is approximate. The two control
+//! points next to a resting end are the exception (below). Weights are scaled to 1 at both
+//! ends, so the straight edges run at constant speed on their faces. Both panels
 //! at an edge are written from the same row, so they share it exactly.
 //!
 //! **The bound.** Over each span the exact contact is enclosed by a Taylor model with outward
 //! rounding, and the cubic subtracted from it: the largest value left bounds how far the fit
 //! moves a point along its circle. A wall point a fraction of the way along its ruling moves by
-//! no more than the larger of its ends does, so [`HullFit::within`] bounds every wall point's
+//! no more than the larger of its ends does, and what the resting ends' control points are
+//! moved by is bounded and added, so [`HullFit::within`] bounds every wall point's
 //! distance from the hull's own ruling point, and the hull's from the wall. The spans are halved
-//! until it is within the caller's tolerance. The walls lie inside the exact hull, every point
-//! being between two points of the circles.
+//! until it is within the caller's tolerance.
 //!
 //! **The panels' corners.** Where a ruling is tangent to a circle its contact stands still to
 //! first order while the other moves. No parameter gives both a finite speed that is not zero,
 //! so the panel's chart is singular at that one corner, and the rim's edge starts or ends there
-//! at rest. The two panels either side of it have one tangent plane there.
+//! at rest. It is a regular curve slowed to a stop only while its second and third derivatives
+//! there are parallel: turned apart by rounding alone they make a cusp of radius zero. So the
+//! control points at a resting end are stored on one line exactly, in whole steps of a grid
+//! (`fit::Rest`), and the end's vertex is on the grid too. That is so for the body as made;
+//! a turn or a move rounds the points again. The two panels either side of it have one tangent plane there.
 
 mod error;
 mod fit;
@@ -82,8 +87,8 @@ use scx_nurbs::{KnotVector, NurbsCurve, NurbsError};
 use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError};
 
 pub use error::{CircleHullRefusal, CircleHullShape};
-use fit::Cubic;
-use support::Arc;
+use fit::{Cubic, Rest};
+use support::{Arc, Tip};
 
 use crate::Made;
 use crate::assembly::Assembly;
@@ -191,14 +196,15 @@ pub fn hull_of_circles(
     let [fit_a0, fit_a1, fit_b0, fit_b1] = &fitted.rows;
     let [low, high] = place.tips();
     // Where the tangents from the other circle's tip touch each circle.
-    let (touch_a, touch_b) = (a.map(|c| c.point(c.reach)), b.map(|c| c.point(-c.reach)));
+    let [rest_a0, rest_a1, rest_b0, rest_b1] = &fitted.rests;
+    let (touch_a, touch_b) = ([rest_a0.end, rest_a1.end], [rest_b0.end, rest_b1.end]);
     let rows_a = [
-        row(&a[0], fit_a0, [low, touch_a[0]]),
-        row(&a[1], fit_a1, [low, touch_a[1]]),
+        row(&a[0], fit_a0, low, rest_a0),
+        row(&a[1], fit_a1, low, rest_a1),
     ];
     let rows_b = [
-        row(&b[0], fit_b0, [touch_b[0], high]),
-        row(&b[1], fit_b1, [touch_b[1], high]),
+        row(&b[0], fit_b0, high, rest_b0),
+        row(&b[1], fit_b1, high, rest_b1),
     ];
     let mut knots = vec![0.0; 7];
     for &z in fitted.knots.iter().skip(1) {
@@ -332,9 +338,9 @@ struct Row {
     weights: Vec<f64>,
 }
 
-/// The rational curve of degree 6 that `arc` runs with `q` the `cubics`, from `ends[0]` to
-/// `ends[1]` (its own ends, as the vertices have them).
-fn row(arc: &Arc, cubics: &[Cubic], ends: [Point3; 2]) -> Row {
+/// The rational curve of degree 6 that `arc` runs with `q` the `cubics`, between its own `tip`
+/// on the line and the end where its contact stands still.
+fn row(arc: &Arc, cubics: &[Cubic], tip: Point3, rest: &Rest) -> Row {
     // C(3, i) C(3, j) / C(6, i + j): a cubic, and its square, at degree 6
     const CUBE: [f64; 4] = [1.0, 3.0, 3.0, 1.0];
     const SIXTH: [f64; 7] = [1.0, 6.0, 15.0, 20.0, 15.0, 6.0, 1.0];
@@ -365,38 +371,21 @@ fn row(arc: &Arc, cubics: &[Cubic], ends: [Point3; 2]) -> Row {
             out.weights.push(w * scale);
         }
     }
-    let [first, last] = ends.map(|p| [p.x, p.y, p.z]);
-    // Where the contact stands still the first two control points are one point, exactly: a
-    // difference left by rounding would be read as a direction there.
-    let rests = |q: Option<&Cubic>, at: [usize; 2]| {
-        q.is_some_and(|q| {
-            at.map(|i| q.get(i))
-                .windows(2)
-                .all(|w| w.first() == w.last())
-        })
-    };
-    if rests(cubics.first(), [0, 1])
-        && let (Some(p), Some(w)) = (out.points.get_mut(1), out.weights.get_mut(1))
-    {
-        (*p, *w) = (first, 1.0);
-    }
-    if rests(cubics.last(), [2, 3])
-        && let Some(n) = out.points.len().checked_sub(2)
-        && let (Some(p), Some(w)) = (out.points.get_mut(n), out.weights.get_mut(n))
-    {
-        (*p, *w) = (last, 1.0);
-    }
-    if let Some(p) = out.points.first_mut() {
-        *p = first;
-    }
-    if let Some(p) = out.points.last_mut() {
-        *p = last;
-    }
-    if let Some(w) = out.weights.first_mut() {
-        *w = 1.0;
-    }
-    if let Some(w) = out.weights.last_mut() {
-        *w = 1.0;
+    // The arc's own tip at one end, and inward from the other where the contact stands still.
+    let from_start = [
+        (0, tip),
+        (0, rest.end),
+        (1, rest.end),
+        (2, rest.third),
+        (3, rest.fourth),
+    ];
+    let last = out.points.len().saturating_sub(1);
+    for (n, (i, p)) in from_start.into_iter().enumerate() {
+        let at_start = (n == 0) == (arc.tip == Tip::Start);
+        let i = if at_start { i } else { last.saturating_sub(i) };
+        if let (Some(point), Some(weight)) = (out.points.get_mut(i), out.weights.get_mut(i)) {
+            (*point, *weight) = ([p.x, p.y, p.z], 1.0);
+        }
     }
     out
 }

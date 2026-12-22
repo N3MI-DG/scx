@@ -2443,6 +2443,119 @@ mod tests {
         );
     }
 
+    /// `3 (t^2, e t^3 + k t^4)` stopped at `t = 0`, as a quartic over a span of length `long`.
+    #[derive(Debug, Clone, Copy)]
+    struct Stopped {
+        e: f64,
+        k: f64,
+        long: f64,
+        weights: [f64; 5],
+        at: [f64; 3],
+        reversed: bool,
+    }
+
+    impl Stopped {
+        fn check(self) -> ShapeCheck {
+            // The Bernstein coefficients, whole in x so that a move keeps them exactly.
+            let plane = [
+                [0.0, 0.0],
+                [0.0, 0.0],
+                [0.5, 0.0],
+                [1.5, 0.75 * self.e],
+                [3.0, 3.0 * (self.e + self.k)],
+            ];
+            let [x, y, z] = self.at;
+            let mut points = plane.map(|[a, b]| [a + x, b + y, z]).to_vec();
+            let mut weights = self.weights.to_vec();
+            let mut ends = [EndSupport::FacesTangent, EndSupport::Free];
+            if self.reversed {
+                points.reverse();
+                weights.reverse();
+                ends.reverse();
+            }
+            let mut knots = vec![0.0; 5];
+            knots.extend([self.long; 5]);
+            let knots = KnotVector::new(4, knots).unwrap();
+            ShapeCheck {
+                curve: Arc::new(NurbsCurve::new(knots, points, Some(weights)).unwrap()),
+                ends,
+                res: Resolution::DEFAULT,
+            }
+        }
+    }
+
+    /// Row `PF6392`: `C'' x C''' = 0` is read as a regular curve slowed to a stop, and nothing
+    /// near it is. A cubic term across the tangent makes a cusp, its radius zero at the stop
+    /// however small the term, and test 14 finds it on either side, though the fourth-order
+    /// term alone would pass (`k = 0.5`). Inside the pin's zero (`1e-12`) the term is taken for
+    /// rounding, as `PF2421` records; what is passed over there is under `1e-12` of the span.
+    /// Moved, reversed, reweighted and over a short span the answers are the same.
+    #[test]
+    fn a_stop_is_a_slowed_curve_only_where_its_turn_vanishes() {
+        let plain = Stopped {
+            e: 0.0,
+            k: 0.5,
+            long: 1.0,
+            weights: [1.0; 5],
+            at: [0.0; 3],
+            reversed: false,
+        };
+        let uneven = [1.0, 1.0, 1.25, 0.875, 1.5];
+        for form in [
+            plain,
+            Stopped {
+                weights: uneven,
+                ..plain
+            },
+            Stopped {
+                long: 1.0 / 64.0,
+                ..plain
+            },
+            Stopped {
+                at: [64.0, 0.0, -8.0],
+                ..plain
+            },
+            Stopped {
+                weights: uneven,
+                long: 1.0 / 64.0,
+                at: [64.0, 0.0, -8.0],
+                ..plain
+            },
+        ] {
+            for reversed in [false, true] {
+                let at = if reversed { form.long } else { 0.0 };
+                let cusp = ShapeVerdict::Fails {
+                    test: ShapeTest::Radius,
+                    at,
+                };
+                for (e, k, want) in [
+                    (0.0, 0.5, ShapeVerdict::Passes),
+                    (0.0, -0.5, ShapeVerdict::Passes),
+                    (0.0, 1000.0, cusp),
+                    (1e-10, 0.5, cusp),
+                    (-1e-10, 0.5, cusp),
+                    (1e-10, -0.5, cusp),
+                    (1e-15, 0.5, ShapeVerdict::Passes),
+                    (-1e-15, 0.5, ShapeVerdict::Passes),
+                ] {
+                    let s = Stopped {
+                        e,
+                        k,
+                        reversed,
+                        ..form
+                    };
+                    let check = s.check();
+                    let v = check.run(&mut Budget::new(1_000_000), &Stop::new());
+                    assert_eq!(v.unwrap(), want, "{s:?}");
+                    if want == ShapeVerdict::Passes {
+                        let (from, _) = check.limit_start(usize::from(reversed), 1e-4).unwrap();
+                        assert!(from <= 1e-12 * form.long, "{s:?}: {from:e}");
+                    }
+                }
+            }
+        }
+    }
+
     /// Row `PF2421` (ruling 12-09): the three rib edges of a kinked concave N x N fill
     /// (`curved_step`'s block on a cylinder of radius 20, the three corner edges only, `K`
     /// chamfered 0.3 and `A`, `B` rounded 0.5), as built: each leaves `fa` or `fb` at zero
