@@ -71,7 +71,8 @@ use std::sync::Arc;
 use scx_brep::op::{Cx, Done, Raise, Report, Warning, WarningKind, record_owed};
 use scx_brep::{
     Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, FaceSide, Fin,
-    Given, LoopRecord, Origin, RegionId, ShellId, ShellRecord, UseGeom, VertexId, VertexRecord,
+    Given, LoopRecord, Origin, RegionId, ShellId, ShellRecord, UseGeom, UvSide, VertexId,
+    VertexRecord,
 };
 use scx_curve::{Curve, Line};
 use scx_num::Proofs;
@@ -1601,7 +1602,15 @@ impl Read {
             }
         }
         let heights = [lo, hi].map(|h| h + moved);
-        let found = sweep::one_to_one(&swept, swept_over, closed, heights, budget, stop)?;
+        // the box swept runs over the faces' holes and past their rims: only a point inside a
+        // face is the solid's (the net swept is read at the faces' own uv)
+        let kept = |cell| {
+            group
+                .iter()
+                .filter_map(|&f| body.face(f))
+                .any(|f| f.side_of_cell(cell) == Some(UvSide::Inside))
+        };
+        let found = sweep::one_to_one(&swept, swept_over, closed, heights, &kept, budget, stop)?;
         if found == Sweeps::OneToOne {
             return Ok(found);
         }

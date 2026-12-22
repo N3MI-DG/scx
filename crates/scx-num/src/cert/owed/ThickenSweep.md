@@ -16,7 +16,8 @@ and finds it there. A bound site, `bound(in_place)`: noted on the group's first 
 on one of its edges.
 Under `Proofs::Prove` a sweep the proof leaves undecided (`scx_offset::sweep::Sweeps::Undecided`,
 its bounds reached with no fold and no meeting found, row PF6570) is owed the same way, on the
-same face; one found to fold or to meet itself is refused.
+same face; one found to fold is refused, and one with two points inside its faces proved to have
+one image (`Sweep::proved_meeting`).
 Owed: the sweep's proof (`sweep::one_to_one`) for each group, or the crossing check of the
 built solid's pairs it leaves out, after which the solid is proved not to meet itself.
 Twin: scx-offset::thicken_spline::a_trough_thickens_unswept_under_sample_with_the_sweep_owed
