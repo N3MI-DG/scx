@@ -142548,3 +142548,32 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
   mesh record by label; it holds no geometry and stays there.
 - tests: `tests/qualify.rs`: the pin's seven but for `mesh_facet_edges` and the volume's, and the inputs above.
 - sampled: none. retries: none. slow-downs: none (new entries, not measured).
+
+## PF6493 as built (12-22): a sheet's edge extended the distance all along it
+
+- Case: `scx_local::extend_sheet` on a one-face sheet, one edge picked. The surface used to grow one parameter step past
+  the side, sized so that the distance held at the side's middle; elsewhere it differed with no word of it.
+- Pin (#33017, `solidcore_ops::extend::all_along`): where one step is not one distance (`Surface::distance_is_uniform`),
+  the edge moves to its geodesic offset across the surface, continued as asked, the neighbours carried on along their
+  geodesics to meet it; where that is refused, one step as before, with `ExtendNote::MiddleOnly`.
+- scx: `scx_surface::distance_is_uniform` picks the route up front; `Grow::all_along` runs `curved_trim` on the whole-box
+  face. Its refusal is the pin's own retry (`Owed::PinRetry`, RD108), answered by the step and said:
+  `WarningKind::DistanceAtMiddle { asked, why }`. A stop, a spent budget and a defect are passed on.
+- Differs from the pin, each on purpose:
+  - An offset face grown by a step is measured across the offset itself (`extend_offset_across`); the pin measures its base, so
+    3 past the straight side of a radius 10 cylinder offset by 2 ran 3.6. The length is enclosed from the base's partials
+    to order 4 (Taylor's remainder per panel) within 1e-7 of the distance; where a base has none (a blend's), it is the
+    quadrature under `Owed::OffsetLength` (76). Shells keep `extend_offset_by_distance`.
+  - The sides a trim crosses are read on the continued surface. The pin reads them on the face's own, where a point out
+    past a corner has its foot at the corner: an uneven offset's neighbour, carried 3, ends 0.012 past the second side
+    and was missed, so the trim was refused as past the continuation.
+  - A geodesic keeps its direction in space over a joint that is only tangent (docs/12
+    `geodesic-offset-over-tangent-joint`).
+- A slip in our port, fixed: a Runge-Kutta stage landing exactly on a knot was read on the piece ahead (the pin's `f <= reach` counts it).
+  A geodesic over a joint was then first order in the step, and could settle 2.3e-4 short over 5.
+- A padded net's certificate holds a pcurve whose poles are a rounding past the side (`kept_in`): a fit along u = 1 had a
+  pole at 1 + 2^-52, and its gap was left with no finite bound.
+- Truth: sphere of radius 4, quarter patch to latitude 60 degrees: `21.7656 + (4 pi / 3) 4 sin(d / 4)`, so 25.910885, 29.798444 and
+  33.186559 at 1, 2 and 3. The pin gives the first two and stays at the middle for the third.
+- Limit, the pin's too: on an analytic face the working box ends at `3 d` or a full turn, so a long extension stays at the
+  middle (sphere from 4, cone from 15) though the surface goes on.
