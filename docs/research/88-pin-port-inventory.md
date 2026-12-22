@@ -146040,9 +146040,14 @@ sampled: none. retries: none. slow-downs: two or more rational comparisons on a 
 - Route: no pin route to port, the pin does not check. `scx_paths` `turned_back` proves the walls clear by interval
   enclosures of the tracks, pair by pair (heights, boxes, one-way crossing, a direction within a half turn), and each
   end's section clear of them. Clear: it builds. Not: `LawFault::Folds`, naming the least radius met, the reach towards
-  it, the place, and whether the walls are shown to cross or only not shown clear. The old rule (every point crosses
+  it, the place, and whether the walls are shown to meet or only not shown clear. Both verdicts rest on enclosures: that
+  walls meet is shown on a stretch of the outline round an extreme of its height that crosses the path's first section
+  forwards and a tight one backwards (derived in the module docs). The old rule (every point crosses
   its section one way) still clears a sweep first, and the search runs only where it does not.
-- The one-way rule reads the reach by side on a path in one plane: a profile wholly outside the bend is not refused.
+- The one-way rule reads the reach by side on a path in one plane: a profile wholly outside the bend is not refused. The
+  guard behind it reads the reach both ways, so where the outer side alone passes a bend's radius the walls' own proof
+  takes its place.
+- A disc at 0.995 of the reach a 350 degree ring of cubic spans allows builds too: its sections turn back by thousandths.
 - Still refused, undecided: a path not in one plane, a closed one, one with corners, once a section turns back. A
   profile square to the path is held to the bend's radius as before (`TightArc`).
 - Tests: `a_leaning_profile_builds_until_its_walls_cross` (reach just under and over the turn-back, 10, 12 and 25; a disc
