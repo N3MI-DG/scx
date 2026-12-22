@@ -500,8 +500,7 @@ point lens_on_spline_nurbs
   scx {"area":null,"kind":"refused","name":"sweep_law","node":0,"outcome":"sweep_law","rank":0,"volume":null}
 
 point arc10_untwisted
-  note The tip on the bend's axis (R19e): V = A rp th = 1895.605069; scx refuses the spindle torus.
-  row PF6370
+  note The tip on the bend's axis (R19e): V = A rp th = 1895.605069; the lens arcs' spindle walls close to a pole there.
   mode sample
   param L 10.0
   param ang 90.0
@@ -522,12 +521,10 @@ point arc10_untwisted
   param twist 0.0
   param w 2.0
   pin {"area":1455.5269113771008,"edges":47,"faces":18,"outcome":"valid","rank":4,"vertices":31,"volume":1895.6050683544493}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"spindle_torus","node":0,"outcome":"spindle_torus","rank":0,"volume":null}
+  expect match
 
 point arc10_untwisted_nurbs
-  note NURBS twin of arc10_untwisted: The tip on the bend's axis (R19e): V = A rp th = 1895.605069; scx refuses the spindle torus.
-  row PF6370
+  note NURBS twin of arc10_untwisted: The tip on the bend's axis (R19e): V = A rp th = 1895.605069; the lens arcs' spindle walls close to a pole there.
   mode sample
   param L 10.0
   param ang 90.0
@@ -548,8 +545,7 @@ point arc10_untwisted_nurbs
   param twist 0.0
   param w 2.0
   pin {"area":1455.5269113771008,"edges":47,"faces":18,"outcome":"valid","rank":4,"vertices":31,"volume":1895.6050683544493}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"spindle_torus","node":0,"outcome":"spindle_torus","rank":0,"volume":null}
+  expect match
 
 point helix_fitted
   note The helix as a drawn 3D spline (R19f): V = A L cos(lean), the spline leaving 1.79 degrees off the profile's normal (tests/swept.rs). 50 faces: an edge at the first and last inner fit points, where the walls crease. The pin's lab route refuses it, SolidCraft's builds 18 faces at 7953.381180.

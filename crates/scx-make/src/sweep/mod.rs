@@ -1769,7 +1769,7 @@ fn screwed(
 ///   closed path that doubles back where it closes; [`Unsupported::HelixPiece`], [`Unsupported::CornerOnArc`],
 ///   [`Unsupported::Segment`] for a profile segment of a kind with no exact NURBS form, and
 ///   [`Unsupported::SpindleTorus`] for a profile arc whose circle crosses an arc piece's
-///   axis outside it and that ends on the axis; a [`Defect`](crate::Defect) when the body does not finish, or
+///   axis outside it in a section that is not rigid; a [`Defect`](crate::Defect) when the body does not finish, or
 ///   [`MakeError::Full`].
 /// - Rails or a helix piece along a smooth open path: those of [`placements`] at every
 ///   station, [`Refusal::Placement`], a shape's [`Refusal::Law`] between the stations,

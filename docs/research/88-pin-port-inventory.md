@@ -146095,3 +146095,36 @@ sampled: none. retries: none. slow-downs: two or more rational comparisons on a 
   known -> truth.
 - sampled: the skin is `Owed::PathSkin` as before. retries: none new. slow-downs: a few more stations beside each
   uncut joint of an oblique skin (`// perf:` in `Walk::creased`), fewer walls; not measured.
+
+## area-lab-star-sweep-1 as built (12-22): PF6370 a swept arc that ends on the bend's axis
+
+- Case: the star section of `twisted_star_sweeps` (tips at 10) swept a quarter turn round an arc of radius 10, so one
+  tip lies on the bend's axis. scx refused it `spindle_torus`: the tip's two sides lie on circles that cross the axis
+  there. Truth, Pappus: A rp th = 1895.605069; the pin 1895.605068, 18 faces, 47 edges, 31 vertices.
+  scx counts 49 edges: each of the tip's two walls also has its side closed to the pole, of no length.
+- Built: such an arc's wall is the exact revolution of its rational form, as PF1604 already made it for an arc clear of
+  the axis (the pin sweeps the same arc as a B-spline of revolution). The end on the axis is the revolution's pole: the
+  wall has no rail there, but a collapsed edge at the vertex, a line in `u` in its pcurve (`Build::general_wall`), as the
+  revolve writes its spindle arcs. One rule for every arc whose circle crosses the axis; nothing is split by angle.
+- An end up to the zone past the axis counts as on it. The arc then stops where its circle meets the axis
+  (`stopped_at_axis`), and its walls, rims and caps are read from the shorter arc; run on, its wall would have a pole
+  inside it and its radius turned about beyond. The part left out must lie within the zone of the end. On a steep arc it
+  need not (tip 8e-6 past the axis, the circle meeting it 8e-5 away): refused `TightArc`, naming the reach.
+- One circle per arc (12-22, star-sweep-3). An arc's two ends may differ in their distance from its centre by up to the
+  region's resolution; the circle is of their mean. It was read again from the stopped arc, whose ends have another mean,
+  and the wall's generator passed the axis inside the wall by 3e-7 (tip 1e-6 past the axis or on it, far point 8e-6 off).
+  Now `Lp::circles` holds the circle and the interval kept of it, chosen once, and the walls, rims and caps read that.
+  Whether an end is past the axis is read on the circle, so an end given on the axis may be drawn back too.
+  `Spindle::overshoot` then checks the generator's own end: past the axis by more than its rounding, or farther than the
+  zone from the vertex, is refused `TightArc`. Test: `an_arc_with_unequal_ends_keeps_one_circle_to_the_axis`.
+- Still refused: a vertex turning in place farther than the zone from the axis on such a circle (`TightArc`, PF3346), an
+  arc in a section that is not rigid (`SpindleTorus`).
+- A wall snapped to the horn torus (`Snaps`) is snapped only where its circle passes the axis by at most the zone.
+- Tests: `sweep_spindle::a_spindle_arc_ending_on_the_axis_sweeps_to_its_pole` (an arc bulging out, one hollowed in, a
+  lens with its tip on the axis; a quarter, a half and nearly a whole turn; volume by Green's theorem to 1e-9, no
+  finding; it replaces the test that asserted the refusal) and the lab's `a_tip_on_the_arcs_axis_turns_in_place` (both
+  modes). Points `arc10_untwisted` and its NURBS twin: known -> match.
+- Left: where two walls share only the pole, both pointed there (an arc's wall and a cone, or the two arcs' walls of a
+  plain lens), the full check may leave their touch open (`Unresolved`, about 1e-5 across): row PF6800. The test allows
+  that pair, by face, and nothing else. The star's two walls at the pole come out clean in both modes.
+- sampled: none. retries: none. slow-downs: none known (these cases were refused); not measured.

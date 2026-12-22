@@ -144,6 +144,35 @@ fn an_arc_sweep_is_pappus() {
     }
 }
 
+/// A tip on the bend's axis (rp 10, PF6370): its two walls close to one vertex there, so the
+/// body has an edge and a vertex less than the clear bend's, Pappus's volume, and no finding,
+/// proved and sampled.
+/// The pin counts 47 edges: here each of the tip's two walls also has its side closed to the
+/// pole, an edge of no length.
+#[test]
+fn a_tip_on_the_arcs_axis_turns_in_place() {
+    let want = section_area(&star(10.0, 2.0, 6.0)) * 10.0 * PI / 2.0;
+    let point = at(&[
+        ("edges", text("none")),
+        ("path", text("arc")),
+        ("rp", num(10.0)),
+    ]);
+    let r = run(
+        &load(CASE, &point).unwrap_or_default(),
+        &[Mode::Sample, Mode::Prove],
+    );
+    assert_eq!(r.modes.len(), 2);
+    for m in &r.modes {
+        let v = volume(m);
+        assert!((v - want).abs() <= 1e-9 * want, "{v} against {want}: {m:?}");
+        assert_eq!(m.counts, Some([18, 49, 31]), "{m:?}");
+        assert!(
+            m.unmet.is_empty() && m.findings.is_empty() && m.undecided == 0,
+            "{m:?}"
+        );
+    }
+}
+
 /// Past the bend's axis (rp 9 under tips at 10) the untwisted sweep is the swept set, the tip's
 /// far part on the axis's other side, not the plain Pappus figure (docs/12
 /// `controlled-sweep-past-arc-axis`); twisted, the walls cross and scx refuses.
