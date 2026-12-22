@@ -147893,10 +147893,18 @@ alone, and a round end meets the notch's walls tangent.
   `scx_boolean::tangent_ball`): the ball of the round's definition meets the cone at the rail alone, proved. The net is read
   as near that definition as its sampled distance says, so the pair owes `Owed::TangentContact`.
 - Where the two rails cross on the cone (`contact::on_rails`): an edge that bounds the support of a stated contact can meet
-  the round only on its rails, so stage 2 solves the crossing of the two curves, seen along the support's normal or axis.
-  It read the edge against the round's net before. A net 6e-7 off its cone crosses the edge up to 2.4e-3 from the rail, so
-  the rail's own span ended at no merged point (`LooseSpan`): 12 of the 20 whole rounds at the touch were refused in Sample.
-  A rail is used only once proved to lie on its support; a false fact is refused by stage 2 as before.
+  the round only on its contact line, so stage 2 solves the crossing of the two curves, seen along the support's normal or
+  axis. Read against the round's net, 6e-7 off its cone, the edge crossed up to 2.4e-3 from the rail, and the rail's own span
+  ended at no merged point (`LooseSpan`). A rail is used only once proved to lie on its support; a false fact is refused by stage 2.
+- Which edges are the contact line (`given::covering`): the contact's own proof names the end row of the round's surface that
+  is the line (the ball's foot on the cone, `tangent_ball::rail_is_high`; the net's rim on a plane, `tangent_along::rim_met`).
+  The stated edges that keep to that row are the rails; every other edge must be proved to leave it at its own ends, or
+  the pair is read as any other. A round cut square across its rail leaves a sliver of the section, 2e-4 mm long, on the
+  cone beside the rail's end. It was stated as a rail and made the older rule say no, and named by a row of the wrong
+  parameter it stood in for the rail. Both lost touch rounds 1, 3, 7, 12, 14, 15, 18 and 20, and left bodies at six other
+  sizes (touch rounds 5 and 16 among them) that Prove's Full check rightly faulted or could not decide.
+- `scx_curve::circle_gap::one_hyperbola`: the flat's outline is an edge of the body and of what its round takes off, and the
+  search for a crossing of the two along each other is not made, as for two arcs of one circle: 2.7 G of 8.8.
 - PF6453 has the same kind of node between two tori, inside one surface pair: scx-ssi places it there. Here the node lies on
   edges of both operands, and stage 2 names it. One size needs PF6453's: d 49 at round 5 under Prove is refused
   (`SsiPair` Torus/Procedural, `Unresolved` beside the node).
@@ -147906,6 +147914,19 @@ alone, and a round end meets the notch's walls tangent.
 - Tests: scx-blend `touching_flat.rs` (rounds 1 to 20 at the touch; d 49 to 51 at rounds 2, 5, 10; a slot, a bar, a pocket),
   `cone_contact.rs` (the contact, on wrong cones too); scx-boolean `given.rs`
   `a_tangent_fact_on_an_edge_off_the_face_is_refused` (a rail that is seen as a point).
-- sampled: `Owed::TangentContact` at the cone contact, pending. retries: none. slow-downs: two rounds on plain bodies and
-  four Booleans where the pin's roll takes one Boolean and one blend; one edge-surface test per stated tangent contact, for
-  every caller of `boolean_given` that states one. Not measured.
+- Sizes (cone 100 to 50 over 100; both modes; main 91ed5bf980, pin 4ea5c83307): touch, rounds 0.5 and 1 to 20: all built at the truth
+  within 1.7e-3 mm3, where main and the pin build the rolled body, 0.28 to 2743.6 mm3 under it. Beside, 108 sizes a mode:
+  105 in Sample and 104 in Prove, main and the pin 43. Refused: d 49.9 at 7 and 15, d 52 at 7, d 49 at 5 in Prove, and the
+  touch at 0.25, which main builds rolled.
+- Prove's Full check leaves 13 bodies of right volume undecided and faults one more: at d 49, round 7, the two rounds' section
+  bends to a radius of 3.4e-5 mm where the check asks 1.0e-4 (`TrimShape`, `CurveShape`), which main refuses to build and Sample
+  builds clean. The undecided pairs looked at (seven of the 13) are the torus and
+  the round where they touch (depth up to 1.0000061e-5 against 1.00000004e-5 allowed) and the cone and the round along the
+  rail (`SsiRefused`); main has three of them.
+- Costs (instructions:u, release, blend alone, one reading; Sample main / this / pin, then Prove): touch at round 5 0.60 / 6.14 / 3.17 G,
+  2.65 / 7.11 / 12.09 G; at round 1 0.72 / 5.96 / 2.50 G, 10.5 / 8.31 / 15.5 G; d 55 at 5, not this route, 0.40 / 0.41 / 0.66 G.
+  Main and the pin build the other body at the touch.
+- sampled: `Owed::TangentContact` at the cone contact, pending. retries: none. slow-downs: Sample at the touch, 1.9 (round 5) and 2.4
+  times (round 1) the pin: two rounds on plain bodies and four Booleans where the pin's roll takes one Boolean and one blend;
+  what is left is the two rounds' own section and the uv fits. One edge-surface test and one contact proof per stated tangent
+  contact, for every caller of `boolean_given` that states one.
