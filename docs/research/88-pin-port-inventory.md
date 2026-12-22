@@ -142185,10 +142185,11 @@ searched kinds. The boxes are `Extent2d` and `Extent3d`, whose empty box is no b
   1e6 out, control 1e-6 off, 8.7e-4 from it. The pin keeps its `Seg2::Conic` and ends where it was given.
 - `segment::ellipse_of`: the ellipse is kept only where each end, bounded on its own and rounded outward, is placed: the point at the angle
   read (the far end's with the sweep's rounding) is at the end, and from the angle meant to the angle read the arc moves by no more than
-  `|E'| d + major d^2 / 2`. Both within 16 roundings of the ellipse's largest coordinate (a dozen steps lead from the control points to the
-  point read back; over 72,000 ends of random arcs, a probe, the most seen on axes up to 3 to 1 is 9), and twice what an end was moved. Else the rational
-  form, exact, as the pin's.
-- Seen on those arcs: with axes 10 to 1 up to 15 roundings, 30 to 1 up to 41, 100 to 1 up to 110 at an end half way between the axes, few at
+  `|E'| d + major d^2 / 2` (its second derivative is at most the major radius). Both bounds must come within a limit, else the rational form
+  is held, exact, as the pin's. The limit has two parts. 16 roundings of the ellipse's largest coordinate is a selection limit: it chooses
+  which ellipses are kept, and nothing says that the rounding must fit inside it. Twice the distance the caller moved an end is a cap that the
+  test enforces, not a property of how the angle of a point off the ellipse is read. A bound or a limit that is not finite is declined.
+- Seen on 72,000 ends of random arcs (a probe): with axes up to 3 to 1 up to 9 roundings, 10 to 1 up to 15, 30 to 1 up to 41, 100 to 1 up to 110 at an end half way between the axes, few at
   the axes' own ends. So a quarter ellipse stays one however flat, and an arc of a flat one that ends between its axes is often held as its
   rational form where it was an ellipse.
 - An end at a tip fixes its angle only to the square root of its rounding, so between its ends the arc's parameter may slide so far along the
@@ -142196,5 +142197,6 @@ searched kinds. The boxes are `Extent2d` and `Extent3d`, whose empty box is no b
 - Left: an ellipse kept is cut and joined (`Segment::part`, `with_end`) by the same reading, unbounded: an end moved 2.5e-7 at a join may
   read back 1e-5 off on an ellipse 50 to 1.
 - Tests: scx-planar `conic_held.rs`: 7770 controls off the chord by 1e-16 to 100 times the scale, both ways round; the two cases above;
-  arcs that start, end or turn by a tip of ellipses down to 1e-8 thin; a thin conic joined across a gap and cut.
+  arcs that start, end or turn by a tip of ellipses down to 1e-8 thin; a thin conic joined across a gap and cut. `segment.rs`
+  `an_ellipse_whose_bounds_are_not_finite_is_declined`.
 - sampled: none. retries: none. slow-downs: two enclosed points a conic below weight 1, not measured.
