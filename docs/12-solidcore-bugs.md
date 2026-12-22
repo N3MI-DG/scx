@@ -6414,6 +6414,17 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Evidence: scx-frames `tests/joint_plate.rs` `a_side_edge_runs_as_far_as_the_plate`.
 - Row: none (scx right). Seen: SolidCraft 54472e42f5, pin 784a872481.
 
+### `pin-joint-of-members-nearly-in-line`
+
+**SolidCraft refuses a joint plate ("members must meet at one point") where a chord is drawn in two halves a hair out of line, because the halves' own lines meet far from the joint.**
+- Input (`cad_geom::plate_layout::{meets_mean, lines_pass_near}`, tolerance 0.5): lines from (0, 0) to (1000, 0), from (0, 1e-5) to (-1000, 3e-5), and from (0, 0) to (0, 800).
+- Truth: all three pass within 1e-5 of the origin.
+- SolidCraft (54472e42f5, as at the pin 784a872481, run): the joint is (166.67, 3.3e-6), 166.67 from the branch, so refused. The mean weighs the halves' meeting at (500, 0) like the two real ones; halves in line to within 1e-9 are skipped.
+- scx (PF5076; Brett, D106, 12-22): `scx_frames::joint_lines::joint_point` is the point within the tolerance of every line whose squared distances from them sum least: (0, 5e-6). Where every line passes through one point the two agree. Where three do not, the joint moves (y = 0, x = 0 and x + y = 3: (0.75, 0.75), the pin's (1, 1)), by more than the lines miss each other where two of them are nearly parallel: research 88 "PF5076 as built" has the measured moves. SolidCraft's mean stays as `mean_of_meetings`, for joints saved under it.
+- The limit is 0.5 for every member, equality included, with no allowance for rounding: a joint past it by a rounding is refused, though the pin's mean passes it in some orders of its members (Brett, D110, 12-22; 2 of 320,000 joints made to touch the limit).
+- Evidence: scx-frames `tests/joint_lines.rs` `a_chord_in_two_halves_nearly_in_line_keeps_its_joint`, `a_split_chord_that_leans_a_hair_keeps_its_joint`, `two_joints_the_mean_passes_by_a_rounding_are_apart_in_every_order`.
+- Row: none (scx right). Seen: SolidCraft 54472e42f5, pin 784a872481.
+
 ### `pin-hole-beside-an-arc-refused`
 
 **SolidCraft's hole test finds places inside a plate's arc edge off the plate, up to 8e-4 deep on a disc of radius 260: it reads the arc as chords.**

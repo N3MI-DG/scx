@@ -146217,13 +146217,14 @@ resolution (PF3173) and then returns no body, which is still `Touch`. A refusal 
   slow-downs: a bend reading and a covering of the foot at each pick's ends, once the face has a run.
   Instructions, base 219b67d46c to 77f71347c7 (before that box was carried to the end of the part), chamfer 2: beside a square end wall 83M to 64M stopped, 48M to 30M cut under; beside a leaning end wall that stops short of the part's
   end, 166M to 194M stopped (round 2: 185M to 215M), 100M to 175M cut under, where both shas took too much (see the test above), so that work is new; with no end wall, unchanged.
-## PF5076 plates as built (12-22): cad-geom slice S10, the plates of `plate_layout`, and `plate_samples` (research 107)
+## PF5076 plates as built (12-22): cad-geom slice S10, `plate_layout` and `plate_samples` (research 107)
 
 SolidCraft's `cad_geom::{plate_layout, plate_samples}` at 54472e42f5 (both as at the pin 784a872481) onto scx types.
 
 - `scx_frames::joint_plate`: `Strip` (a member's band, its direction a `UnitVec2`), `plate_outline` over `Arm`s, and what is
   asked of the finished `Plate`: `runs`, `overhangs`, `hole_fits`, `hole_runs`, `contact`, `packers`. A `Plate` is a planar
   `Region` of one loop of lines and arcs, so a boundary that crosses itself, is open or runs clockwise cannot be asked.
+- `scx_frames::joint_lines`: `MemberLine` (`in_plane`, `at_joint`, `passes_within`), `joint_point`, `mean_of_meetings`, `member_frame`.
 - `scx_frames::end_plate`: `EndPlate::samples`. A hole is its two ends; the centre, the slot's length and which way it runs
   follow from them and cannot disagree.
 - **Contracts.** Every number is checked where it is given, against `MAX_SIZE` (1e6) and its own range, also when nothing
@@ -146236,7 +146237,7 @@ SolidCraft's `cad_geom::{plate_layout, plate_samples}` at 54472e42f5 (both as at
   is now judged once, finished. The pin's segment helpers were in scx-planar already.
 - **Tolerances.** A piece of edge on a strip, and a piece left out for its length, are judged at the region's resolution (the
   pin's `EPS`, 1e-9); a hole's distances keep the pin's 1e-9.
-- **Differs, scx right** (docs/12 `pin-overhang-stops-at-reach`,
+- **Differs, scx right** (docs/12 `pin-overhang-stops-at-reach`, `pin-joint-of-members-nearly-in-line`,
   `pin-hole-beside-an-arc-refused`).
 - **Refused by a cause of its own**: fewer than two ends (the pin: `NoPlate` for none, `MembersTooClose` for one), an end
   open on both sides, as two members in line (the pin draws a plate of no area there and answers `NoPlate`), a set-back that
@@ -146247,12 +146248,46 @@ SolidCraft's `cad_geom::{plate_layout, plate_samples}` at 54472e42f5 (both as at
   next). On the 16,680: contact and packers within 1e-3 mm2 everywhere (51 packer lists of the same area in another number of
   parts), edge runs the same; overhangs the same but for 118 plates where scx's are longer (`pin-overhang-stops-at-reach`);
   hole runs the same on 16,663 (every plate built when that was run).
-- Ledger: 29 `cad_geom::{plate_layout, plate_samples}::*` keys. The members' lines, their joint point and the plane they lie in
-  are the slice's second part.
-- tests: scx-frames `joint_plate.rs`, `end_plate.rs`: every pin test of these functions and the closed forms of
+- **The joint point** (Brett, D106, 12-22, for new joints and ones edited on purpose) is, of the points within the tolerance
+  of every line, the one whose squared distances from them sum least. That is the free least-squares point where it is within
+  the tolerance, else the best point on a side of the polygon the tolerance leaves: closed form, no iteration. The
+  polygon may have no width: two members twice the tolerance apart leave the line midway between them, and the joint is on it.
+  The f64 polygon is taken a few roundings wide. The f64 places in it are then looked for along the side the least sum is on,
+  in stretches four times as long each time: the grid of f64 is reduced (Gauss) to the shape of the stretch, all the strips
+  bounding its depth, so a strip far narrower than the grid's step costs no more. The place of the least sum in the first
+  stretch that has one is compared with the places beside the mean of the meetings, and what is returned has passed
+  `passes_within(tol)` on every line. The lines are sorted first, so their order changes no bit. The search ends after a
+  fixed number of places, so where rounding decides, the least sum is the least of the places looked at and not proved. No
+  joint: fewer than two lines, every two parallel within 1e-9 (the pin's), no point within the tolerance (`Apart`, proved in
+  exact arithmetic for `|(q - a) x d| <= tol` with each line's stored end and direction, not for every place the rounded
+  `passes_within` lets by), or `Unresolved`: there is a point, and the search found no f64 place that passes.
+- **Members that just touch.** 320,000 joints with two members 1 apart, parallel or leaning by 1e-12 to 1e-3, one to three
+  across the midline, members 1 or 500 to 5000 long, turned any way and up to 1e6 from the origin, so that rounding decides
+  whether the tolerance leaves a point. The pin's mean passes for 53,281. scx refuses 2 of those: their strips as stored have
+  no point in common (`Apart`, proved; by 5.0e-17 and 2.4e-17 mm; refused by choice: Brett, D110), and the pin's mean passes by a rounding, in 4 of the 6 and
+  93 of the 120 orders of their members (test `two_joints_the_mean_passes_by_a_rounding_are_apart_in_every_order`). scx has a joint for 199,842 more and leaves
+  74 `Unresolved`. In all of them, and in the 20,000 below as listed, backwards, drawn from the other ends and moved by 1e3 and
+  by 1e6, the lines shuffled give the same bits, and no sum of squares is over the pin's mean's, or over that of 168 random
+  places around the joint that pass, by more than 1e-10.
+- **The pin's rule stays** as `mean_of_meetings`, for joints saved under it. What a reopened model does is not decided here.
+- **The joint point moves.** 20,000 sets of two to five lines that miss one point by 1e-6 to 0.5 mm, SolidCraft's tolerance
+  of 0.5 for a joint. Both accept 18,153; there the point is over 0.1 mm from the pin's mean on 632, over 0.5 on 32, over 1
+  on 4 (median 1.6e-5, one in a hundred over 0.26). The worst is 3.39 mm: members at 109.9, 117.3 and 296.6 degrees that miss
+  by up to 0.09, two of them 0.75 degrees from parallel; the pin's joint is 0.43 from the farthest line, scx's 0.072. scx
+  accepts 1,832 joints the pin refuses and refuses none the pin accepts; the other 15 are two members in line. The same with
+  the members listed or drawn the other way round, and moved by 1e3 and by 1e6.
+- **Why not another rule.** The least largest distance accepts the same joints, but chord halves 0.3 apart that lean 1e-7 put
+  its point 0.15 off a branch it could lie on; this one stays within 0.00015 of the branch from -1e-3 to 1e-3. The free least-squares
+  point is refused for one joint the pin accepts (it is 0.516 from a line).
+- **Its price.** Where the tolerance decides, the point can jump with a hair of lean: in 20,000 split chords, over 0.1 mm for 5.
+  Two members alone, nearly in line, meet far along them under every rule; `at_joint` then says they do not reach it.
+  Cost a joint (release), the pin's mean then `joint_point`: 17 and 53 ns for two lines, 27 and 85 for three, 53 and 233 for
+  five; 2 to 4 us where the tolerance decides (5 of the 20,000). `mean_of_meetings` gives the pin's bits on all 20,000 for the same ends and directions, at 12, 18 and 65 ns.
+- Ledger: the 37 `cad_geom::{plate_layout, plate_samples}::*` keys.
+- tests: scx-frames `joint_plate.rs`, `joint_lines.rs`, `end_plate.rs`: every pin test of the two modules and the closed forms of
   SolidCraft's `joint_plate_tests.rs` that reach them.
 - sampled: `hole_runs` (the caller's places) and `EndPlate::samples` (places to look at); neither is recorded on an entity, and
-  nothing is owed. retries: none. slow-downs: (release, a call, the pin's then scx's) `contact` 1.6 and 12.3 us, `packers` 5.3
+  nothing is owed. retries: none. slow-downs: `joint_point` as above; (release, a call, the pin's then scx's) `contact` 1.6 and 12.3 us, `packers` 5.3
   and 29.8 us, `plate_outline` 0.27 and 3.2 us, with set-back and cuts 0.95 and 7.4 us. Each result is proved a region
   here, which the pin leaves to its caller; how much of the difference that is was not measured.
 

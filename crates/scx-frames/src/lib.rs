@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! Structural frames (01 §1.2, research 86 §4): members and their end trims and mitres (FR2); tube copes (FR3); gussets (FR4, [`gusset`]); section corners (FR5, [`corners`]); plates over a joint of members (PF5076, [`joint_plate`]) and what an end plate asks of the wall behind it ([`end_plate`]). Not scx-make's `frames`
+//! Structural frames (01 §1.2, research 86 §4): members and their end trims and mitres (FR2); tube copes (FR3); gussets (FR4, [`gusset`]); section corners (FR5, [`corners`]); plates over a joint of members (PF5076, [`joint_plate`], [`joint_lines`]) and what an end plate asks of the wall behind it ([`end_plate`]). Not scx-make's `frames`
 //! module, which is the rotation-minimising frame a sweep carries its profile by (86 Q8).
 //!
 //! A helper crate (86 R18): it computes only closed-form placement (a section's axes, the
@@ -35,6 +35,7 @@ mod cut;
 pub mod end_plate;
 mod error;
 pub mod gusset;
+pub mod joint_lines;
 pub mod joint_plate;
 mod member;
 mod path;

@@ -21,6 +21,8 @@
 //! | `seg_length`, `seg_piece`, `seg_distance`, `line_crossings` | [`Segment::length`], [`Segment::part`], [`Segment::distance_to`], [`carrier_crossings`] |
 //! | `circle_loops` | [`Segment::circle`], a hole of the plate's [`Region`] |
 //!
+//! The lines the members come from are in [`crate::joint_lines`].
+//!
 //! The circle of arc edges is Kåsa's: I. Kåsa, "A circle fitting procedure and its error
 //! analysis", IEEE Trans. Instrum. Meas. 25(1), 1976.
 
@@ -49,7 +51,7 @@ const TURN_SLACK: f64 = 1e-9;
 const FIT_SINGULAR: f64 = 1e-12;
 
 /// Two lines are parallel when their directions' cross product is under this (the pin's).
-const PARALLEL: f64 = 1e-9;
+pub(crate) const PARALLEL: f64 = 1e-9;
 
 /// A number a layout is given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -512,7 +514,7 @@ fn check(arms: &[Arm], shape: &OutlineShape, limits: &OutlineLimits) -> Result<(
 
 /// Where the line through `p` along `u` meets the line through `q` along `v`; `None` when they
 /// are parallel.
-fn meet(p: Point2, u: UnitVec2, q: Point2, v: UnitVec2) -> Option<Point2> {
+pub(crate) fn meet(p: Point2, u: UnitVec2, q: Point2, v: UnitVec2) -> Option<Point2> {
     let d = u.cross(v.as_vec());
     (d.abs() >= PARALLEL).then(|| p + u.as_vec() * ((q - p).cross(v.as_vec()) / d))
 }
