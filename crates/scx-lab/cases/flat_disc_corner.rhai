@@ -11,10 +11,11 @@
 // The solid before the round is the same for every `drawn`, so the rounded one must be too. solidcore's follows the
 // cylinder's origin (docs/12 cylinder-spring-follows-its-origin): its edge there moves 0.03 mm for
 // 100 mm and its volume by up to 0.13 mm3 a corner, so the point drawn from 100 below expects the
-// pin's volume from 1 below, not from there. The kernel's own test (scx-blend curved_setback
-// a_set_back_corner_does_not_follow_its_cylinder_s_origin) holds one body to 1e-8.
+// pin's volume with the origin at the middle height of the corners' edges (z 8), 2334.004770101,
+// not the pin's from 1 or 100 below. The kernel's own test (scx-blend curved_setback
+// a_set_back_corner_does_not_follow_its_cylinder_s_origin) compares the drawings of one body.
 //
-// No closed form for the fill: a clean body is expected, never a volume or a count.
+// No closed form for the fill: over the free parameters a clean body is expected, no volume.
 
 describe("flat_disc_corner", "Disc with a flat, its rim, the flat's top edge and both uprights rounded, the two corners set back");
 
