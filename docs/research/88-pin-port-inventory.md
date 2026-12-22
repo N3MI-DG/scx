@@ -146200,6 +146200,8 @@ resolution (PF3173) and then returns no body, which is still `Touch`. A refusal 
     blend runs on there, along an edge that was not picked. Each end is given back for its own pick, less the bands of the others, so a cut on another edge stands.
   - So does a run of one foot, where the box round that foot stops short of the part's end that way: a ridge across the whole part has its far side's foot on another face, and the edge
     past the ridge was blended.
+    What is tested is whether carrying the box on to the part's reach changes it, not whether the box already covers the part's end: on a straight edge the box is moved by the part's
+    reach from the vertex, so the extra Booleans can also run where they give nothing back.
     With the edge past the ridge picked too the pair is still refused (`TooLarge`, or `IntoMaterial` for a stopped chamfer) wherever a wall has to be carried on: the box that takes the
     ridge away holds the other pick's band. The two asked in turn are not tested.
   - A wall that leans is carried on along its plane: at a lean of `m` along the edge for each 1 up, a chamfer of `d` takes `m d^3 / 6` less than square to the face.
