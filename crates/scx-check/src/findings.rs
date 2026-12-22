@@ -427,18 +427,21 @@ pub enum Finding {
         allowed: Length,
     },
     /// Under [`Scope::Full`]: two faces of shells that share neither of them meet where no
-    /// vertex or edge of the body holds the contact (`PF1120`, [`crate::cross`]): a point of
-    /// their intersection, a tangent curve or point of contact included, lies within
-    /// `allowed` of both faces and further than that past the reach of every vertex the two
-    /// share. Shells of one body meet only on topology they share (a point loop's vertex, a
-    /// vertex of two regions, BO25); a void touching its solid's skin inside a face, at a
-    /// point or along a curve, is a pinch no record holds.
+    /// vertex or edge of the body holds the contact (`PF1120`, [`crate::cross`]). Faces that
+    /// share no vertex: the least distance between them, each closed and trimmed, is within
+    /// `allowed` (`PF6524`). Faces that share one: a point of their intersection, a tangent
+    /// curve or point of contact included, lies within `allowed` of both faces and further than
+    /// that past the reach of every vertex the two share. Shells of one body meet only on
+    /// topology they share (a point loop's vertex, a vertex of two regions, BO25); a void
+    /// touching its solid's skin inside a face, at a point or along a curve, is a pinch no
+    /// record holds.
     ShellsTouch {
         /// The lower face.
         a: FaceId,
         /// The higher face.
         b: FaceId,
-        /// A point of the contact.
+        /// A point of the contact: of the lower face, within `allowed` of the other, where
+        /// the two share no vertex.
         witness: Point3,
         /// Coincidence for the pair, as [`Finding::FacesCross`]'s.
         allowed: Length,
