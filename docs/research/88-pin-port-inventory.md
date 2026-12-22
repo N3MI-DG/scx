@@ -147548,8 +147548,17 @@ alone, and a round end meets the notch's walls tangent.
 - A stretch past the zone has the pieces at its sides halved. The refusal stands where those are followed to a
   sixty-fourth of its width, where one can be cut no further, or past 2^12 pieces (counted as the knots are read). A face
   not read as wrapped does no more work.
-- Not read: rows inside a piece that lies along them to rounding, together under a billionth of the face's height, which
-  the sampled reading takes as one row. A loop's corners are where they are evaluated.
+- Every row between two others is read. An earlier form left out those inside a piece lying along them to a billionth of
+  the face's height, with every side there: on a face 1e7 high that was a strip 6e-4 high, covered twice by 4.5 zones, and
+  the height of the rest of the face says nothing of a width. A piece that runs along the rows more than across them, one
+  way, is moved across them instead, away from the face, by `dv + |Dv/Du| du`, and joined to its ends: what lies along a
+  row to rounding is then a strip of that height with its sides where they are, not a box covered any number of times.
+  Only a single row is not read by itself; it is the edge of the rows beside it. A loop's corners are where they are
+  evaluated.
+- The rounded fraction where two sides cross, and the order read at a part's middle, are worth at most `32 e m` of a place
+  (`e` the machine epsilon, `m` the largest place): two sides out of the order read are closer than that all over the part.
+  Each side is moved outward by twice it, and each width read four times it wider (`PLACE_GRAIN`). A face whose places are
+  rounded by about the zone keeps its refusal.
 - `overlaps` counted a pair of sides' crossings one turn at a time without end; it now takes at most 2^18 a face and
   refuses past them, or where the sides stand past 2^52 turns apart.
 - Pin: builds the case at the seams tried (0, 0.613 and -0.613), by `boolean::boolean`; its volume is the closed
@@ -147557,5 +147566,10 @@ alone, and a round end meets the notch's walls tangent.
 - Tests: `coil_slot::a_thin_slot_from_inside_the_wall_is_cut_across_the_seam`, three seams and every height, on the
   closed form; `a_slanted_sides_bow_is_read_along_the_row`, `a_side_that_turns_back_is_read_to_its_turn`,
   `a_wrap_between_samples_is_not_cleared_by_finer_ones`, `a_pcurve_of_too_many_knots_is_not_followed`,
-  `sides_crossing_past_the_cap_are_refused`.
+  `sides_crossing_past_the_cap_are_refused`, `a_strip_under_a_bow_is_read_however_tall_the_face_is`,
+  `an_end_along_a_row_to_rounding_is_no_wrap`, `sides_that_cross_together_are_out_of_order_by_less_than_the_grain`,
+  `places_rounded_past_the_zone_clear_nothing`.
+- Cost of the second reading, on faces read as wrapped only (wall time on a CI runner, tests' profile): 5.0 to 7.0 ms for
+  a slot's wall of 8 uses, cleared, the same as when rows were left out (5.3 to 7.1), against 0.015 ms for the sampled
+  reading; 0.02 to 0.56 ms for the controls that are wraps, refused.
 - sampled: no new site; the overturning is proved, the first reading sampled as before. retries: none. splits: none.
