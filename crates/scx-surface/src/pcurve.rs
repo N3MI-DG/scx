@@ -3427,6 +3427,12 @@ fn tube_circle(
 /// How often [`covers`] halves the interval at most: a piece this short has not closed.
 const COVER_HALVINGS: u32 = 40;
 
+/// How many pieces [`covers`] reads at most for each knot span of the curve in the interval. A
+/// piece's hull stands off its curve by the square of the piece's length, and so does a curve
+/// from a side it touches, so a touch leaves a few pieces open at each halving and no more; a
+/// span of degree `p` touches the sides at most `2 (p - 1)` times inside.
+const COVER_PIECES_A_SPAN: usize = 1024;
+
 /// The pcurve of a NURBS curve `C` on the net `S` as it is stored, and a bound on
 /// `|S(p(t)) - C(t)|` over all of `over`, at most `tol`; `None` where the bound does not close
 /// (row PF6562).
@@ -3445,9 +3451,10 @@ const COVER_HALVINGS: u32 = 40;
 ///
 /// The second part holds only where `p` stays on the net's domain. [`covers`] proves that over
 /// `over`, to an allowance `e` past each side (`tol` in space, for a curve that runs along a
-/// side to rounding). There the end piece runs on, and de Boor's algorithm takes at each of its
-/// `n` steps a combination whose coefficients sum in size to at most `1 + 2 e / h`, `h` the
-/// shortest span: the part is `d (1 + 2 e / h)^n` for each direction.
+/// side to rounding). The box's ends are rounded towards the domain ([`allowed`]), so no point it
+/// takes is farther out than the `e` paid for. There the end piece runs on, and de Boor's
+/// algorithm takes at each of its `n` steps a combination whose coefficients sum in size to at
+/// most `1 + 2 e / h`, `h` the shortest span: the part is `d (1 + 2 e / h)^n` for each direction.
 fn on_net(
     c: &NurbsCurve<3>,
     s: &NurbsSurface<3>,
@@ -3478,12 +3485,13 @@ fn on_net(
             [d.dot(dx), d.dot(dy)]
         })
         .collect();
-    let mut off = 0.0_f64;
+    let (mut off, mut pieces) = (0.0_f64, 0_usize);
     for (k, w) in c.knots().windows(2).enumerate() {
         let &[a, b] = w else { continue };
         if !(a < b && b > over.min() && a < over.max()) {
             continue;
         }
+        pieces = pieces.saturating_add(COVER_PIECES_A_SPAN);
         let held = k.checked_sub(c.degree())?..=k;
         for (&[u, v], &p) in uv.get(held.clone())?.iter().zip(c.points().get(held)?) {
             off = off.max(map.miss([Ivl::from(u), Ivl::from(v)], p));
@@ -3514,30 +3522,45 @@ fn on_net(
             net = net * grown;
         }
         let d = knots.domain();
-        *side = Ivl::new(d.min() - past, d.max() + past);
+        *side = allowed(d, past);
     }
     let bound = (Ivl::from(off) + net).hi;
     // a bound that is not a number does not pass either
-    (bound <= tol && covers(&pc, over, chart)).then_some((pc, bound))
+    (bound <= tol && covers(&pc, over, chart, &mut pieces)).then_some((pc, bound))
+}
+
+/// `d` and at most `past` beyond each end of it: the ends are rounded towards `d`, never
+/// farther out than `past` (to nearest, `10 - 2.5e-6` stands 2.5000000008e-6 from 10), and
+/// never inside `d`.
+fn allowed(d: Extent1d, past: f64) -> Ivl {
+    let past = Ivl::from(past);
+    let lo = Ivl::from(d.min()).sub_ulp(past).hi.min(d.min());
+    let hi = Ivl::from(d.max()).add_ulp(past).lo.max(d.max());
+    Ivl::new(lo, hi)
 }
 
 /// Whether `pc`'s points over `over` are proved to lie in the box `chart`: the interval is
-/// halved until each piece's enclosure does.
-fn covers(pc: &Curve2, over: Extent1d, chart: [Ivl; 2]) -> bool {
+/// halved until each piece's enclosure does. Not proved where a piece does not close within
+/// [`COVER_HALVINGS`], or once `left`, the pieces it may still read, has run out.
+fn covers(pc: &Curve2, over: Extent1d, chart: [Ivl; 2], left: &mut usize) -> bool {
     let within = |x: Ivl, side: Ivl| x.is_finite() && side.lo <= x.lo && x.hi <= side.hi;
     let apart = |x: Ivl, side: Ivl| x.is_finite() && (x.hi < side.lo || side.hi < x.lo);
     let mut pieces = vec![(over.min(), over.max(), COVER_HALVINGS)];
-    while let Some((a, b, left)) = pieces.pop() {
+    while let Some((a, b, halvings)) = pieces.pop() {
+        let Some(rest) = left.checked_sub(1) else {
+            return false;
+        };
+        *left = rest;
         let p = pc.enclose_jet_over(a, b).point;
         let at = [(p.x, chart[0]), (p.y, chart[1])];
         if at.iter().all(|&(x, side)| within(x, side)) {
             continue;
         }
         let m = 0.5 * (a + b);
-        if left == 0 || !(m > a && m < b) || at.iter().any(|&(x, side)| apart(x, side)) {
+        if halvings == 0 || !(m > a && m < b) || at.iter().any(|&(x, side)| apart(x, side)) {
             return false;
         }
-        pieces.extend([(a, m, left - 1), (m, b, left - 1)]);
+        pieces.extend([(a, m, halvings - 1), (m, b, halvings - 1)]);
     }
     true
 }
@@ -3747,6 +3770,43 @@ mod tests {
     }
 
     const TOL: f64 = 1e-9;
+
+    /// Row PF6562 (review 1222hH): the box `on_net` holds a pcurve to stands no farther past a
+    /// net's domain than the allowance its bound pays for, at knots off zero too. Each
+    /// difference below is exact (its operands are within a factor 2 of each other); rounded to
+    /// nearest, the side at 10 stands `2.500000000793534e-6` out.
+    #[test]
+    fn the_room_past_a_domain_is_no_more_than_the_bound_pays_for() {
+        let past = 2.5e-6;
+        assert!(10.0 - (10.0 - past) > past, "to nearest it is farther out");
+        assert!((1.0 + past) - 1.0 > past, "and so at the other end");
+        let mut rng = Rng::new(6562);
+        let mut sides = vec![(10.0, 13.0, past), (-3.0, 1.0, past), (1e6, 2e6, past)];
+        // an allowance under the rounding of the knots, which leaves the domain itself
+        sides.push((1e12, 2e12, past));
+        for _ in 0..1000 {
+            let lo = 2000.0 * rng.next_signed_unit();
+            sides.push((
+                lo,
+                lo + 1.0 + 50.0 * rng.next_f64(),
+                1e-7 + 1e-5 * rng.next_f64(),
+            ));
+        }
+        for (lo, hi, past) in sides {
+            let room = allowed(span(lo, hi), past);
+            assert!(
+                room.lo <= lo && lo - room.lo <= past,
+                "{lo} {past}: {room:?}"
+            );
+            assert!(
+                room.hi >= hi && room.hi - hi <= past,
+                "{hi} {past}: {room:?}"
+            );
+            // and gives up no more than the rounding
+            let ulps = 4.0 * f64::EPSILON * (lo.abs().max(hi.abs()));
+            assert!(lo - room.lo >= past - ulps && room.hi - hi >= past - ulps);
+        }
+    }
 
     /// The truth check: a fine sampling of `over` mapped through the pcurve and then the
     /// surface lands back on the curve at the same parameter, to rounding of the sizes.
