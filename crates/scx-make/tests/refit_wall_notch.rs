@@ -39,7 +39,7 @@ use scx_make::{Span, extrude};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -285,6 +285,47 @@ fn a_notch_across_a_seam_of_the_refit_wall_is_cut() {
                 "{along} {proofs:?}: {} vs {want}",
                 volume(&c)
             );
+        }
+    }
+}
+
+/// The record's notch (PF6533): its bottom is a half circle on the chord of its top's ends,
+/// so its rim's arc ends at the corner under the wall, `1e-9` off it, and leaves it steeply.
+/// Under Prove the rim met the wall at a point of the wall far along from its own end, and the
+/// corner's vertex recorded that distance (`0.0325` in the record, over the check's limit).
+/// Every vertex of the cut must stand within the resolution's coincidence of its faces: none
+/// records more than the two walls' own `1e-8` and the rounding of the two fits. The notch's
+/// volume is its depth 0.5 times the half disc on the chord and the arch's rise over it.
+#[test]
+fn a_round_notch_whose_corners_end_under_the_refit_wall_records_no_wide_vertex() {
+    let y = notch_heights(MOVE, 1e-9);
+    let x0 = -HALF + 2.0 * HALF * T0;
+    let at = |k: usize| Point2::new(x0 + WIDTH * k as f64 / 3.0, y[k]);
+    let (p, q) = (at(0), at(3));
+    let centre = Point2::new((p.x + q.x) / 2.0, (p.y + q.y) / 2.0);
+    let b = extruded(
+        vec![
+            Segment::arc(centre, p, q, Sense::Forward),
+            cubic(rev([p, at(1), at(2), q])),
+        ],
+        0.5,
+        1.0,
+    );
+    let half_disc = std::f64::consts::PI * (q - p).length_squared() / 8.0;
+    let cut_out = 0.5 * (half_disc + WIDTH * (mean(y) - (y[0] + y[3]) / 2.0));
+    assert!((volume(&b) - cut_out).abs() <= 1e-9, "{}", volume(&b));
+    let a = sheet();
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let c = cut(&a, &b, proofs);
+        let want = 2.0 * HALF * mean(ARCH) - cut_out;
+        assert!(
+            (volume(&c) - want).abs() <= 1e-7,
+            "{proofs:?}: {} vs {want}",
+            volume(&c)
+        );
+        for v in c.vertices() {
+            let acc = v.accuracy().map_or(0.0, |r| r.acc.length().mm());
+            assert!(acc <= 1e-5, "{proofs:?}: {:?} records {acc:e}", v.point());
         }
     }
 }
