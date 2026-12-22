@@ -1651,7 +1651,7 @@ fn a_moved_ball_s_poles_are_one_point_across_their_bands() {
 
 /// A meridian whose parametric speed jumps at a knot (row PF6875): a quarter circle and an arc
 /// of `turn` radians after it, each on half of the parameter, 3 off the axis. One circle, so
-/// its offset is the torus of tube radius `1 + d` out of the tube and `1 - d` into it, at the same
+/// its offset, as a revolution or as its net, is the torus of tube radius `1 + d`, at the same
 /// `uv` within the offset's own bound, whichever side of the knot.
 #[test]
 fn a_meridian_whose_speed_jumps_at_a_knot_offsets_to_its_torus() {
@@ -1670,35 +1670,96 @@ fn a_meridian_whose_speed_jumps_at_a_knot_offsets_to_its_torus() {
             Some(vec![1.0, H, 1.0, cos_of(half), 1.0]),
         )
         .unwrap();
-        let s = revolution(&g);
-        for d in [0.5, -0.5] {
+        let of = revolution(&g);
+        let Surface::Procedural(p) = &of else {
+            unreachable!()
+        };
+        let net = Surface::Nurbs(Arc::clone(p.shared_net()));
+        for (s, d) in [(&of, 0.5), (&of, -0.5), (&net, 0.5), (&net, -0.5)] {
             let mut budget = Budget::new(50_000_000);
-            let o = offset_revolved(&s, d, 5e-6, Proofs::Prove, &mut budget, &Stop::new())
+            let o = offset_revolved(s, d, 5e-6, Proofs::Prove, &mut budget, &Stop::new())
                 .unwrap_or_else(|e| panic!("{turn} {d}: {e:?}"))
                 .unwrap();
             assert!(o.bound <= 5e-6, "{turn} {d}: {}", o.bound);
-            // how far the point stands from the source's, moved by `e` from the tube's centre
-            let gap = |v: f64, e: f64| {
+            // The generator starts upwards at its outermost point and turns about +z, so the
+            // normal leaves the tube: how far the point stands from the source's moved `d` from
+            // the tube's centre.
+            let gap = |v: f64| {
                 let at = Point2::new(0.7, v);
                 let p = s.point(at);
                 let ring = 3.0 / hypot(p.x, p.y);
                 let centre = Point3::new(p.x * ring, p.y * ring, 0.0);
-                (o.surface.point(at) - (centre + (p - centre) * (1.0 + e))).length()
+                (o.surface.point(at) - (centre + (p - centre) * (1.0 + d))).length()
             };
-            let e = if gap(0.0, d) < gap(0.0, -d) { d } else { -d };
             for v in (0..=40).map(|k| f64::from(k) / 40.0).chain([
                 0.5_f64.next_down(),
                 0.5_f64.next_up(),
                 0.5 - 1e-6,
                 0.5 + 1e-6,
             ]) {
-                let gap = gap(v, e);
+                let gap = gap(v);
                 assert!(
                     gap <= o.bound + 1e-13,
                     "{turn} {d} {v}: {gap} over {}",
                     o.bound
                 );
             }
+        }
+    }
+}
+
+/// A span one float wide, whose rounded middle is its own end (t2's curve, row PF6875): the
+/// parabola `(3 + 2s - s^2, -1 + s^2)`, `s` in `[0, 1]`, folds moved by 1 (at `s = 1/2` its
+/// factor is `1 - sqrt 2`), and the straight run up after it does not. The span is judged by
+/// itself, whichever way round the generator runs: not proved, and never by its neighbour.
+#[test]
+fn a_span_one_float_wide_is_not_judged_by_its_neighbour() {
+    let (low, b, high) = (0.5_f64.next_down(), 0.5, 0.5_f64.next_up());
+    let up = [
+        [3.0, 0.0, -1.0],
+        [4.0, 0.0, -1.0],
+        [4.0, 0.0, 0.0],
+        [4.0, 0.0, 0.5],
+        [4.0, 0.0, 1.0],
+    ];
+    let mut down = up;
+    down.reverse();
+    for (knots, points, d, short) in [
+        ([low, low, low, b, b, 1.0, 1.0, 1.0], up, -1.0, (low, b)),
+        (
+            [0.0, 0.0, 0.0, b, b, high, high, high],
+            down,
+            1.0,
+            (b, high),
+        ),
+    ] {
+        let (from, to) = (knots[0], knots[7]);
+        let g = NurbsCurve::new(
+            KnotVector::new(2, knots.to_vec()).unwrap(),
+            points.to_vec(),
+            None,
+        )
+        .unwrap();
+        let r = Revolution::new(
+            &Curve::Nurbs(Arc::new(g)),
+            Extent1d::new(from, to).unwrap(),
+            Point3::ORIGIN,
+            Vec3::Z,
+        )
+        .unwrap();
+        let m = Meridian::new(&r, d).unwrap();
+        assert!(!m.clear(short.0, short.1), "{short:?}");
+        // across the knot between them: neither span's
+        assert!(!m.clear(from, to), "{from} to {to}");
+        let e = m
+            .regular(5e-6, &mut Budget::new(1_000_000), &Stop::new())
+            .unwrap_err();
+        assert!(matches!(e, RevolvedError::Undecided { .. }), "{e:?}");
+        // the straight run is regular, its end at the knot included
+        let (start, end) = if d < 0.0 { (b, to) } else { (from, b) };
+        let at = |k: u32| start + (end - start) * f64::from(k) / 64.0;
+        for k in 0..64 {
+            assert!(m.clear(at(k), at(k + 1)), "{} to {}", at(k), at(k + 1));
         }
     }
 }

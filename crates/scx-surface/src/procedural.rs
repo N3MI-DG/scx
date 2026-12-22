@@ -741,12 +741,14 @@ impl Profile {
         }
     }
 
-    /// [`Profile::point`] over a part of the range between two of its breaks, `near` inside it:
-    /// a NURBS generator read on that piece alone, its ends' knots included.
-    fn point_within<T: Trig>(&self, t: T, near: f64) -> Point3<T> {
+    /// [`Profile::point`] for `t` inside `piece`, a stretch between two of the generator's
+    /// breaks: read on that piece alone, its ends' knots included; undefined where a knot lies
+    /// inside it ([`NurbsCurve::point_within`]).
+    fn point_within<T: Trig>(&self, t: T, piece: (f64, f64)) -> Point3<T> {
         match &self.shape {
-            Shape::Nurbs(n) => Point3::from_array(n.point_within(t, near)),
-            _ => self.point(t, near),
+            Shape::Closed(c) => c.point(t, 0.5 * (piece.0 + piece.1)),
+            Shape::Nurbs(n) => Point3::from_array(n.point_within(t, piece)),
+            Shape::Meridian(m) => m.point_within(t, piece),
         }
     }
 
