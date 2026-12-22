@@ -64,6 +64,10 @@
 //!   domain's end (`run_on`), added to `g`. Along a direction with a period the points past
 //!   the cut are the net's own on another copy, and nothing is charged.
 //!
+//! - The plane face's own points are off the plane through its frame's origin square to its `Z`
+//!   where the stored axes are not square to the bit: `past` is the most of `s h` over its box
+//!   ([`Past::of_plane`], rows PF6891 and PF6987), 0 on a square frame.
+//!
 //! A common point `q` then has a net point within `g` of it, with `s h <= past + g`: so
 //! `x^k <= (e + past + g) / (m r)`, `q` is within `δ + g` of the rim, and the face over the
 //! strip within the band's height and `g` of the plane.
@@ -171,10 +175,11 @@ impl<'a> NetRead<'a> {
     }
 }
 
-/// Whether `plane` and the net face `read`, standing on each other as `contact` along a rim of
+/// Whether `plane` (a face's, its box `plane_uv`) and the net face `read`, standing on each other as `contact` along a rim of
 /// the net, meet only along it, to within a quarter of `reach` (module docs).
 pub(crate) fn meets_along(
     plane: &Surface,
+    plane_uv: &Extent2d,
     read: &NetRead<'_>,
     reach: f64,
     contact: Contact,
@@ -183,22 +188,12 @@ pub(crate) fn meets_along(
     let (Surface::Plane(plane), Surface::Nurbs(net)) = (plane, *net) else {
         return Tangent::NoProof;
     };
-    let frame = plane.frame();
-    let (o, z) = (frame.origin(), *frame.z());
-    // A common point lies on the plane: `h = 0`.
-    let on_plane = |_: f64| Some(Past::ON);
+    let net = (&**net, *gap);
     for axis in [ParamAxis::U, ParamAxis::V] {
         for high in [false, true] {
-            if let Tangent::Proved { delta } = side(
-                (o, z),
-                (net, *gap),
-                uv,
-                axis,
-                high,
-                reach,
-                contact,
-                &on_plane,
-            ) {
+            if let Tangent::Proved { delta } =
+                on_face(plane, plane_uv, net, uv, axis, high, reach, contact)
+            {
                 return Tangent::Proved { delta };
             }
         }
@@ -773,7 +768,7 @@ mod tests {
         contact: Contact,
     ) -> Tangent {
         let read = NetRead::of(net, uv, (net, 0.0)).unwrap();
-        super::meets_along(plane, &read, reach, contact)
+        super::meets_along(plane, &square(), &read, reach, contact)
     }
 
     /// [`meets_along`], tangent to the first order.
@@ -1267,6 +1262,29 @@ mod tests {
         }
     }
 
+    /// PF6987: the check of a stated contact reads the plane face where its points are, as the general
+    /// proof does. On the plane of the test before, at `z = 1e-5` over its box, the net tangent along its
+    /// rim meets it 0.00632 off the rim, and a wall standing on the rim 1e-5 up; neither is proved to
+    /// meet it only along the rim, as both were with the height taken as zero.
+    #[test]
+    fn a_stated_contact_is_read_where_the_plane_faces_points_are() {
+        let uv = Extent2d::from_bounds(1e10, 0.0, 1e10 + 10.0, 2.0).unwrap();
+        let wall = net(1, |j| [0.0, 1.0][j], None);
+        let round = Surface::Nurbs(std::sync::Arc::new(parabola(1.0)));
+        let at = |lean: f64, n: &Surface, contact: Contact| {
+            let on = stored([-1e10, 0.0, 0.0], [1.0, 0.0, lean], [0.0, 0.0, 1.0]);
+            let read = NetRead::of(n, &whole(), (n, 0.0)).unwrap();
+            super::meets_along(&Surface::Plane(on), &uv, &read, REACH, contact)
+        };
+        for (n, contact) in [(&round, Contact::TANGENT), (&wall, Contact::Crossing)] {
+            assert_eq!(at(1e-15, n, contact), Tangent::NoProof, "{contact:?}");
+            // square to the bit, and leaning away: clear of the rows off the plane
+            for lean in [0.0, -1e-15] {
+                assert!(nil(at(lean, n, contact)), "{contact:?} {lean}");
+            }
+        }
+    }
+
     /// The same net on frames as they are met: square to the bit, where the points are on the plane
     /// exactly, at any distance; and `X` a rounding off, where a face 10 from its origin is `1e-15` off.
     /// Then `x^2 <= 1e-15` leaves a strip `2 sqrt(1e-15)` wide, `6.3e-8`, and the proof holds.
@@ -1733,7 +1751,7 @@ mod tests {
         let n = net(2, |j| [0.0, 0.0, 2.0][j], None);
         let at = |gap: f64, reach: f64| {
             let read = NetRead::of(&n, &whole(), (&n, gap)).unwrap();
-            super::meets_along(&plane(0.0), &read, reach, Contact::TANGENT)
+            super::meets_along(&plane(0.0), &square(), &read, reach, Contact::TANGENT)
         };
         assert!(nil(at(0.0, REACH)));
         for gap in [1e-12, 1e-9, 1e-7] {
@@ -1748,7 +1766,7 @@ mod tests {
         // a crossing: the face's own rim is within the gap of the net's
         let n = net(1, |j| [0.0, 1.0][j], None);
         let read = NetRead::of(&n, &whole(), (&n, 1e-7)).unwrap();
-        let got = super::meets_along(&plane(0.0), &read, REACH, Contact::Crossing);
+        let got = super::meets_along(&plane(0.0), &square(), &read, REACH, Contact::Crossing);
         assert!(
             matches!(got, Tangent::Proved { delta } if delta >= 2e-7),
             "{got:?}"
@@ -1880,7 +1898,7 @@ mod tests {
             let strip = core::f64::consts::TAU * 5.0 * poke;
             assert!(matches!(*net, Surface::Nurbs(_)) && gap >= strip, "{gap}");
             let read = NetRead::of(&s, &uv, (&net, gap)).unwrap();
-            let got = super::meets_along(&plane(0.0), &read, REACH, Contact::TANGENT);
+            let got = super::meets_along(&plane(0.0), &square(), &read, REACH, Contact::TANGENT);
             // the face, `gap` nearer the plane, would meet it at t = sqrt(gap), 2 t from the rim
             assert!(
                 matches!(got, Tangent::Proved { delta } if delta >= 2.0 * gap.sqrt()),

@@ -190,7 +190,7 @@ impl Fact {
         let (Some(net), Some(plane)) = (own.face(own_face), other.face(face)) else {
             return false;
         };
-        let Some(uv) = net.uv_box() else {
+        let (Some(uv), Some(plane_uv)) = (net.uv_box(), plane.uv_box()) else {
             return false;
         };
         let res = own.resolution();
@@ -206,7 +206,7 @@ impl Fact {
         )
         .mm();
         matches!(
-            crate::tangent_along::meets_along(plane.surface(), &read, reach, contact),
+            crate::tangent_along::meets_along(plane.surface(), &plane_uv, &read, reach, contact),
             crate::tangent_along::Tangent::Proved { .. }
         )
     }
