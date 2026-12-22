@@ -73,8 +73,8 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{
     Aim, Bracket, CurveKind, Definition, GapError, GapRoute, PcurveAim, PcurveError,
     PcurveFitError, Pole, Short, Standing, Surface, SurfaceKind, curve_surface_gap,
-    flat_projection, is_chart_image, pcurve_edge_gap, pcurve_edge_gap_then, pcurve_gap_route,
-    pcurve_gap_under, pcurve_of_projection, pcurve_seen_gap, pcurve_standing,
+    flat_projection, is_chart_image, lifts_in_kind, pcurve_edge_gap, pcurve_edge_gap_then,
+    pcurve_gap_route, pcurve_gap_under, pcurve_of_projection, pcurve_seen_gap, pcurve_standing,
     rounding_covers_radius, ruling_past_apex, samples_bound_a_turn, spline_off_plane,
     spline_pcurve, standing_of, standing_rounding,
 };
@@ -2945,14 +2945,13 @@ fn given_bound(
         }));
     }
     match standing_of(&g.pcurve, curve, surface, interval) {
-        // A line's or conic's miss from a caller's spline pcurve, or on a net, is as free as
-        // the control points, and no rule bounds it where it was made: searched as a spline
-        // edge's is (row PF6835).
+        // A line's or conic's miss from a caller's pcurve is held by the samples only where the
+        // pcurve's image is known to be of the curve's kind. Any other (a spline, one on a net, a
+        // row of an extruded spline, a line wound round a cylinder) may leave it between them, and
+        // no rule bounds it where it was made: searched as a spline edge's is (row PF6835).
         // perf: one gap search per such use given with no bound, a second where the first finds a gap
         Standing::Exact
-            if !matches!(curve, Curve::Nurbs(_))
-                && (matches!(g.pcurve, Curve2::Nurbs(_))
-                    || matches!(surface, Surface::Nurbs(_))) =>
+            if !matches!(curve, Curve::Nurbs(_)) && !lifts_in_kind(&g.pcurve, curve, surface) =>
         {
             let [z, reach] = [zone, tube].map(Length::from_mm);
             let found = searched(surface, &g.pcurve, curve, interval, z, reach, Narrow::First);

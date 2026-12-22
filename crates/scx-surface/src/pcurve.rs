@@ -84,7 +84,7 @@ use crate::chart_check::{Verdict, certify};
 use crate::common::Axes;
 use crate::invert::Closest;
 use crate::procedural::TURN;
-use crate::{Cone, Definition, Generator, Plane, Pole, Procedural, Revolution, Surface};
+use crate::{Cone, Definition, Generator, Motion, Plane, Pole, Procedural, Revolution, Surface};
 
 /// The parameters the lifting check samples, ends included.
 const SAMPLES: usize = 9;
@@ -390,7 +390,7 @@ fn line_sweep(p: &Procedural) -> Option<(&crate::Screw, Point3, Vec3, Extent1d)>
     let Definition::Sweep(w) = p.definition() else {
         return None;
     };
-    let crate::Motion::Screw(m) = w.motion() else {
+    let Motion::Screw(m) = w.motion() else {
         return None;
     };
     let Generator::Line { origin, direction } = w.generator() else {
@@ -746,7 +746,8 @@ pub enum Standing {
     /// - For a spline on any other surface the samples alone, which say nothing between them:
     ///   the caller searches there (`scx_brep::between_samples`).
     ///
-    /// [`standing_of`] says it by the samples alone, whatever the form.
+    /// [`standing_of`] says it by the samples alone, whatever the form: of a caller's own pcurve
+    /// they are evidence only where it [`lifts_in_kind`].
     Exact,
     /// Not shown to be on it: off it at a sample by more than rounding, or proved no closer
     /// than that to a net's iso curve, within `res.approx()`: the form is of a curve near this
@@ -1021,9 +1022,28 @@ fn meridian_plane(c: &Circle, axes: &Axes, near: f64) -> Option<Vec3> {
     axes.z.cross(fz).normalized().map(|d| *d)
 }
 
-/// The lifting check of `pc` against `curve`'s `points` at `ts`: [`PcurveError::Inexact`] at
-/// the first sample off by more than `tol`.
+/// The lifting check of `pc`, a form [`pcurve_standing`] made, against `curve`'s `points` at `ts`:
+/// [`by_samples`], and on a procedural surface [`Standing::Near`] where the definition does not say
+/// that a line's or conic's form is of its kind ([`lifts_in_kind`]): a revolved or extruded spline's
+/// row is any curve, and the samples show nothing of it between them.
 fn lifted(
+    pc: &Curve2,
+    curve: &Curve,
+    surface: &Surface,
+    ts: &[f64; SAMPLES],
+    points: &[Point3; SAMPLES],
+    tol: f64,
+) -> Result<Standing, PcurveError> {
+    let found = by_samples(pc, curve, surface, ts, points, tol)?;
+    let free = matches!(surface, Surface::Procedural(_))
+        && !matches!(curve, Curve::Nurbs(_))
+        && !lifts_in_kind(pc, curve, surface);
+    Ok(if free { Standing::Near } else { found })
+}
+
+/// How `pc` stands to `curve` at the samples `ts`, `points` the curve's there:
+/// [`PcurveError::Inexact`] at the first off by more than `tol`.
+fn by_samples(
     pc: &Curve2,
     curve: &Curve,
     surface: &Surface,
@@ -1053,6 +1073,10 @@ fn lifted(
 /// Whether samples of `pc`'s image on `curve` hold the image to a few times their longest miss
 /// between them, by the form of the miss (row PF6835). Where they do not they show nothing there.
 ///
+/// It takes the image to be of the curve's own kind, as [`pcurve_of`]'s forms are made to be on an
+/// analytic surface. [`lifted`] asks that of a form on a procedural one, and a caller's own pcurve is
+/// asked by its reader ([`lifts_in_kind`]).
+///
 /// A line's miss from any closed form but the chart's is affine in `t`, and a circle's or an
 /// ellipse's `P + A cos t + B sin t` ([`samples_bound_a_turn`]). A parabola's from its own form is
 /// quadratic in `t`, and a hyperbola's `P + A cosh t + B sinh t` ([`samples_bound_degree_two`]).
@@ -1076,7 +1100,97 @@ fn samples_hold(
     }
 }
 
-/// The widest gap between samples of a hyperbola [`samples_bound_degree_two`] takes.
+/// Whether the image of `pc` on `surface` is, by what the two are, a curve of the kind the line or
+/// conic `curve` is, at its pace: affine in `t` for a line, `P + A cos t + B sin t` for a circle or
+/// an ellipse, and `P + A t + B t^2` or `P + A cosh t + B sinh t` for a parabola's or a hyperbola's
+/// own form on a plane. It is what [`standing_of`]'s samples need to say anything between them, of a
+/// pcurve its caller holds: any other may leave the curve there as far as it likes, a line of the uv
+/// wound eight turns between two samples of a cylinder's ruling as well as an extruded spline's row
+/// with a bump between them.
+///
+/// A line's: any line on a plane; on a cylinder or a cone a ruling, `u` fixed; on an extrusion the
+/// same, whatever its generator, and any line where that is a line; on a revolution or a sweep the
+/// generator at a fixed `u`, where that is a line and the motion bends no copy of it. A conic's: a
+/// circle or an ellipse of the angle `t` on a plane, and a row at the angle `start + t` or
+/// `start - t` with the other coordinate fixed, in the surface's own angle parameter: a parallel, a
+/// tube circle, a sphere's meridian, a rim of a revolution, or a conic generator carried whole; or a
+/// cylinder's plane section, its height a sinusoid of the same angle ([`AngleWave2`]).
+/// A curve through the chart is its own case ([`is_chart_image`]). `false` for a NURBS surface or
+/// pcurve, whose image is as free as its control points, and for every pair not named here.
+#[must_use]
+pub fn lifts_in_kind(pc: &Curve2, curve: &Curve, surface: &Surface) -> bool {
+    match (curve, pc) {
+        (Curve::Line(_), Curve2::Line(l)) => {
+            let ruling = l.direction().x == 0.0;
+            match surface {
+                Surface::Plane(_) => true,
+                Surface::Cylinder(_) | Surface::Cone(_) => ruling,
+                Surface::Procedural(s) => match s.definition() {
+                    Definition::Extrusion(e) => {
+                        ruling || matches!(e.generator(), Generator::Line { .. })
+                    }
+                    Definition::Revolution(r) => {
+                        ruling && matches!(r.generator(), Generator::Line { .. })
+                    }
+                    Definition::Sweep(w) => {
+                        ruling
+                            && matches!(w.generator(), Generator::Line { .. })
+                            && carries_whole(w.motion())
+                    }
+                    _ => false,
+                },
+                _ => false,
+            }
+        }
+        (Curve::Circle(_) | Curve::Ellipse(_), Curve2::Circle(_) | Curve2::Ellipse(_))
+        | (Curve::Parabola(_), Curve2::Parabola(_))
+        | (Curve::Hyperbola(_), Curve2::Hyperbola(_)) => matches!(surface, Surface::Plane(_)),
+        (Curve::Circle(_) | Curve::Ellipse(_), Curve2::AngleLine(l)) => {
+            l.rate() == 0.0
+                && match (surface, l.axis()) {
+                    (Surface::Cylinder(s), AngleAxis::U) => l.arcs() == s.arcs(),
+                    (Surface::Cone(_) | Surface::Sphere(_), AngleAxis::U)
+                    | (Surface::Torus(_), _) => l.arcs() == TURN,
+                    (Surface::Sphere(_), AngleAxis::V) => l.arcs() == Arcs::half(),
+                    (Surface::Procedural(s), axis) => {
+                        l.arcs() == TURN
+                            && match (s.definition(), axis) {
+                                (Definition::Revolution(_), AngleAxis::U) => true,
+                                (Definition::Revolution(r), AngleAxis::V) => {
+                                    matches!(r.generator(), Generator::Conic { .. })
+                                }
+                                (Definition::Extrusion(e), AngleAxis::U) => {
+                                    matches!(e.generator(), Generator::Conic { .. })
+                                }
+                                (Definition::Sweep(w), AngleAxis::V) => {
+                                    matches!(w.generator(), Generator::Conic { .. })
+                                        && carries_whole(w.motion())
+                                }
+                                _ => false,
+                            }
+                    }
+                    _ => false,
+                }
+        }
+        (Curve::Circle(_) | Curve::Ellipse(_), Curve2::AngleWave(w)) => {
+            matches!(surface, Surface::Cylinder(s) if w.arcs() == s.arcs())
+        }
+        (_, Curve2::OnChart(_)) => is_chart_image(curve, pc, surface),
+        _ => false,
+    }
+}
+
+/// Whether a motion moves the generator by one affine map at each `u`, so a line stays a line and a
+/// conic a conic: a path's does, and a screw's with no radial law.
+fn carries_whole(motion: &Motion) -> bool {
+    match motion {
+        Motion::Path(_) => true,
+        Motion::Screw(m) => m.law().is_none_or(crate::RadialLaw::is_nought),
+    }
+}
+
+/// The widest mean gap between samples of a hyperbola [`samples_bound_degree_two`] takes. One gap of
+/// the nine may be past it by what [`EVEN`] allows, which the bound covers.
 const HYPERBOLIC_GAP: f64 = 1.0;
 
 /// How far, of the gap between them, samples may stand off an even grid for
@@ -1118,8 +1232,8 @@ fn samples_bound_degree_two(curve: &Curve, ts: &[f64; SAMPLES]) -> bool {
             .all(|(i, t)| (t - ts[0] - i as f64 * gap).abs() <= 0.5 * EVEN * gap)
 }
 
-/// Whether samples of a line or conic on its image through `surface`'s chart hold the two within
-/// seven times their longest miss, everywhere between them. A torus's do not: its distance is of
+/// Whether samples of a line or conic on its image through `surface`'s chart, read there within
+/// their rounding, hold the two within eight of it everywhere between them. A torus's do not: its distance is of
 /// the fourth degree in the angle, and `sin 4t` is zero at every sample of a whole turn.
 ///
 /// With `rho` the curve's vector from the axis (from a sphere's centre) and `q` the surface's
@@ -1128,12 +1242,14 @@ fn samples_bound_degree_two(curve: &Curve, ts: &[f64; SAMPLES]) -> bool {
 /// coordinates, as [`samples_bound_degree_two`] needs, and `m (|rho| + q) = |F|`. With `M` the
 /// longest at a sample, `Q` and `q0` the largest and least `q`, `|F| <= 7/4 M (2 Q + M)`, and
 /// `|rho| + q >= q0`, and near twice it: `rho^2 >= q0^2 - |F|`. For `Q <= 2 q0` and `M` under a
-/// five-hundredth of `q0`, `m` is under `3.52 M`. The rounding of a sample's reading is as much again
-/// as the reading allows, so it is seven of those at the most.
+/// five-hundredth of `q0`, `m` is under `3.52 M`. A sample is read within its rounding, and that
+/// rounding may hide as much again, so `M` is under two of them and `m` under `7.04`: eight at the
+/// most.
 ///
 /// A cylinder's and a sphere's `q` is fixed. A cone's is affine in the height, so between two
 /// samples a gap `h` apart it is under the lesser of its values there by at most `h^2 / 8` of its
-/// largest second derivative: the slope times the curve's own.
+/// largest second derivative: the slope times the curve's own. `h` is the widest gap there is, not
+/// their mean.
 fn samples_hold_chart(
     pc: &Curve2,
     curve: &Curve,
@@ -1171,7 +1287,10 @@ fn samples_hold_chart(
                 Curve::Parabola(c) => 2.0 * c.focal().mm(),
                 _ => return false,
             };
-            let gap = (ts[SAMPLES - 1] - ts[0]) / (SAMPLES - 1) as f64;
+            let gap = (ts.windows(2)).fold(0.0_f64, |m, w| match w {
+                &[a, b] => m.max(b - a),
+                _ => m,
+            });
             let sagitta = s.slope().abs() * bend * gap * gap / 8.0;
             [least - sagitta, most + sagitta]
         }
@@ -1254,13 +1373,14 @@ pub fn spline_off_plane(
 }
 
 /// How a pcurve its caller already holds stands to `curve` over `over`, by the samples
-/// [`pcurve_standing`] takes and by those alone. A miss that is not a number is
-/// [`Standing::Near`].
+/// [`pcurve_standing`] takes and by those alone. They say nothing between them of a line or conic
+/// whose pcurve is not one that [`lifts_in_kind`]: its caller searches there. A miss that is not a
+/// number is [`Standing::Near`].
 #[must_use]
 pub fn standing_of(pc: &Curve2, curve: &Curve, surface: &Surface, over: Extent1d) -> Standing {
     let ts = samples(over);
     let points = ts.map(|t| curve.point(t));
-    lifted(pc, curve, surface, &ts, &points, f64::INFINITY).unwrap_or(Standing::Near)
+    by_samples(pc, curve, surface, &ts, &points, f64::INFINITY).unwrap_or(Standing::Near)
 }
 
 /// The rounding [`pcurve_standing`]'s samples of `curve` over `over` carry when they read
@@ -6000,6 +6120,43 @@ mod tests {
             // the samples alone do not see it
             let alone = standing_of(&pc, &line, &s, span(0.0, 1.0));
             assert_eq!(alone, Standing::Exact, "bump {bump:e}");
+        }
+    }
+
+    /// Row PF6835: what a caller's pcurve must be for samples of it to say anything between them. A
+    /// line wound eight turns between two samples of a cylinder's ruling meets it at all nine, and
+    /// so does the row of an extruded spline with a bump between two; rulings and rims are in kind.
+    #[test]
+    fn a_pcurve_is_in_kind_by_what_its_image_is() {
+        let at = |x: f64, y: f64| Point2::new(x, y);
+        let to = |o: Point2, d: Vec2| Curve2::Line(Line2::new(o, d).unwrap());
+        let over = span(0.0, 1.0);
+        let axial = Curve::Line(Line::new(Point3::new(1.0, 0.0, 0.0), Vec3::Z).unwrap());
+        let unit = Cylinder::new(Frame::WORLD, mm(1.0), Sense::Forward).unwrap();
+        let wall = Surface::Cylinder(unit);
+        let wound = to(Point2::ORIGIN, Vec2::new(16.0 * PI, 1.0));
+        assert_eq!(standing_of(&wound, &axial, &wall, over), Standing::Exact);
+        assert!(!lifts_in_kind(&wound, &axial, &wall));
+        let ruling = to(Point2::ORIGIN, Vec2::new(0.0, 1.0));
+        assert!(lifts_in_kind(&ruling, &axial, &wall));
+
+        // an extruded spline: its rulings are straight, its rows are the spline
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 0.0625, 1.0, 1.0]).unwrap();
+        let pts = vec![[0.0; 3], [0.0625, 0.0, 1e-3], [1.0, 0.0, 0.0]];
+        let g = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, pts, None).unwrap()));
+        let e = crate::Extrusion::new(&g, over, Vec3::Y, over).unwrap();
+        let s = Surface::Procedural(Procedural::new(e).unwrap().into());
+        let up = Curve::Line(Line::new(Point3::new(1.0, 0.0, 0.0), Vec3::Y).unwrap());
+        assert!(lifts_in_kind(&to(at(1.0, 0.0), Vec2::Y), &up, &s));
+        let along = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+        assert!(!lifts_in_kind(&to(Point2::ORIGIN, Vec2::X), &along, &s));
+
+        // a parallel of the wall in its own arcs, and in arcs of another length
+        let ring = Circle::new(Frame::WORLD, mm(1.0), Sense::Forward).unwrap();
+        let ring = Curve::Circle(ring);
+        for (arcs, want) in [(unit.arcs(), true), (TURN, false)] {
+            let l = AngleLine2::new(arcs, AngleAxis::U, 0.0, Sense::Forward, 0.0, 0.0).unwrap();
+            assert_eq!(lifts_in_kind(&Curve2::AngleLine(l), &ring, &wall), want);
         }
     }
 }

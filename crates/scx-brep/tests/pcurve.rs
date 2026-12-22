@@ -26,7 +26,7 @@ use scx_brep::{
     UvSide, VertexId, VertexRecord, between_samples, undecided, within_reach,
 };
 use scx_curve::arcs::Arcs;
-use scx_curve::{AngleAxis, AngleLine2, Circle, Circle2, Curve, Curve2, Line, OnChart};
+use scx_curve::{AngleAxis, AngleLine2, Circle, Circle2, Curve, Curve2, Line, Line2, OnChart};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, EdgeEnd, Method, Owed, Reads, Recorded};
 use scx_num::error::ErrorKind;
@@ -42,8 +42,8 @@ use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_ssi::analytic::{Intersection, section_by_plane};
 use scx_surface::{
-    Aim, Closed, Cone, Cylinder, Definition, GapRoute, Offset, Plane, Procedural, Sphere, Surface,
-    Torus, pcurve_gap_route, pcurve_of,
+    Aim, Closed, Cone, Cylinder, Definition, Extrusion, GapRoute, Offset, Plane, Procedural,
+    Sphere, Surface, Torus, pcurve_gap_route, pcurve_of,
 };
 use scx_testkit::bodies::{Kind, generate};
 use scx_testkit::topology::{dog_leg, jumps, passes_pole};
@@ -1245,6 +1245,70 @@ fn a_given_pcurve_with_no_bound_records_its_distance() {
     );
 }
 
+/// Row PF6835: a line edge whose caller gives a row of an extruded spline as its pcurve, with no
+/// bound. The spline runs along the edge at the edge's pace but for a bump over [1/32, 3/32], which
+/// none of the nine samples meets. The bump is searched for: past the tube it is refused, inside it
+/// recorded, and without it there is none. The wall's straight ruling, given alike, is exact.
+#[test]
+fn a_given_row_of_an_extruded_spline_is_searched_between_the_samples() {
+    let written = |bump: f64, ruling: bool| {
+        let xs = [0.0, 1.0 / 32.0, 1.0 / 16.0, 3.0 / 32.0, 1.0];
+        let mut knots = vec![0.0];
+        knots.extend(xs);
+        knots.push(1.0);
+        let pts = xs.map(|x| [x, 0.0, if x == 1.0 / 16.0 { bump } else { 0.0 }]);
+        let g = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), pts.to_vec(), None).unwrap();
+        let unit = span(0.0, 1.0);
+        let wall = Extrusion::new(&Curve::Nurbs(Arc::new(g)), unit, Vec3::Y, unit).unwrap();
+        let wall = Surface::Procedural(Procedural::new(wall).unwrap().into());
+        let (at, dir, uv, way) = if ruling {
+            (
+                Point3::new(1.0, 0.0, 0.0),
+                Vec3::Y,
+                Point2::new(1.0, 0.0),
+                Vec2::Y,
+            )
+        } else {
+            (Point3::ORIGIN, Vec3::X, Point2::ORIGIN, Vec2::X)
+        };
+        let line = Curve::Line(Line::new(at, dir).unwrap());
+        let (mut d, _) = solid();
+        let ends = [0.0, 1.0].map(|t| vertex(&mut d, line.point(t)));
+        let e = edge(&mut d, line, unit, ends);
+        let given = |sense| Given {
+            edge: e,
+            sense,
+            pcurve: Curve2::Line(Line2::new(uv, way).unwrap()),
+            interval: unit,
+            bound: None,
+        };
+        d.fitted_loops(
+            &wall,
+            &[vec![(e, FWD), (e, REV)]],
+            &[given(FWD), given(REV)],
+            &doc(),
+            scx_brep::op::Proofs::Prove,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .map(|(recs, fitted)| {
+            assert!(fitted.is_empty(), "the given pcurve is kept");
+            recs[0].uses[0].bound.clone()
+        })
+    };
+    let off = written(1e-3, false);
+    assert!(
+        matches!(off, Err(PcurveWriteError::PastReach { .. })),
+        "{off:?}"
+    );
+    let r = written(3e-6, false).unwrap().unwrap();
+    let got = r.acc.length().mm();
+    assert!(matches!(r.basis, Basis::Certified(_)), "{r:?}");
+    assert!((3e-6 * (1.0 - 1e-6)..3.1e-6).contains(&got), "{got}");
+    assert_eq!(written(0.0, false), Ok(None));
+    assert_eq!(written(1e-3, true), Ok(None));
+}
+
 /// PF2481 (fast mode, given trims): under [`Proofs::Defer`](scx_brep::op::Proofs) a given
 /// pcurve seen at most `s` off its edge, with `2 s` within the tube a given trim is held to
 /// (the edge's reach plus the face's tolerance, the pin's Edge test 13, as PF2240 holds it),
@@ -1961,8 +2025,7 @@ fn a_spline_on_a_nurbs_face_is_searched_between_the_samples() {
     ];
     let patch = NurbsSurface::new(lin(), lin(), Net::new(2, 2, net).unwrap(), None).unwrap();
     let s = Surface::Nurbs(Arc::new(patch));
-    let side =
-        Curve2::Line(scx_curve::Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+    let side = Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
     let row = |h: f64| {
         spline(
             1,
@@ -2024,8 +2087,7 @@ fn a_reach_only_search_agrees_with_between_samples() {
     ];
     let patch = NurbsSurface::new(lin(), lin(), Net::new(2, 2, net).unwrap(), None).unwrap();
     let face = Surface::Nurbs(Arc::new(patch));
-    let side =
-        Curve2::Line(scx_curve::Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+    let side = Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
     let row = |h: f64| {
         spline(
             1,

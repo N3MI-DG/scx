@@ -148045,7 +148045,7 @@ What is left over the first column is 1.6 to 1.9 % in Sample, 0.6 to 0.8 % in Pr
     and the surface's radius is of the second degree. Five samples of the nine hold such a function to 7/4 of its largest at them, for gaps to
     pi / 3 (a hyperbola's to 1). Derived: the sum of the interpolation products, bounded over boxes that cover every gap and place
     (scx-surface `five_samples_bound_a_miss_of_the_second_degree` proves it each run). It replaces a factor of 1.89 computed at 33 places a
-    span on seven spans. Divided by the sum of the two radii it holds the miss to seven roundings, where a cone's radius along the curve
+    span on seven spans. Divided by the sum of the two radii it holds the miss to 7.04 roundings, so under eight, where a cone's radius along the curve
     nowhere passes twice its least;
   - through a torus's chart, never: the distance is of the fourth degree, and `sin 4t` is 0 at all nine samples of a whole turn.
 - A spline on another surface is still Exact at the samples. Readers: the writer searches between them (`between_samples`), as before; the blend's
@@ -148054,3 +148054,18 @@ What is left over the first column is 1.6 to 1.9 % in Sample, 0.6 to 0.8 % in Pr
 - A line or conic given with a spline pcurve, or on a net, and no bound (scx-brep `given_bound`) is searched as a spline edge is.
 - Tests: scx-surface `a_conic_through_a_chart_is_exact_only_where_its_samples_hold`; `a_line_beside_a_bump_no_sample_meets_is_near_its_iso_row`, the bump and the same row without it.
 - sampled: none added. retries: none. slow-downs: one gap search a use newly `Near`, or given without a bound. Not measured.
+
+## PF6835, second slice as built (2026-12-22): a caller's pcurve is held by samples only where its image is of the edge's kind
+
+- Fault (review 1222mS): `standing_of` reads a caller's pcurve at nine samples, and the bound between them assumes the image is affine for a
+  line and `P + A cos t + B sin t` for a circle. A line of the uv need not lift to that: a row of an extruded spline with a bump of 1e-3 at 1/16
+  along a line edge, or a line wound eight turns between two samples of a cylinder's ruling. `given_bound` recorded nothing.
+- `scx_surface::lifts_in_kind` says it from what the pcurve and the surface are (rulings, parallels, tube circles, rims, conic generators carried
+  whole, a plane's own conics). `given_bound` searches the gap of every other line's or conic's pcurve; before, only a spline's or one on a net.
+- The forms `pcurve_standing` makes on a procedural surface ask it too: a line or conic matched to a revolved spline's own row (a parabola, a
+  hyperbola or an arc on its own NURBS form) was Exact by samples; it is `Near`, and its gap is measured.
+- The cap of 1 on a hyperbola's gap is on the mean of the eight; one may be past it by the unevenness the proof allows. The cone's sagitta takes
+  the widest gap. The chart's bound is eight roundings (7.04), not seven.
+- Tests: scx-brep `a_given_row_of_an_extruded_spline_is_searched_between_the_samples` (refused, recorded, none; the straight ruling exact),
+  scx-surface `a_pcurve_is_in_kind_by_what_its_image_is`.
+- sampled: none added. retries: none. slow-downs: one gap search for each such use. Not measured.
