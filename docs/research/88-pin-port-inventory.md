@@ -143803,11 +143803,12 @@ Retries: none.
   r 5 / 3 the foot's rail, run on 3 r past the rib's end, reaches the block's back edge, 5 away, and that plan has a leave
   there the first plan has not. `insert.rs` `across_seams` dropped it, and the first plan's refusal (`RollWhy::Chain`)
   was seen. The rib's end face cuts the round before that leave (`Plan::beyond`), so the plan now runs out there.
+  Only the leaves the first plan has not run out so; another chain's own stays, for the route that takes it.
 - A plan across seams that is made and not taken says what held it back (`RollWhy::AcrossSeams`), in place of the
   refusal that no roll takes the chain. A roll that was tried and failed keeps its own reason.
 - Open: proved from r 1.998 on, the Full check leaves one pair undecided (`SsiRefused`, unresolved): the slope, by then
   a strip `2 - r` wide, against the corner's round, which touches it where the strip, the corner and the slope's round
   meet. No defect, and the volume is the derived one. Sampled, or up to 1.995, it is clean.
 - Open: a rib of NURBS planes is refused at every size. `corner::mixed_ring` asks for a plane as the common face, the
-  pin's does not. With that taken out the first pass builds, and the second is refused off the top: its plan across the
-  smooth seam does not trace.
+  pin's does not. With that taken out the first pass builds, and the second is refused off the top; no trace of
+  its chain across the smooth seam was established.

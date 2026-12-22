@@ -7918,47 +7918,63 @@ fn across_seams(
         // row PF6638: nor does a leave past its planar end face ([`Plan::beyond`]): the end
         // face cuts the round before it (a rib's foot rounded 1.7, its rail run on 5.1 past the
         // rib's end to the block's back edge 5 away). It runs out at the end face, planned so
-        // here: the first plan, with a face rolled off, has no roll for the chain to try first
+        // here: the first plan, with a face rolled off, has no roll for the chain to try first.
+        // Only such leaves the first plan has not: another chain's own stays, as above
         // perf: planned once more, its chains' traces kept
         Ok(p)
             if p.on_neighbours()
                 && off(&plan)
-                && p.overflows()
-                    .iter()
-                    .all(|o| plan.overflows().contains(o) || is_beyond(&p, o)) =>
+                && differing(&p, &plan).all(|o| is_beyond(&p, o)) =>
         {
-            match crate::plan::plan_run_out(body, asks, tolerance, &p, budget, stop, proofs) {
+            let new: Vec<Overflow> = differing(&p, &plan).copied().collect();
+            let ends = crate::plan::RunOut::These(&new);
+            match crate::plan::plan_run_out(body, asks, tolerance, &p, ends, budget, stop, proofs) {
                 Ok(out) => match held_by(&out, &plan) {
                     None => Ok(out),
                     Some(o) => {
                         let held = SeamsHeld::by(o);
-                        Ok(plan.kept_over(held))
+                        Ok(plan.kept_over(Some(held)))
                     }
                 },
                 Err(e @ (PlanError::Exhausted(_) | PlanError::Stopped)) => {
                     Err(InsertError::Plan(e))
                 }
-                Err(_) => Ok(plan),
+                Err(_) => Ok(plan.kept_over(Some(SeamsHeld::NotRunOut))),
             }
         }
         Err(e @ (PlanError::Exhausted(_) | PlanError::Stopped)) => Err(InsertError::Plan(e)),
-        // row PF6638: a plan across seams that is made and not taken says what held it back
+        // row PF6638: a plan across seams that is made and not taken says what held it back:
+        // the chain's bend where only row PF5771's guard above did, else an overflow the first
+        // plan has not, else one of its own that it has too
         Ok(p) => {
-            let held = held_by(&p, &plan).map_or(SeamsHeld::Concave, SeamsHeld::by);
+            let own =
+                |o: &&Overflow| matches!(o, Overflow::Off { .. } | Overflow::Unsettled { .. });
+            let held = if !p.on_neighbours() && !unsettled(&p) && off(&plan) && !off(&p) {
+                Some(SeamsHeld::Concave)
+            } else {
+                held_by(&p, &plan)
+                    .or_else(|| p.overflows().iter().find(own))
+                    .map(SeamsHeld::by)
+            };
             Ok(plan.kept_over(held))
         }
-        // it does not trace: the plan before stands
+        // it does not trace, so there is no such plan: the plan before stands
         Err(_) => Ok(plan),
     }
 }
 
-/// Row `PF6638`: the first overflow of `across`, the plan across seams, that `plan` does not
-/// have too.
-fn held_by<'p>(across: &'p Plan, plan: &Plan) -> Option<&'p Overflow> {
+/// Row `PF6638`: the overflows of `across`, the plan across seams, that `plan` does not have
+/// too.
+fn differing<'p>(across: &'p Plan, plan: &'p Plan) -> impl Iterator<Item = &'p Overflow> {
     across
         .overflows()
         .iter()
-        .find(|o| !plan.overflows().contains(o))
+        .filter(|o| !plan.overflows().contains(o))
+}
+
+/// Row `PF6638`: the first of the [`differing`] overflows.
+fn held_by<'p>(across: &'p Plan, plan: &'p Plan) -> Option<&'p Overflow> {
+    differing(across, plan).next()
 }
 
 /// Row `PF6638`: whether `o` of `plan` is a leave past its planar end face ([`Plan::beyond`]).
@@ -10539,6 +10555,7 @@ fn passes(
                 asks,
                 tolerance,
                 plan,
+                crate::plan::RunOut::Every,
                 budget,
                 cx.stop,
                 cx.settings.proofs,

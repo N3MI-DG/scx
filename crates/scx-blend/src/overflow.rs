@@ -270,6 +270,9 @@ pub enum SeamsHeld {
     Concave,
     /// A rail's crossing out of its face does not settle there.
     Unsettled,
+    /// A rail leaves only past the round's planar end face, and the chain cut there does not
+    /// plan.
+    NotRunOut,
     /// The round meets or leaves a face there.
     Meets {
         /// The face it runs onto, or is off.
@@ -507,6 +510,11 @@ impl fmt::Display for RollWhy {
                     f,
                     "the round runs on across a smooth seam, and where a rail leaves its face \
                      there is not settled"
+                ),
+                SeamsHeld::NotRunOut => write!(
+                    f,
+                    "the round runs on across a smooth seam and past its end face, and cut there \
+                     it is not planned"
                 ),
                 SeamsHeld::Meets { at: Some(at), .. } => write!(
                     f,

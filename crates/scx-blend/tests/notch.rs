@@ -25,6 +25,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment, Sense};
+use scx_ssi::SsiError;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -61,14 +62,15 @@ fn unsound(b: &Brep) -> Option<String> {
 }
 
 /// [`unsound`] of the rib 2 wide, sloped at 45 degrees, rounded `r`. Proved from 1.998 on, the
-/// check leaves one pair undecided, held here to be just that: the slope, by then a strip
+/// check may leave one pair undecided, just this one, unresolved: the slope, by then a strip
 /// `2 - r` wide, against the corner's round, which touches it where the strip, the corner and
-/// the slope's round meet. No defect, and a solid. Sampled, or up to 1.995, it is clean.
+/// the slope's round meet (row PF6728). No defect, and a solid. Sampled, or up to 1.995, it is
+/// clean.
 fn unsound_wide(b: &Brep, r: f64, proofs: Proofs) -> Option<String> {
-    if proofs == Proofs::Sample || r < 1.998 {
-        return unsound(b);
-    }
     let found = with_cx(|cx| scx_check::check(b, cx, Scope::Full).unwrap());
+    if found.is_clean() && found.class == Class::Solid {
+        return None;
+    }
     let slope = |f: FaceId| {
         b.edges()
             .filter(|e| e.fins().any(|x| x.face == f))
@@ -77,11 +79,14 @@ fn unsound_wide(b: &Brep, r: f64, proofs: Proofs) -> Option<String> {
             .all(|p| (p.x.abs() - p.z).abs() <= 1e-9)
     };
     let corner = |f: FaceId| matches!(b.face(f).unwrap().surface(), Surface::Procedural(_));
-    let held = found.list.is_empty()
+    let known = proofs == Proofs::Prove
+        && r >= 1.998
+        && found.list.is_empty()
         && found.class == Class::Solid
         && matches!(found.undecided.as_slice(),
-            [Undecided::SsiRefused { a, b, .. }] if slope(*a) && corner(*b));
-    (!held).then(|| format!("{found:?}"))
+            [Undecided::SsiRefused { a, b, cause: SsiError::Unresolved { .. } }]
+                if (slope(*a) && corner(*b)) || (slope(*b) && corner(*a)));
+    (!known).then(|| format!("{found:?}"))
 }
 
 fn near(a: f64, b: f64) {
@@ -255,6 +260,84 @@ fn a_rib_sloped_at_45_degrees_rounds_alike_in_every_orientation() {
 #[test]
 fn a_rib_rounded_nearly_its_whole_width_rounds_alike_in_every_orientation() {
     rounds_alike(&[1.666, 1.667, 1.995, 1.998, 1.999].map(|r| (6.0, 6.0, r, CORNER_45)));
+}
+
+/// Row `PF6638`: beside the rib a wall 7 long, its foot rounded in the same call. At 1.7 the
+/// wall's rail too runs on past its end to the block's back edge, a leave of its own chain that
+/// the rib's end does not run out. Each part adds what it adds alone.
+#[test]
+fn a_wall_beside_the_rib_rounds_as_it_does_alone() {
+    let r = 1.7;
+    let wall = lines(&[[-8.0, 0.0], [-8.0, 6.0], [-15.0, 6.0], [-15.0, 0.0]]);
+    let wall = with_cx(|cx| {
+        let region = Region::new(wall, Vec::new(), cx.doc.resolution()).unwrap();
+        let f = Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, -1.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        extrude(&region, &f, Span::new(mm(5.0), mm(7.0)), cx)
+            .unwrap()
+            .body
+    });
+    let b = union(&sloped_rib(1.0, 6.0, 6.0), &wall);
+    let rib = picks(&b, TURNS[0], 3.0, 3.0);
+    let foot = edge_near(&b, [-11.5, -7.0, 0.0]);
+    let fill = 7.0 * (1.0 - FRAC_PI_4) * r * r;
+    let ribbed = rounded_volume(6.0, 6.0, r, CORNER_45) + 84.0;
+    let mut wrong = Vec::new();
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for (what, edges, want) in [
+            ("the wall", vec![foot], vol(&b) + fill),
+            ("the rib", rib.to_vec(), ribbed),
+            ("both", vec![rib[0], rib[1], foot], ribbed + fill),
+            ("the wall first", vec![foot, rib[0], rib[1]], ribbed + fill),
+        ] {
+            match round_in(proofs, &b, &edges, r) {
+                Ok(out) => {
+                    let v = vol(&out);
+                    if (v - want).abs() > 2e-6 {
+                        wrong.push(format!("{what} {proofs:?}: {v}, derived {want}"));
+                    }
+                    if let Some(found) = unsound(&out) {
+                        wrong.push(format!("{what} {proofs:?}: {found}"));
+                    }
+                }
+                Err(e) => wrong.push(format!("{what} {proofs:?}: {e:?}")),
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Row `PF6638`: the rib's far end stepped, its end face 1 high and the rib above it 1 shorter.
+/// Rounded 0.9 the foot ends on the end face. Rounded 1.7 it leaves the rib's side over the step
+/// before it reaches the end, so the end face does not cut all of it: refused, not run out.
+#[test]
+fn a_rib_with_a_stepped_end_is_not_run_out_past_the_step() {
+    let b = on_block(
+        lines(&[
+            [0.0, 0.0],
+            [6.0, 6.0],
+            [-14.0, 6.0],
+            [-14.0, 1.0],
+            [-15.0, 1.0],
+            [-15.0, 0.0],
+        ]),
+        0.0,
+        1.0,
+    );
+    let edges = picks(&b, TURNS[0], 3.0, 3.0);
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let out = round_in(proofs, &b, &edges, 0.9).unwrap();
+        assert_eq!(unsound(&out), None, "{proofs:?}");
+        let want = rounded_volume(6.0, 6.0, 0.9, CORNER_45) - 10.0;
+        let v = vol(&out);
+        assert!((v - want).abs() <= 2e-6, "{proofs:?}: {v}, derived {want}");
+        let got = round_in(proofs, &b, &edges, 1.7).map(|out| vol(&out));
+        assert!(got.is_err(), "{proofs:?}: {got:?}");
+    }
 }
 
 /// The same rib with every face written as its NURBS image is refused at every size, below and
