@@ -142548,3 +142548,25 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
   mesh record by label; it holds no geometry and stays there.
 - tests: `tests/qualify.rs`: the pin's seven but for `mesh_facet_edges` and the volume's, and the inputs above.
 - sampled: none. retries: none. slow-downs: none (new entries, not measured).
+## PF5080 as built (12-22), part 1: the small modules `cad-geom` gained for the sheet, the drawing and the tracks (research 107 slice P2)
+
+- P2 starts with an inventory: research 107 §6.1 and `107-data/adapter-sites-f040bb59a7.tsv`.
+- `scx_sheetmetal::{JunctionLine, NotchEnd, NotchRefusal, flange_reach, slit_strip}`: `cad_geom::junction`. The room behind
+  a junction is read off the outline's own curves, where the app measures chords within 1e-3 of them.
+- `scx_drawing::in_line::{along_line, in_line_reach}`: `cad_geom::in_line`, by one pass and a sort (docs/12
+  `in-line-chain-cut-at-64`).
+- `scx_planar::buffer` and `scx_profile::Loop2::{rounded_rectangle, faceted}`: `cad_geom::buffer`.
+- `scx_planar::Loop::straight_runs` and `loop_lines::{same_way, parallel, foot, facing}`: `cad_geom::loop_lines`. It
+  follows the loop as its region holds it; `Region::{outer_reversed, holes_reversed}` say where that turned a loop, so a
+  caller that saved a corner's two normals in the old order must swap them there.
+- `scx_planar::wire3d::Arc3::{spans, sense_in_plane}`: `cad_geom::arc_plane`. `find_planar_3d_profiles` does not use them
+  yet: the pin's now puts a wire's exact arc in the loop in place of its samples (#32991).
+- Differs from the pin on purpose: docs/12 `junction-notch-inside-out`, `in-line-chain-cut-at-64`.
+- tests: scx-sheetmetal `junction.rs`, scx-drawing `in_line.rs`, scx-planar `buffer.rs`, `loop_lines.rs`, `wire3d.rs` (two
+  added), scx-profile `shapes.rs`. Not ported: the pin's count of passes over the strokes (there is one pass now).
+  `buffer` had no pin unit test; a grid of points is checked against the closed-form distance.
+- sampled: none. retries: none.
+- slow-downs (ns a call, pin then scx, release, best of 7 on a shared machine): square notch 130, 198; round notch 162,
+  260; room behind 1604, 143; strokes in line, 300 off the line and none on it 1496, 1944, three on it 4589, 1292; buffer
+  of an arc 350, 389, of a line 151, 291; 64 facets a turn 4317, 4418; runs of a 202-corner loop 8446, 10662; `facing`
+  46, 62. All new functions: no kernel call changed.

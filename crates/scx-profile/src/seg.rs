@@ -578,21 +578,19 @@ impl Loop2 {
             (p(-u, v), FRAC_PI_2, [p(u, y), p(-u, y)]),
             (p(-u, -v), PI, [p(-x, v), p(-x, -v)]),
         ];
-        let segs = corners.into_iter().flat_map(|(centre, start, [a, b])| {
-            let arc = Seg2::Arc {
+        let mut segs = Vec::with_capacity(8);
+        for (centre, start, [a, b]) in corners {
+            if a != b {
+                segs.push(Seg2::Line { a, b });
+            }
+            segs.push(Seg2::Arc {
                 centre,
                 radius,
                 start,
                 sweep: FRAC_PI_2,
-            };
-            (a != b)
-                .then_some(Seg2::Line { a, b })
-                .into_iter()
-                .chain([arc])
-        });
-        Ok(Self {
-            segs: segs.collect(),
-        })
+            });
+        }
+        Ok(Self { segs })
     }
 
     /// The loop with each arc drawn as equal chords, `per_turn` to a whole turn and a part of

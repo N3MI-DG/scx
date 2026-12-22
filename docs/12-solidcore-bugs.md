@@ -5794,3 +5794,23 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 54472e42f5, by reading): yes; on the normal the gap is 0, which is more than -1.
 - scx (PF5079): no: `crates/scx-mesh/tests/qualify.rs` `a_clearance_below_zero_or_a_product_past_a_number_is_no_answer`.
 - Row: none (scx right). Seen: pin 54472e42f5.
+
+### `junction-notch-inside-out`
+
+**A round-ended junction notch shorter than its half round comes back as a loop that crosses itself.**
+- Input: `junction::notch` along +y from the origin, reach 1, width 4, depth 0.5, obround.
+- Truth: the half round of radius 2 reaches from 0.5 behind the origin to 1.5 ahead of it, past the notch's end at 1: there is no such notch.
+- SolidCraft (54472e42f5, run in a probe): a loop whose sides run back from y = 1 to y = 1.5; its end at y = 1 crosses the round at x = ±√3.75.
+- scx (PF5080): `NotchRefusal::Round`. SolidCraft's one caller refuses a depth under half the width first, so no design is known to reach it.
+- Evidence: scx-sheetmetal `tests/junction.rs` `a_notch_that_cannot_be_cut_is_refused`.
+- Row: none (scx right). Seen: SolidCraft 54472e42f5 (vendored solidcore `cad-geom`).
+
+### `in-line-chain-cut-at-64`
+
+**An extension line stops being drawn past an edge after 64 pieces of it, when the pieces come farthest first.**
+- Input: `in_line::in_line_reach` from (0.5, 0) along +x over the strokes from (i, 0) to (i + 1, 0), i from 99 down to 0.
+- Truth: the strokes are one line from 0 to 100, so it reaches 100. In the order 0 to 99 the pin finds 100 too: its answer depends on the order.
+- SolidCraft (54472e42f5): 64, asserted by its own test as its limit on the work.
+- scx (PF5080): 100, from one pass over the strokes and a sort of those in line.
+- Evidence: scx-drawing `tests/in_line.rs` `a_chain_of_any_length_is_followed_to_its_end`.
+- Row: none (scx right). Seen: SolidCraft 54472e42f5 (vendored solidcore `cad-geom`).
