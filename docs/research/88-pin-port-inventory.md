@@ -145570,3 +145570,22 @@ t2 1220zzLF on r22. The branch is one commit on current main (r5 to r23, PF5811 
 - Rounds: the pair was refused under Sample at 0.5, 1, 1.5 and 2 on 8d6311f7eb; main before this branch builds them. Held to an integral here; no round code changed.
 - The pin's extra faces (6 to 8 against 5) are the same round body: its volume is 3505.833814 with the seam at +x and at +y, with 8 and 6 faces.
 - sampled: no new site (`net_side_turn`'s). retries: none. pin-shape: none. splits: none.
+
+## PF6896 as built (2026-12-22): two copies of one round wall about a knot
+
+Three unions whose operands each have a copy of one round wall refused `thin_wall` as NURBS twins, in both
+proof modes, from the merge of PF4990 and PF6628 on (`pt-08838a7e14f71445`, `pt-384cedd8ccd0cded`,
+`pt-cfb58fcc71e16979`). The proof that two patches are one place (`same_place.rs`) starts at the middle of the
+rim they share, on a full or half circle a knot. A foot a rounding past it had the next span's polynomial read
+over the whole cell, at every depth, so the walls were not proved one place and the band they share was left
+unplaced.
+
+- **The pairing.** A control point of the map within `window` of one distinct knot of the second patch's extent
+  is set on it, by one rule for both cells of a side. `window` is the parameter's rounding and the points'
+  rounding through the local inverse, read at corners: a scale for proposing a map, no tolerance. Every claim
+  (distance, one-to-one, one sense) is proved of the map so made, over the whole piece. Two knots within the
+  window set nothing; at a pole the window is zero.
+- **The cuts.** An even cut within the window of a knot is left out for it. Both ends and every distinct knot stay.
+- **Checked.** With the window at zero the four tests that show the fault fail, the unions with `ThinWall`. The four
+  twins that merge gained (`pt-405955f24fc9845b` and its like) and the 41 notch positions build as before.
+- **Open.** A piece that itself ends a rounding from a knot has a cell of that width and can stay undecided.
