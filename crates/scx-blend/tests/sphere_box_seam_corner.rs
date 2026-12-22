@@ -46,7 +46,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, VertexId};
 use scx_check::Scope;
-use scx_make::{block, sphere};
+use scx_make::{block, cylinder, sphere};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Owed, Proofs};
@@ -946,15 +946,31 @@ fn a_pick_at_the_seam_s_foot_is_read_before_the_join() {
 
 /// The junction of the 6 x 4 box, turned `turn`, rounded 1 on its NURBS twin with geometry
 /// promotion disabled: the seam-free solid. Built, Full-clean, no face read as a sphere or a
-/// torus, one round per side of the box (the seam parts none), and the mitred closed form's
-/// volume. Beside the ten faces of the analytic body stand four slivers, one per corner: the
-/// side rail of the shallower round of a corner runs on past its side face, whose net ends at
-/// the box's edge, and the gap there is a face of its own on that net continued (the pin's
-/// `bevel_gap_patch`, row `PF4342`). They span the 0.099 between the two rounds' ends on the
-/// box's edge, and are there wherever the seam is.
-fn twin_rounds_as_the_seam_free_solid(turn: f64, proofs: Proofs) {
+/// torus, one round per side of the box (the seam parts none), the mitred closed form's
+/// volume, and the analytic body's counts, the box's four upright edges still the edges they
+/// were. At each corner the side rail of the shallower round runs on past its side face, whose
+/// net ends at the box's edge, by the 0.099 between the two rounds' ends there: the side runs on
+/// under it as its plane does (row `PF6495`), each of two sides at both its ends. (Before, four
+/// slivers of 1.5e-4 mm2 stood there, faces of their own: the pin's `bevel_gap_patch`, row
+/// `PF4342`.) `reversed` asks the edges the other way round.
+fn twin_rounds_as_the_seam_free_solid(turn: f64, proofs: Proofs, reversed: bool) {
     let analytic = joined(6.0, 4.0, turn, proofs);
-    let edges = junction(&analytic);
+    let mut edges = junction(&analytic);
+    if reversed {
+        edges.reverse();
+    }
+    let upright: Vec<EdgeId> = analytic
+        .edges()
+        .filter(|e| {
+            let [a, b] = e.ends().map(|v| analytic.vertex(v).unwrap().point());
+            let sides = e
+                .fins()
+                .all(|f| matches!(analytic.face(f.face).unwrap().surface(), Surface::Plane(_)));
+            sides && (a.z - b.z).abs() > 1.0
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert_eq!(upright.len(), 4);
     let body = scx_bodyq::nurbs_twin(&analytic, &[]).unwrap().body;
     let asks = [BlendAsk {
         edges,
@@ -980,7 +996,11 @@ fn twin_rounds_as_the_seam_free_solid(turn: f64, proofs: Proofs) {
         "turned {turn}, {proofs:?}: a face was promoted"
     );
     let counts = [out.faces().len(), out.edges().len(), out.vertices().len()];
-    assert_eq!(counts, [14, 35, 22], "turned {turn}, {proofs:?}");
+    assert_eq!(counts, [10, 27, 18], "turned {turn}, {proofs:?}");
+    assert!(
+        upright.iter().all(|&e| out.edge(e).is_some()),
+        "turned {turn}, {proofs:?}: an upright edge lost its id"
+    );
     let nets = out
         .faces()
         .filter(|f| matches!(f.surface(), Surface::Procedural(_)))
@@ -997,7 +1017,7 @@ fn twin_rounds_as_the_seam_free_solid(turn: f64, proofs: Proofs) {
 #[test]
 fn a_box_corner_on_the_seam_of_the_sphere_s_nurbs_twin_rounds_as_one_off_it() {
     for proofs in [Proofs::Prove, Proofs::Sample] {
-        twin_rounds_as_the_seam_free_solid(corner_turn(6.0, 4.0), proofs);
+        twin_rounds_as_the_seam_free_solid(corner_turn(6.0, 4.0), proofs, false);
     }
 }
 
@@ -1008,8 +1028,71 @@ fn a_box_corner_on_the_seam_of_the_sphere_s_nurbs_twin_rounds_as_one_off_it() {
 #[test]
 fn a_seam_off_a_box_corner_adds_no_round_on_the_nurbs_twin() {
     for proofs in [Proofs::Prove, Proofs::Sample] {
-        twin_rounds_as_the_seam_free_solid(40_f64.to_radians(), proofs);
+        twin_rounds_as_the_seam_free_solid(40_f64.to_radians(), proofs, false);
     }
+}
+
+/// Row `PF6495`: the same with the edges asked in the other order.
+#[test]
+fn the_nurbs_twin_s_sides_run_on_alike_in_either_pick_order() {
+    twin_rounds_as_the_seam_free_solid(40_f64.to_radians(), Proofs::Sample, true);
+}
+
+/// Row `PF6495`, a side that is curved, rational and closed: a round post of radius 4 with one
+/// flat, 2.5 from its axis, standing on the sphere of radius 10, the junction rounded 0.5. The
+/// post is cut from the cylinder's NURBS image, so its round side is a closed rational net
+/// whose cut ends lie inside its period, and the flat's net ends at the sharp edges. The twin
+/// has the analytic body's counts and, within what two builds may differ by, its volume.
+#[test]
+fn a_closed_net_side_runs_on_past_a_flat_s_corner() {
+    let post = |net: bool, cx: &mut Cx<'_>| {
+        let at = |x: f64, z: f64| Frame::new(Point3::new(x, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+        let mut round = cylinder(&at(0.0, 5.0), mm(4.0), mm(8.0), cx).unwrap().body;
+        let mut ball = sphere(&Frame::WORLD, mm(R), cx).unwrap().body;
+        let f = Frame::new(Point3::new(2.5, -10.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let cut = block(&f, [mm(10.0), mm(20.0), mm(20.0)], cx).unwrap().body;
+        if net {
+            round = scx_bodyq::nurbs_twin(&round, &[]).unwrap().body;
+            ball = scx_bodyq::nurbs_twin(&ball, &[]).unwrap().body;
+        }
+        let post = boolean(&round, &cut, BooleanOp::Subtract, cx).unwrap().body;
+        boolean(&ball, &post, BooleanOp::Union, cx).unwrap().body
+    };
+    let run = |net: bool, cx: &mut Cx<'_>| {
+        let body = post(net, cx);
+        // the junction: the edges wholly below the post's top and off the sphere's south
+        let edges = body
+            .edges()
+            .filter(|e| {
+                let f: Vec<_> = e.fins().map(|f| f.face).collect();
+                let z = e.ends().map(|v| body.vertex(v).unwrap().point().z);
+                f.len() == 2 && f[0] != f[1] && z.iter().all(|z| *z > 5.0 && *z < 10.0)
+            })
+            .map(scx_brep::Edge::id)
+            .collect();
+        let asks = [BlendAsk {
+            edges,
+            size: Size::Radius(mm(0.5)),
+            section: Section::Circle,
+        }];
+        let out = blend_with(&body, &asks, &BlendOptions::default(), cx)
+            .unwrap_or_else(|e| panic!("net {net}: {e}"))
+            .done
+            .body;
+        let found = scx_check::check(&out, cx, Scope::Full).unwrap();
+        assert!(
+            found.list.is_empty() && found.undecided.is_empty(),
+            "net {net}: {found:?}"
+        );
+        let counts = [out.faces().len(), out.edges().len(), out.vertices().len()];
+        (vol(&out), counts)
+    };
+    let (v, counts) = with_cx(Proofs::Sample, |cx| run(false, cx));
+    let (w, twin) = with_cx_unpromoted(Proofs::Sample, |cx| run(true, cx));
+    assert_eq!(twin, counts);
+    // the junction is 24 long at most, its round a quarter turn of 0.5 at most
+    let within = 2.0 * 1e-5 * 24.0 * 0.5 * std::f64::consts::FRAC_PI_2;
+    assert!((v - w).abs() <= within, "{w} vs {v}");
 }
 
 /// The pin's `tests/blend_sphere_seam_corner.rs` (SolidCraft #35498, row `PF6320`): the sphere
