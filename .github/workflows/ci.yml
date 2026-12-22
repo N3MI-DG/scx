@@ -4,7 +4,7 @@
 #
 # Wall time is the slowest job. `tests` (the tier-1 tests) and `difftest` (the differential suite)
 # are most of the work, so each has a 32 vCPU Blacksmith runner, and so has `bench-compile` (main only);
-# the small jobs stay on GitHub's. `tests` and `difftest` keep their target/ on a sticky disk that only main
+# the small jobs have 2 or 4 vCPU ones. `tests` and `difftest` keep their target/ on a sticky disk that only main
 # writes (docs/02-testing.md 8.10), and so does `bench-compile` (the bench crate and the recorder, with the pin).
 # A fork without Blacksmith sets the repository variable CI_RUNNER (say, to ubuntu-24.04).
 # A push to main skips lint, xplat and the test runs when an earlier successful push run of this
@@ -33,7 +33,7 @@ jobs:
   # Then the lane (`lane`, below): full, or a light lane (lab, lab-view) for a change only to the
   # case lab's or the viewer's workspace; and which of the case lab's jobs run (`lab`, `view`, `pin`).
   gate:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.CI_RUNNER || 'blacksmith-2vcpu-ubuntu-2404' }}
     permissions:
       actions: read
       contents: read
@@ -127,7 +127,7 @@ jobs:
   lint:
     needs: gate
     if: ${{ !cancelled() && needs.gate.outputs.passed != 'true' && needs.gate.outputs.light != 'true' }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.CI_RUNNER || 'blacksmith-4vcpu-ubuntu-2404' }}
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
@@ -187,13 +187,13 @@ jobs:
     needs: gate
     if: ${{ !cancelled() && needs.gate.outputs.passed != 'true' && needs.gate.outputs.light != 'true' }}
     name: xplat (${{ matrix.name }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ vars.CI_RUNNER && matrix.github || matrix.os }} # `github`: the runner of a fork without Blacksmith
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: wasm32-wasip1, os: ubuntu-24.04, target: wasm32-wasip1 }
-          - { name: aarch64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          - { name: wasm32-wasip1, os: blacksmith-2vcpu-ubuntu-2404, github: ubuntu-24.04, target: wasm32-wasip1 }
+          - { name: aarch64, os: blacksmith-2vcpu-ubuntu-2404-arm, github: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
     steps:
       - uses: actions/checkout@v7
       - run: rustup target add ${{ matrix.target }}
@@ -485,7 +485,7 @@ jobs:
     needs: gate
     if: ${{ !cancelled() && needs.gate.outputs.light == 'true' }}
     name: lint-static (${{ needs.gate.outputs.lane }})
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.CI_RUNNER || 'blacksmith-2vcpu-ubuntu-2404' }}
     steps:
       - uses: actions/checkout@v7
       - run: cargo xtask lint-static
