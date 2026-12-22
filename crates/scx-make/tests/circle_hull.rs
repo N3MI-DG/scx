@@ -191,8 +191,7 @@ fn check(b: &Brep, proofs: Proofs) -> Findings {
 }
 
 /// The bench's case (brepbench's oloid): one closed solid of four panels, its volume and
-/// area the closed forms', nothing found by the whole check; the only pairs left undecided
-/// are panels that meet at a turning edge, one for each at most.
+/// area the closed forms', and clean.
 #[test]
 fn the_oloid_has_its_closed_form_volume_and_area() {
     let m = hull(&OLOID.circles(), 1e-6).unwrap();
@@ -202,6 +201,19 @@ fn the_oloid_has_its_closed_form_volume_and_area() {
     let b = &m.body;
     let counts = (b.faces().count(), b.edges().count(), b.vertices().count());
     assert_eq!(counts, (4, 8, 6));
+    assert_clean(&m);
+}
+
+/// As the oloid, two circles apart: nothing is found by the whole check.
+#[test]
+fn a_hull_of_two_circles_apart_is_clean() {
+    assert_clean(&hull(&PAIRS[2].circles(), 1e-6).unwrap());
+}
+
+/// Nothing is found by the whole check in either mode; the only pairs left undecided are
+/// panels that meet at a turning edge, one for each at most, and only when proving.
+fn assert_clean(m: &Made<CircleHullFaces>) {
+    let b = &m.body;
     let turns: Vec<_> = m.faces.walls[0].turns.iter().map(|t| t.edge).collect();
     for proofs in [Proofs::Sample, Proofs::Prove] {
         let c = check(b, proofs);
@@ -227,6 +239,71 @@ fn the_oloid_has_its_closed_form_volume_and_area() {
             "{proofs:?}: {n} undecided"
         );
     }
+}
+
+/// Where a rim's edge rests, its first four control points inward are one point twice and two
+/// more on one line through it, in the stored numbers: the turn between the second and third
+/// derivatives there is zero, not a rounding. Read in whole numbers.
+#[test]
+fn a_resting_end_is_on_one_line_exactly() {
+    let far = |c: Circle| {
+        let f = c.frame();
+        let o = f.origin() + Vec3::new(900.0, -4000.0, 70.0);
+        let frame = Frame::new(o, *f.z(), *f.x()).unwrap();
+        Circle::new(frame, c.radius(), Sense::Forward).unwrap()
+    };
+    for p in PAIRS {
+        for (circles, tols) in [
+            (p.circles(), &[1e-1, 1e-3, 1e-6, 1e-8][..]),
+            (p.circles().map(far), &[1e-1, 1e-3, 1e-6][..]),
+        ] {
+            for &tol in tols {
+                let m = hull(&circles, tol).unwrap_or_else(|e| panic!("{p:?} {tol:e}: {e}"));
+                assert!(m.faces.fit.within.mm() <= tol);
+                for f in &m.faces.walls[0].panels {
+                    for rim in f.rims {
+                        assert_rests(&m.body, rim, &format!("{p:?} {tol:e}"));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `edge`'s control points at the one end where two of them are the same.
+fn assert_rests(b: &Brep, edge: scx_brep::EdgeId, what: &str) {
+    let scx_brep::EdgeShape::Curve {
+        curve: Curve::Nurbs(c),
+        ..
+    } = b.edge(edge).unwrap().shape()
+    else {
+        panic!("a rim is a rational curve");
+    };
+    let mut points = c.points().to_vec();
+    let mut weights = c.weights().unwrap().to_vec();
+    if points[0] != points[1] {
+        points.reverse();
+        weights.reverse();
+    }
+    assert_eq!(points[0], points[1], "{what}");
+    assert_eq!(weights[..4], [1.0; 4], "{what}");
+    let largest = points[..4]
+        .iter()
+        .flatten()
+        .fold(0.0_f64, |m, x| m.max(x.abs()));
+    // Every coordinate there is a whole number of these.
+    let unit = 2.0_f64.powi(largest.log2().floor() as i32 - 52);
+    let from_end = |i: usize| {
+        [0, 1, 2].map(|k| {
+            let [p, o] = [points[i][k], points[0][k]].map(|x| x / unit);
+            assert!(p.fract() == 0.0 && o.fract() == 0.0, "{what}: off the grid");
+            p as i128 - o as i128
+        })
+    };
+    let (d, e) = (from_end(2), from_end(3));
+    assert_ne!(d, [0; 3], "{what}");
+    let turn = [(1, 2), (2, 0), (0, 1)].map(|(i, j)| d[i] * e[j] - d[j] * e[i]);
+    assert_eq!(turn, [0; 3], "{what}");
 }
 
 fn assert_near(got: f64, want: f64, rel: f64, what: &str) {
