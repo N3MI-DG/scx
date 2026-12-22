@@ -142568,8 +142568,8 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
 - Which side of the wall is solid is read from the solid's side (`wrap::cylinder_of`), not from the cylinder's own sense: a
   bore cut by a Boolean keeps the sense of an outside cylinder. A bore and a boss of one radius and axis are two walls.
 - Unchanged: the fit is still read at the centroid and the four corners of the profile's box, so an opening in the wall
-  between them is not seen. Sunk over it, the ring less the opening is removed, as at the pin; raised, it is bridged
-  (slice 2).
+  between them is not seen. The ring is built from the wall itself, so it has the opening too: sunk or raised over it,
+  the ring less the opening is removed or added and the opening stays open. (The pin's raised ring closes it.)
 - The bodies cut short passed the contract, rightly: `Proved` says manifold, closed and outward, not that the body is
   what the feature was asked for. The construction was at fault, not the claim.
 - Tests: scx-plastic `emboss.rs`, closed forms with the full check clean: a rod in one face and in two halves and a bore,
