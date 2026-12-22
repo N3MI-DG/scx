@@ -144331,6 +144331,9 @@ The whole check of the hull of two circles ended in 17 s in place and not in 30 
   10.5 7.5 G to 14.0 G Sample, 6.9 G to 14.8 G Prove. Nearly all of it is `wedge::keeps_side`, 1.3 G under Prove at 8, in the
   control hull of a charted curve (`OnChart::hull_local`, row PF6293). On a main before that row the same proof's whole cost was
   2 to 5.4 % of Prove; the change was not bisected.
+- PF6115's cost, as above: nothing on the analytic faces, nor on NURBS faces at 0.5, 8 and R 8 at 9 (under 0.3 %). Refused
+  before, now built from NURBS faces: 9.8 4.6 G to 12.1 G Sample, 10.4 6.1 G to 15.6 G, 10.5 6.1 G to 16.3 G, 12 6.1 G to
+  16.5 G; the analytic faces take 6.9, 14.0, 14.0 and 13.4 G.
 - Truths: a second section integrator, given with the pin's refusals in docs/12
   `rim-chamfer-past-the-wall-foot-refused`.
 - On NURBS faces (row PF6115) the same rim takes the same trim under Sample. The crease has no closed form for an
