@@ -1,5 +1,5 @@
 points 1
-pin 4ea5c83307
+pin 6fc7c8262c
 
 point sweep_twisted
   note The unrounded design: V = A L = 1206.779667 at any twist, 18 faces.

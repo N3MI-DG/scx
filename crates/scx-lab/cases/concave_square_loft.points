@@ -1,5 +1,5 @@
 points 1
-pin 4ea5c83307
+pin 6fc7c8262c
 
 point loft_unsplit
   note The unsplit loft (4 walls): both kernels 5278.116014, 6 faces 12 edges. The split loft is another solid (PF6127).
