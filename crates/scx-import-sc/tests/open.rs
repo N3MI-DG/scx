@@ -709,11 +709,13 @@ fn each_inside_out_cavity_is_turned_on_its_own() {
         .flat_map(|&(lo, hi)| corners(lo, hi))
         .collect();
     let record = |turned: [bool; 2]| {
-        let mut cycles = vec![box_cycles(0), box_cycles(8), box_cycles(16)];
+        let mut cycles = [box_cycles(0), box_cycles(8), box_cycles(16)];
         for (cavity, inward) in cycles.iter_mut().skip(1).zip(turned) {
             if !inward {
                 // a cavity's normals point into it, out of the material
-                cavity.iter_mut().for_each(|c| c.reverse());
+                for c in cavity {
+                    c.reverse();
+                }
             }
         }
         let shells: Vec<Vec<&[usize]>> = cycles
