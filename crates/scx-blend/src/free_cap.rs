@@ -2657,7 +2657,7 @@ impl Triangle {
             })
             .filter_map(|u| match u.geom() {
                 UseGeom::Pcurve { curve, interval } => Some((curve, interval)),
-                _ => None,
+                UseGeom::Point(_) => None,
             })
             .flat_map(move |(curve, interval)| {
                 let on = curve.enclose_over(interval.min(), interval.max());
