@@ -27,16 +27,15 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, InsertError, PlanError, Size, TraceError, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_check::Scope;
-use scx_make::{block, sphere};
+use scx_make::{block, cylinder, sphere};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
-use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -421,8 +420,7 @@ fn a_junction_of_two_radii_answers_alike_in_either_order() {
 /// and one vertex more (58, 32 against 57, 31: at the turn the seam's foot is a vertex the
 /// rounds have anyway; off it, a vertex of its own parting one rail). The pin refuses it
 /// (`TooLarge`, bug:pin-sphere-box-mixed-corner-not-rolled). The NURBS twin is not yet built
-/// there (the second pass's rib on the rational sphere, `RibNeedsGeneral`; promotion disabled,
-/// the one pass, row `PF6099`).
+/// there (the second pass's rib on the rational sphere, `RibNeedsGeneral`).
 #[test]
 fn a_short_seam_link_inside_the_setback_rolls_as_at_the_turn() {
     let placed = |turn: f64| Placed {
@@ -608,14 +606,12 @@ fn an_oblong_box_s_seam_inside_the_setback_rolls_to_the_truth() {
     }
 }
 
-/// Brett's point's NURBS twin rounded with geometry promotion disabled (row `PF6194`): no
-/// NURBS edge reads as a line nor NURBS face as a plane, so the corners stay on the one pass.
-/// The one pass is not the truth on the twin (row `PF6099`, open): at turn 0 it builds
-/// 4302.153948, 0.0999 (2.3e-5 of it) over the truth, and at 45 degrees it refuses: a rail of
-/// the junction runs on tangent to the upright round's edge (`ContinuesTangentially`; since row
-/// `PF6352` the seam at the corner is no edge of it). Recorded so a fix of `PF6099` shows here.
+/// Row `PF6099`: Brett's point's NURBS twin with geometry promotion disabled (row `PF6194`): no
+/// edge is read as a line nor side as a plane, and the convex rounds still go first, their room
+/// read from the sides' points and normals. Before, the one pass was kept: 0.0999 over the
+/// truth at turn 0 and Full-clean, refused at 45 degrees.
 #[test]
-fn the_twin_with_promotion_disabled_keeps_the_one_pass() {
+fn the_twin_with_promotion_disabled_rounds_to_the_rolling_ball() {
     for turn in [0.0, std::f64::consts::FRAC_PI_4] {
         let b = Placed {
             w: 6.0,
@@ -627,35 +623,87 @@ fn the_twin_with_promotion_disabled_keeps_the_one_pass() {
         let body = scx_bodyq::nurbs_twin(&joined(&b, Proofs::Sample), &[])
             .unwrap()
             .body;
-        let asks = [BlendAsk {
-            edges: edges(&body, &b, true),
-            size: Size::Radius(mm(1.0)),
-            section: Section::Circle,
-        }];
-        let got = with_cx_on(Proofs::Sample, false, |cx| {
-            blend_with(&body, &asks, &BlendOptions::default(), cx).map(|o| o.done.body)
-        });
-        if turn == 0.0 {
-            let out = got.unwrap_or_else(|e| panic!("turn 0 refused: {e}"));
-            let found = with_cx_on(Proofs::Sample, false, |cx| {
-                scx_check::check(&out, cx, Scope::Full).unwrap()
-            });
-            assert!(
-                found.list.is_empty() && found.undecided.is_empty(),
-                "{found:?}"
-            );
-            near(vol(&out), TRUTH_6, 1e-4, "turn 0, promotion disabled");
+        let edges = edges(&body, &b, true);
+        let out = clean_unpromoted(&body, edges, 1.0, &format!("turned {turn}"));
+        near(
+            vol(&out),
+            TRUTH_6,
+            NET,
+            &format!("turned {turn}, promotion disabled"),
+        );
+    }
+}
+
+/// `edges` of `body` rounded `r` in one blend under Sample with geometry promotion disabled:
+/// built and Full-clean.
+fn clean_unpromoted(body: &Brep, edges: Vec<EdgeId>, r: f64, what: &str) -> Brep {
+    let asks = [BlendAsk {
+        edges,
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    }];
+    let (out, found) = with_cx_on(Proofs::Sample, false, |cx| {
+        let out = blend_with(body, &asks, &BlendOptions::default(), cx)
+            .unwrap_or_else(|e| panic!("{what}: {e}"))
+            .done
+            .body;
+        let found = scx_check::check(&out, cx, Scope::Full).unwrap();
+        (out, found)
+    });
+    assert!(
+        found.list.is_empty() && found.undecided.is_empty(),
+        "{what}: {found:?}"
+    );
+    out
+}
+
+/// The sphere of radius 50 united with a post 50 wide and deep to z 75, one side of it a
+/// cylinder about z: bitten in (radius 40 about x 50) or bowed out (radius 40 about x -20).
+fn post(bitten: bool) -> Brep {
+    with_cx(Proofs::Sample, |cx| {
+        let at =
+            |x: f64, y: f64, z: f64| Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+        let ball = sphere(&Frame::WORLD, mm(50.0), cx).unwrap().body;
+        let sides = [mm(50.0), mm(50.0), mm(75.0)];
+        let square = block(&at(-25.0, -25.0, 0.0), sides, cx).unwrap().body;
+        let (x, op) = if bitten {
+            (50.0, BooleanOp::Subtract)
         } else {
-            let Err(
-                e @ InsertError::Plan(PlanError::Trace {
-                    cause: TraceError::ContinuesTangentially { .. },
-                    ..
-                }),
-            ) = &got
-            else {
-                panic!("turn 45 not the one pass's refusal: {got:?}");
-            };
-            assert_ne!(e.kind(), ErrorKind::Defect, "{e:?}");
+            (-20.0, BooleanOp::Intersect)
+        };
+        let round = cylinder(&at(x, 0.0, -10.0), mm(40.0), mm(100.0), cx)
+            .unwrap()
+            .body;
+        let post = boolean(&square, &round, op, cx).unwrap().body;
+        boolean(&ball, &post, BooleanOp::Union, cx).unwrap().body
+    })
+}
+
+/// Row `PF6099`: a side need not be flat. The junction and the four upright edges of a post with
+/// one cylindrical side rounded 5: the upright rounds first, the junction's ball then rolled
+/// round them, on the analytic body and its NURBS twin with promotion disabled. Truth: the
+/// post's outline opened by the 5 mm disc (lines, the cylinder's arc, four corner arcs tangent
+/// to both), the volume under the post over it by Green's theorem and the junction round's band
+/// integrated between the ball's two contacts along the outline, Gauss-Legendre at 20 and 32
+/// points agreeing to 1e-12; the same integral gives the square post's own truth.
+#[test]
+fn a_post_with_a_curved_side_rounds_to_the_rolling_ball() {
+    for (bitten, truth) in [(true, 577_186.013_613_595), (false, 584_252.368_959_491)] {
+        let analytic = post(bitten);
+        let net = scx_bodyq::nurbs_twin(&analytic, &[]).unwrap().body;
+        for (body, name) in [(&analytic, "analytic"), (&net, "net")] {
+            let what = format!("bitten {bitten}, {name}");
+            let on_top = |v| (body.vertex(v).unwrap().point().z - 75.0).abs() < 1e-9;
+            let edges = body
+                .edges()
+                .filter(|e| {
+                    let f: Vec<_> = e.fins().map(|f| f.face).collect();
+                    f.len() == 2 && f[0] != f[1] && !e.ends().into_iter().all(on_top)
+                })
+                .map(scx_brep::Edge::id)
+                .collect();
+            let out = clean_unpromoted(body, edges, 5.0, &what);
+            near(vol(&out), truth, ANALYTIC, &what);
         }
     }
 }

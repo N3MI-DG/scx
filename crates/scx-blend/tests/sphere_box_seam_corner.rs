@@ -1015,9 +1015,10 @@ fn a_seam_off_a_box_corner_adds_no_round_on_the_nurbs_twin() {
 /// The pin's `tests/blend_sphere_seam_corner.rs` (SolidCraft #35498, row `PF6320`): the sphere
 /// of radius 50 and the 50 x 50 x 75 box standing on z 0, centred on z and turned so its corner
 /// (25, 25) lies `off` degrees past the sphere's seam (+x), joined; every edge between two
-/// faces rounded 5. Full-clean; the volume and the area.
-fn all_rounded(off: f64, proofs: Proofs) -> [f64; 2] {
-    let body = with_cx(proofs, |cx| {
+/// faces rounded 5, on the analytic body or, with `net`, on its NURBS twin with geometry
+/// promotion disabled. Full-clean; the volume and the area.
+fn all_rounded(off: f64, net: bool, proofs: Proofs) -> [f64; 2] {
+    let mut body = with_cx(proofs, |cx| {
         let ball = sphere(&Frame::WORLD, mm(50.0), cx).unwrap().body;
         let (s, c) = fmath::sin_cos((off - 45.0).to_radians());
         let at = Point3::new(25.0 * (s - c), -25.0 * (s + c), 0.0);
@@ -1025,6 +1026,9 @@ fn all_rounded(off: f64, proofs: Proofs) -> [f64; 2] {
         let b = block(&f, [mm(50.0), mm(50.0), mm(75.0)], cx).unwrap().body;
         boolean(&ball, &b, BooleanOp::Union, cx).unwrap().body
     });
+    if net {
+        body = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+    }
     let edges = body
         .edges()
         .filter(|e| {
@@ -1038,14 +1042,19 @@ fn all_rounded(off: f64, proofs: Proofs) -> [f64; 2] {
         size: Size::Radius(mm(5.0)),
         section: Section::Circle,
     }];
-    let (out, found) = with_cx(proofs, |cx| {
+    let run = |cx: &mut Cx<'_>| {
         let out = blend_with(&body, &asks, &BlendOptions::default(), cx)
             .unwrap_or_else(|e| panic!("{off} degrees off, {proofs:?}: {e}"))
             .done
             .body;
         let found = scx_check::check(&out, cx, Scope::Full).unwrap();
         (out, found)
-    });
+    };
+    let (out, found) = if net {
+        with_cx_unpromoted(proofs, run)
+    } else {
+        with_cx(proofs, run)
+    };
     assert!(
         found.list.is_empty() && found.undecided.is_empty(),
         "{off} degrees off, {proofs:?}: {found:?}"
@@ -1070,9 +1079,33 @@ fn all_rounded(off: f64, proofs: Proofs) -> [f64; 2] {
 #[test]
 fn a_corner_on_the_sphere_s_seam_rounds_as_one_off_it() {
     for proofs in [Proofs::Prove, Proofs::Sample] {
-        let (on, off) = (all_rounded(0.0, proofs), all_rounded(15.0, proofs));
+        let (on, off) = (
+            all_rounded(0.0, false, proofs),
+            all_rounded(15.0, false, proofs),
+        );
         for (x, y) in on.into_iter().zip(off) {
             assert!((x - y).abs() <= 1e-6 * x, "{proofs:?}: {on:?} vs {off:?}");
+        }
+    }
+}
+
+/// Row `PF6494`: the same body as its NURBS twin with geometry promotion disabled, its corner on
+/// the seam and 15 degrees off it. Truth, no kernel in it: the sphere, the box over it, its top
+/// and upright edges rounded, and the junction round's band integrated between the ball's two
+/// contacts as it rolls on the sphere along the sides and round the upright rounds
+/// (Gauss-Legendre at 20 and 32 points agreeing to 1e-13). Before, 15 degrees off the twin was
+/// Full-clean and 31.39 over it (four corners filled, none of them the rolling ball's), and on
+/// the seam it refused.
+#[test]
+fn the_pin_s_box_rounds_to_the_rolling_ball_on_the_nurbs_twin() {
+    const TRUTH: f64 = 595_645.291_194_67;
+    for net in [false, true] {
+        for off in [0.0, 15.0] {
+            let [v, _] = all_rounded(off, net, Proofs::Sample);
+            assert!(
+                (v - TRUTH).abs() <= 1e-9 * TRUTH,
+                "{off} degrees off, net {net}: {v} vs {TRUTH}"
+            );
         }
     }
 }
