@@ -2,6 +2,8 @@
 //! The snaps of a dragged dimension (PF5075, research 107 slice S9): the tests of SolidCraft's
 //! `cad_geom::dimension_snap`, on scx's types.
 
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
 use core::f64::consts::PI;
 
 use scx_drawing::dimension_snap::{

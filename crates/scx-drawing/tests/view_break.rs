@@ -3,6 +3,8 @@
 //! and of the app's map over it, on scx's types, and closed forms for the cut strokes, the marks
 //! and the box, which those do not test.
 
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 use scx_drawing::view_break::{

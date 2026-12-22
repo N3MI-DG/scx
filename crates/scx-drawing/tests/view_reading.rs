@@ -2,6 +2,8 @@
 //! Text boxes, tables, a view's sight and a torus in a view (PF5075, research 107 slice S9): the
 //! tests of SolidCraft's `cad_geom::{annotation, view_orientation, torus_view}`, on scx's types.
 
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
 use core::f64::consts::FRAC_PI_2;
 
 use scx_drawing::sight::{
