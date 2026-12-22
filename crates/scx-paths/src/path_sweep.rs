@@ -182,8 +182,8 @@ use scx_brep::op::{Cx, Warning};
 use scx_brep::{Brep, FaceId};
 use scx_curve::{Circle, Curve, CurveError, Line, PropertyError};
 use scx_make::loft::{
-    Leave, Loft, Section, StationEnds, loft, loft_sheet, loft_sheet_round, loft_sheet_with_corners,
-    sweep_stations,
+    Leave, Loft, LoftError, Section, StationEnds, loft, loft_sheet, loft_sheet_round,
+    loft_sheet_with_corners, sweep_stations,
 };
 use scx_make::{
     G1_TANGENTS, MAX_SKIN_STATIONS, MIN_SKIN_STATIONS, Made, MakeError, MapFault, PatchSide,
@@ -1021,7 +1021,7 @@ fn swept(
                 joined(region, run, &kept, cx, budget)?
             } else if let ([run], false) = (runs.as_slice(), walk.closed) {
                 let cut = creases.first().map_or(&[][..], Vec::as_slice);
-                let folding = walk.folding(run, &folds);
+                let folding = walk.folding(run, &folds, budget, cx.stop)?;
                 lofted(region, run, &kept, cut, &folding, cx, budget)?
             } else {
                 stitched(
@@ -2229,11 +2229,21 @@ impl<'a> Walk<'a> {
     /// meet only at stations within `2 r` of each other, and the bend between them is why only
     /// where the path runs there without leaving that ball: so the sections from the marked
     /// piece's start on, up to the first station farther than `2 r`. A path that goes round and
-    /// comes back beside its start is no fold, marked elsewhere or not.
-    fn folding(&self, run: &[Placed], folds: &[Fold]) -> Vec<Range<usize>> {
+    /// comes back beside its start is no fold, marked elsewhere or not. Each section charges
+    /// one unit for each marked piece and each later section it looks at.
+    // perf: for each marked piece, each section up to the piece's end against the later ones
+    // within `2 r` of it (PF3287).
+    fn folding(
+        &self,
+        run: &[Placed],
+        folds: &[Fold],
+        budget: &mut Budget,
+        stop: &scx_num::budget::Stop,
+    ) -> Result<Vec<Range<usize>>, PathSweepCause> {
         if folds.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
+        let spent = |e| MakeError::Loft(LoftError::Exhausted(e));
         // each marked piece's stretch of the path, by arc length, and its profile's reach
         let marked: Vec<([f64; 2], f64)> = folds
             .iter()
@@ -2243,26 +2253,37 @@ impl<'a> Walk<'a> {
                 ([from / self.total, (from + on) / self.total], f.reach)
             })
             .collect();
-        run.iter()
-            .enumerate()
-            .map(|(i, s)| {
-                marked
-                    .iter()
-                    .filter(|([_, to], _)| s.u < *to)
-                    .map(|([from, _], reach)| {
-                        let after = run.get(i + 1..).unwrap_or_default();
-                        let near = after
-                            .iter()
-                            .take_while(|o| o.origin.distance(s.origin) <= 2.0 * reach)
-                            .count();
-                        let before = after.iter().take_while(|o| o.u <= *from).count();
-                        i + 1 + before..i + 1 + near.max(before)
-                    })
-                    .filter(|r| !r.is_empty())
-                    .reduce(|a, b| a.start.min(b.start)..a.end.max(b.end))
-                    .unwrap_or(0..0)
-            })
-            .collect()
+        let mut out = Vec::with_capacity(run.len());
+        for (i, s) in run.iter().enumerate() {
+            stop.check().map_err(MakeError::from)?;
+            let after = run.get(i + 1..).unwrap_or_default();
+            let mut at: Option<Range<usize>> = None;
+            for ([from, to], reach) in &marked {
+                budget.charge(1).map_err(spent)?;
+                if s.u >= *to {
+                    continue;
+                }
+                let mut near = 0;
+                for o in after {
+                    budget.charge(1).map_err(spent)?;
+                    if o.origin.distance(s.origin) > 2.0 * reach {
+                        break;
+                    }
+                    near += 1;
+                }
+                // the stations run on along the path
+                let before = after.partition_point(|o| o.u <= *from);
+                if before < near {
+                    let r = i + 1 + before..i + 1 + near;
+                    at = Some(match at {
+                        Some(a) => a.start.min(r.start)..a.end.max(r.end),
+                        None => r,
+                    });
+                }
+            }
+            out.push(at.unwrap_or(0..0));
+        }
+        Ok(out)
     }
 
     /// The point and unit tangent a fraction `f` of the way along by arc length.

@@ -24,12 +24,11 @@ use core::ops::Range;
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 
 use super::build::Plan;
 use super::error::{LoftDefect, LoftError, LoftRefusal};
-use super::section::Placed;
 use super::slab::inside;
 use super::touches::{Meets, meets};
 
@@ -40,7 +39,8 @@ use super::touches::{Meets, meets};
 /// one more for each span read.
 // perf: each section's curve split in Bezier spans once, and each two sections' boxes compared:
 // sections squared. Where the boxes meet, the one's control points' heights over the other's
-// plane are read, and roots sought on a span that reaches it (PF3287).
+// plane are read, and roots sought on a span that reaches it; at each place found the height is
+// read again, and the winding only at one proved on the plane (PF3287).
 pub(super) fn lies_back(
     plan: &Plan,
     folds: &[Range<usize>],
@@ -60,6 +60,11 @@ pub(super) fn lies_back(
         .iter()
         .map(|c| Extent3d::hull(c.points().iter().map(|&p| Point3::from_array(p))))
         .collect();
+    let planes: Vec<Option<CapPlane>> = wires
+        .iter()
+        .zip(&plan.placed)
+        .map(|(c, on)| CapPlane::new(c, on.n))
+        .collect();
     let near = |k: usize, l: usize| match (boxes.get(k), boxes.get(l)) {
         (Some(Some(a)), Some(Some(b))) => {
             a.expanded(zone).is_none_or(|a| a.intersect(*b).is_some())
@@ -67,11 +72,10 @@ pub(super) fn lies_back(
         _ => true,
     };
     let folded = |k: usize, l: usize| folds.get(k.min(l)).is_some_and(|r| r.contains(&k.max(l)));
-    let sections: Vec<(&Placed, &NurbsCurve<3>)> = plan.placed.iter().zip(&wires).collect();
     for (k, row) in rows.iter().enumerate() {
         stop.check().map_err(LoftError::Stopped)?;
         budget.charge(count as u64).map_err(LoftError::Exhausted)?;
-        for (l, &(on, other)) in sections.iter().enumerate() {
+        for (l, (on, other)) in planes.iter().zip(&wires).enumerate() {
             let end = l == 0 || l + 1 == count;
             if l == k || !(end || l > k) || folded(k, l) || !near(k, l) {
                 continue;
@@ -79,7 +83,8 @@ pub(super) fn lies_back(
             budget
                 .charge(row.spans() as u64)
                 .map_err(LoftError::Exhausted)?;
-            for t in meets(row, (on.origin, on.n), zone) {
+            let on = on.as_ref().ok_or_else(lost)?;
+            for t in meets(row, (on.at, on.n), zone + on.slack) {
                 let (Some(p), Some(q)) = (wires.get(k).and_then(|c| at(c, t)), at(other, t)) else {
                     continue;
                 };
@@ -89,7 +94,7 @@ pub(super) fn lies_back(
                         let at = [t, v];
                         return Err(LoftError::Refused(LoftRefusal::SectionsMeet { at }));
                     }
-                } else if end && inside(other, p, on.n, zone) {
+                } else if end && on.holds(p, zone) && inside(other, p, on.n, zone) {
                     return Err(LoftError::Refused(LoftRefusal::BackOnCap {
                         section: k,
                         end: l,
@@ -99,6 +104,49 @@ pub(super) fn lies_back(
         }
     }
     Ok(())
+}
+
+/// A section's plane as its own curve holds it: through a point of the curve, not through its
+/// frame's origin, which may be so far off along the plane that a height over it rounds by a
+/// good part of the zone.
+struct CapPlane {
+    at: Point3,
+    n: Vec3,
+    /// How far the curve's control points stand off the plane, stored as they are.
+    slack: f64,
+    /// How far any of them is from the coordinates' origin along an axis, and the rounding a
+    /// point read from a net of its degree has for each unit of that.
+    reach: f64,
+    rounding: f64,
+}
+
+impl CapPlane {
+    /// The plane of `c`, of unit normal `n`; `None` for a curve without points.
+    fn new(c: &NurbsCurve<3>, n: Vec3) -> Option<Self> {
+        let points = || c.points().iter().map(|&p| Point3::from_array(p));
+        let at = points().next()?;
+        Some(Self {
+            at,
+            n,
+            slack: points().fold(0.0, |s, p| (p - at).dot(n).abs().max(s)),
+            reach: points().fold(0.0, |r, p| largest(p).max(r)),
+            // de Boor's three operations a degree on the points and on the weights, the
+            // quotient, and the height's difference and dot product, on three axes
+            rounding: 3.0 * (6.0 * c.degree() as f64 + 8.0) * f64::EPSILON,
+        })
+    }
+
+    /// Whether `p`, a point read from a section of the same degree, is proved within `zone` of
+    /// the plane, whichever of the curve's points it is taken through. `false` is no answer.
+    fn holds(&self, p: Point3, zone: f64) -> bool {
+        let off = self.rounding * self.reach.max(largest(p));
+        (p - self.at).dot(self.n).abs() + self.slack + off <= zone
+    }
+}
+
+/// The largest coordinate of `p`, unsigned.
+fn largest(p: Point3) -> f64 {
+    p.to_array().into_iter().fold(0.0, |m, x| x.abs().max(m))
 }
 
 /// The point of `c` at `t`.

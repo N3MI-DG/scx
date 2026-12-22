@@ -46,10 +46,11 @@ impl Meets {
 }
 
 /// `span`'s heights over the plane through `o` of unit normal `n`, times its weights: the
-/// height's numerator in Bernstein form.
+/// height's numerator in Bernstein form. `o` is to be a point beside the curve: each height is
+/// off by a rounding of the distance to `o` as well as of the curve's own coordinates, and a
+/// section's frame may have its origin anywhere in its plane.
 fn heights(span: &HomogeneousSpan<3>, (o, n): (Point3, Vec3)) -> Vec<f64> {
-    let level = o.to_vec().dot(n);
-    let high = |&(p, w): &([f64; 3], f64)| Vec3::from(p).dot(n) - w * level;
+    let high = |&(p, w): &([f64; 3], f64)| (Vec3::from(p) - o.to_vec() * w).dot(n);
     span.iter().map(high).collect()
 }
 
@@ -60,21 +61,25 @@ fn lies_on(span: &HomogeneousSpan<3>, high: &[f64], zone: f64) -> bool {
         .all(|(&(_, w), h)| h.abs() <= zone * w)
 }
 
+/// The derivative's Bernstein coefficients of the polynomial with the coefficients `c`, up to
+/// a positive factor.
+fn slope(c: &[f64]) -> Vec<f64> {
+    c.iter().zip(c.iter().skip(1)).map(|(h, k)| k - h).collect()
+}
+
 /// The places on `[a, b]` where the heights `high` may touch 0: its ends and the zeros of the
 /// derivative.
 fn stationary(high: &[f64], [a, b]: [f64; 2]) -> impl Iterator<Item = f64> {
-    let slope: Vec<f64> = high
-        .iter()
-        .zip(high.iter().skip(1))
-        .map(|(h, k)| k - h)
-        .collect();
-    let inner = bernstein_roots(&slope, a, b, RootLimits::DEFAULT).places;
+    let inner = bernstein_roots(&slope(high), a, b, RootLimits::DEFAULT).places;
     [a, b].into_iter().chain(inner)
 }
 
-/// Parameters of the points where `row` is on `plane` (a point of it and its unit normal): each
-/// crossing, each touch and each end of a span within `zone` of it, and of a span that lies on
-/// it the ends and the middle.
+/// Parameters of `row` that hold every place it may come within `zone` of `plane` (a point of
+/// it beside the row, and its unit normal), for the caller to judge the points at: of each span
+/// not wholly farther than that, its ends, the crossings and the places the height is
+/// stationary; of a span that lies on the plane the ends and the middle. Where the roots of
+/// either are not all isolated, the ends of each piece left undecided stand for those it holds,
+/// and the middles between places are read too.
 pub(super) fn meets(row: &Meets, plane: (Point3, Vec3), zone: f64) -> Vec<f64> {
     let mut out = Vec::new();
     for (span, on) in &row.spans {
@@ -92,30 +97,20 @@ pub(super) fn meets(row: &Meets, plane: (Point3, Vec3), zone: f64) -> Vec<f64> {
             out.extend([a, f64::midpoint(a, b), b]);
             continue;
         }
-        out.extend(bernstein_roots(&high, a, b, RootLimits::DEFAULT).places);
-        out.extend(stationary(&high, *on).filter(|&t| {
-            bernstein(&high, (t - a) / (b - a)).abs()
-                <= zone
-                    * bernstein(
-                        &span.iter().map(|&(_, w)| w).collect::<Vec<_>>(),
-                        (t - a) / (b - a),
-                    )
-        }));
+        out.extend([a, b]);
+        for c in [&high, &slope(&high)] {
+            let roots = bernstein_roots(c, a, b, RootLimits::DEFAULT);
+            if !roots.isolated {
+                let middles = roots.places.windows(2).filter_map(|w| match *w {
+                    [s, t] => Some(f64::midpoint(s, t)),
+                    _ => None,
+                });
+                out.extend(middles);
+            }
+            out.extend(roots.places);
+        }
     }
     out
-}
-
-/// The value at `s` of `[0, 1]` of the polynomial with Bernstein coefficients `c`.
-fn bernstein(c: &[f64], s: f64) -> f64 {
-    let mut c = c.to_vec();
-    while c.len() > 1 {
-        c = c
-            .iter()
-            .zip(c.iter().skip(1))
-            .map(|(a, b)| a * (1.0 - s) + b * s)
-            .collect();
-    }
-    c.first().copied().unwrap_or(0.0)
 }
 
 /// The parameters inside `(lo, hi)`, increasing, where `skin`'s line across the sections is

@@ -989,12 +989,24 @@ impl Plan {
         let (Some(first), Some(last)) = (self.placed.first(), self.placed.last()) else {
             return Err(LoftError::Defect(LoftDefect::Matching).into());
         };
+        // Each end's plane through a point of the skin on it: its frame's origin may be far off
+        // along the plane, and a height over it as far off by rounding.
+        let caps = {
+            let row = skin.points().rows().next();
+            let end = |p: Option<&[f64; 3]>, on: &Placed| {
+                (p.map_or(on.origin, |&p| Point3::from_array(p)), on.n)
+            };
+            [
+                end(row.and_then(<[_]>::first), first),
+                end(row.and_then(<[_]>::last), last),
+            ]
+        };
         let dom = skin.domain();
         let mut cuts = self.cuts(skin);
         // The walls pinched to a point where the sections touch (PF3286).
         let touched = match (flat, self.apex) {
             (Flat::Solid(zone) | Flat::Uncapped(zone), None) => {
-                cuts.at_touches(skin, (last.origin, last.n), zone)?
+                cuts.at_touches(skin, caps[1], zone)?
             }
             _ => Vec::new(),
         };
@@ -1010,9 +1022,7 @@ impl Plan {
         let vs = self.bands(dom.y_min(), dom.y_max());
         // The corners and sides the sections share within the zone are shared exactly (PF3059).
         let snapped = match (flat, self.apex) {
-            (Flat::Solid(zone) | Flat::Uncapped(zone), None) => {
-                snapped_met(skin, [(first.origin, first.n), (last.origin, last.n)], zone)?
-            }
+            (Flat::Solid(zone) | Flat::Uncapped(zone), None) => snapped_met(skin, caps, zone)?,
             _ => None,
         };
         let skin = snapped.as_ref().unwrap_or(skin);
