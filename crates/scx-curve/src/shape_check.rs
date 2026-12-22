@@ -52,8 +52,11 @@
 //! reparametrised to stop at the end (`C = G o h`, `h'(end) = 0`, as a kinked concave
 //! N x N fill's rib edges, row `PF2421`) has `C'' x C''' = 0` there, so no such growth: its
 //! radius tends to `G`'s, `3 |C''|^3 / |C'' x C''''|` (ruling 12-09), which, read enclosed
-//! above the tolerance, is cleared the same way from twice the stretch the end's own
-//! rounding stands for ([`ShapeCheck::limit_start`]); below it, test 14 fails at the end. The pin passes over only
+//! above the tolerance, is cleared the same way. Where the stored numbers are such a stop
+//! exactly ([`ShapeCheck::stops_straight`]) it is cleared from the end itself. Where they only
+//! round to one it is cleared from twice the stretch the end's own rounding stands for
+//! ([`ShapeCheck::limit_start`]), and test 14 is left undecided at the end, since nothing is
+//! proved of that stretch (row `PF6654`); below the tolerance, test 14 fails at the end. The pin passes over only
 //! the solutions within the stretch: a least of its sampled search in the second stretch
 //! fails there and passes here. The pin's test 4 reads the start
 //! pair's values (an upstream slip; a curve whose last two points coincide fails test 14 at
@@ -701,14 +704,41 @@ impl ShapeCheck {
                         if !here || !stops.get(end).copied().unwrap_or(false) {
                             continue;
                         }
+                        // a straight stop in the stored numbers is a regular curve slowed: its
+                        // radius is proved from the end itself, or its limit is below the
+                        // tolerance, or neither is settled
+                        if self.stops_straight(end) {
+                            let cleared = self.proved_from_stop(end, radius_tol, budget, stop)?;
+                            if cleared.is_some() {
+                                if let Some(slot) = skip.get_mut(end) {
+                                    *slot = cleared;
+                                }
+                            } else if self.tight_stop(end, radius_tol) {
+                                if let Some(v) = fail(ShapeTest::Radius, at, true) {
+                                    return Ok(v);
+                                }
+                            } else {
+                                note(ShapeTest::Radius, Undecided::Touch { at });
+                            }
+                            continue;
+                        }
                         // the radius vanishes at a stopped end (`C''` does not); where it does not
                         // grow as the stretch reads, it is below the tolerance there
-                        // (a reparametrised regular end, `C'' x C''' = 0`: its certified limit,
-                        // [`ShapeCheck::limit_start`])
-                        let from = self
+                        let stretch = self
                             .stretch(end, radius_tol)
-                            .map(|(s, local)| (2.0 * s, local))
-                            .or_else(|| self.limit_start(end, radius_tol));
+                            .map(|(s, local)| (2.0 * s, local));
+                        // an end that only rounds to a straight stop: [`ShapeCheck::limit_start`]
+                        // reads the radius from a little way in and proves nothing before that,
+                        // where a real tight turn can lie, so the end stays open (row `PF6654`)
+                        let from = if stretch.is_some() {
+                            stretch
+                        } else {
+                            let read = self.limit_start(end, radius_tol);
+                            if read.is_some() {
+                                note(ShapeTest::Radius, Undecided::Touch { at });
+                            }
+                            read
+                        };
                         // a planar end's passed stretch is proved to hold no turn of its own
                         // ([`ShapeCheck::grows`]); a tangent end's is the pin's reading, as it was
                         let from = match (from, self.ends.get(end)) {
@@ -2614,6 +2644,16 @@ mod tests {
                     let what = format!("c {c} x {x} reversed {reversed}");
                     let from = check.limit_start(end, radius_tol(&check));
                     assert!(from.is_some_and(|(s, _)| s > 1e-3), "{what}");
+                    // row `PF6654`: proving never passes it
+                    let (v, _) = verdict_in(&check, Proofs::Prove);
+                    let radius = match v {
+                        ShapeVerdict::Fails { test, .. } => test == ShapeTest::Radius,
+                        ShapeVerdict::Undecided { test, .. } => {
+                            x > 0.0 && test == ShapeTest::Radius
+                        }
+                        ShapeVerdict::Passes => false,
+                    };
+                    assert!(radius, "{what}: {v:?}");
                     let (v, sampled) = verdict_in(&check, Proofs::Sample);
                     assert!(sampled, "{what}");
                     let ShapeVerdict::Fails { test, at } = v else {
@@ -2762,12 +2802,16 @@ mod tests {
                         assert!(matches!(past, Ok(None)), "{s:?}: {past:?}");
                         continue;
                     }
-                    assert_eq!(v, ShapeVerdict::Passes, "{s:?}");
                     if e != 0.0 {
-                        // a cusp in the stored numbers, however small: sampling passes nothing
-                        // over for it
+                        // a cusp in the stored numbers, however small: proving leaves it open
+                        // (row `PF6654`) and sampling passes nothing over for it
+                        let test = ShapeTest::Radius;
+                        let open =
+                            matches!(v, ShapeVerdict::Undecided { test: t, .. } if t == test);
+                        assert!(open, "{s:?}: {v:?}");
                         continue;
                     }
+                    assert_eq!(v, ShapeVerdict::Passes, "{s:?}");
                     let (v, _) = verdict_in(&check, Proofs::Sample);
                     assert_eq!(v, ShapeVerdict::Passes, "sampled {s:?}");
                     let from = from.unwrap();
@@ -2783,9 +2827,11 @@ mod tests {
     /// speed, a regular curve reparametrised there (`C'' x C''' = 0`). `A`'s and `B`'s are
     /// rational (degrees 9 and 11, their round's arcs), `K`'s the line between `fa` and `fb`
     /// (degree 6, weights within an ulp of 1, stopped at both ends). Before the ruling test
-    /// 14 failed at each stopped end; read by the limit along the curve, each passes.
+    /// 14 failed at each stopped end. Its limit along the curve is above the tolerance, but the
+    /// stored numbers only round to a stop, so proving leaves the end undecided (row `PF6654`:
+    /// a real tight turn can be stored so).
     #[test]
-    fn a_kinked_fills_rib_edges_pass_by_their_limit_radius() {
+    fn a_kinked_fills_rib_edges_are_left_open_when_proving() {
         // (degree, points, weights)
         let ribs: [(usize, Vec<[f64; 3]>, Vec<f64>); 3] = [
             (
@@ -2892,7 +2938,9 @@ mod tests {
             };
             let mut budget = Budget::new(1_000_000);
             let v = check.run(&mut budget, &Stop::new()).unwrap();
-            assert_eq!(v, ShapeVerdict::Passes, "degree {p}");
+            let test = ShapeTest::Radius;
+            let open = matches!(v, ShapeVerdict::Undecided { test: t, .. } if t == test);
+            assert!(open, "degree {p}: {v:?}");
         }
     }
 
