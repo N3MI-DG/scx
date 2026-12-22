@@ -17,7 +17,7 @@
 use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document};
-use scx_check::Contacts;
+use scx_check::{Contacts, Findings, Scope, Undecided, Why};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -173,9 +173,35 @@ fn off_by([(a, va), (b, vb)]: [(&Brep, f64); 2], lens: f64, op: BooleanOp) -> Op
     if named || !body.removed().is_empty() {
         return Some(format!("a loss named: {:?}", body.removed()));
     }
-    scx_check::contract(body, &mut cx, Contacts::Refused)
-        .err()
-        .map(|e| format!("{e:?}").chars().take(160).collect())
+    if let Err(e) = scx_check::contract(body, &mut cx, Contacts::Refused) {
+        return Some(format!("{e:?}").chars().take(160).collect());
+    }
+    // the lens alone: every point of it is near another face
+    if op != BooleanOp::Intersect {
+        return None;
+    }
+    match scx_check::check(body, &mut cx, Scope::Full) {
+        Ok(found) if found.is_clean() || at_the_zone_alone(&found) => None,
+        found => Some(format!("full check: {found:?}").chars().take(400).collect()),
+    }
+}
+
+/// Whether nothing is found against the body, and all the check leaves open is whether two edges are
+/// one: a lens exactly the resolution deep, whose two arcs at each end stand that far apart, which
+/// neither rounding nor a search tells from less (D103 keeps the lens; it is not a clean one).
+fn at_the_zone_alone(found: &Findings) -> bool {
+    found.list.is_empty()
+        && !found.undecided.is_empty()
+        && found.undecided.iter().all(|u| {
+            matches!(
+                u,
+                Undecided::EdgesWithinCoincidence {
+                    why: Why::AtAllowance,
+                    allowed,
+                    ..
+                } if (allowed.mm() - 1e-5).abs() < 1e-12
+            )
+        })
 }
 
 /// Every operation on the two rods in both orders, each failure on a line.
@@ -560,6 +586,98 @@ fn a_cap_split_at_a_corner_of_the_lens_changes_nothing() {
                     if let Some(why) = off_by(two, lens, op) {
                         bad.push(format!("{depth:e} {turns:?} {op:?} {order}: {why}"));
                     }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} wrong:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// What two rods sunk exactly the resolution share is kept (D103), one solid of its closed form's
+/// volume with nothing found against it. The full check cannot call it clean: the two arcs at each
+/// end are the resolution apart at their middles, to rounding. A hair deeper it is clean.
+#[test]
+fn a_lens_exactly_the_resolution_deep_is_kept_with_its_ends_undecided() {
+    let doc = Document::default();
+    for (depth, at_zone) in [(1e-5, true), (1.05e-5, false)] {
+        let (p, q) = rods(depth, [5.0; 2], [1.0; 2], [-30.0; 2], [60.0; 2]);
+        let lens = shared_area(p, q) * p.h;
+        for (x, y) in [(p, q), (q, p)] {
+            let (a, b) = (x.body(doc), y.body(doc));
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let got = boolean(&a, &b, BooleanOp::Intersect, &mut cx).unwrap().body;
+            assert_eq!(got.regions().filter(|r| r.is_solid()).count(), 1);
+            assert!((volume(&got) - lens).abs() <= lens * 1e-7, "{depth:e}");
+            let found = scx_check::check(&got, &mut cx, Scope::Full).unwrap();
+            assert_eq!(
+                (found.is_clean(), at_the_zone_alone(&found)),
+                (!at_zone, at_zone),
+                "{depth:e}: {found:?}"
+            );
+        }
+    }
+}
+
+/// The area two circles of radii `r` and `q`, `d` apart, share.
+fn common_area(r: f64, q: f64, d: f64) -> f64 {
+    let half = |r: f64, q: f64| fmath::acos((d * d + r * r - q * q) / (2.0 * d * r));
+    let kite = (r + q - d) * (d + r - q) * (d - r + q) * (d + r + q);
+    r * r * half(r, q) + q * q * half(q, r) - kite.sqrt() / 2.0
+}
+
+/// A tube of radii 5 and 3 whose top is a round lip, half a ring from the outer rim over to the inner
+/// one, both at `z = 0`. The outer wall ends where the lip starts, but the lip comes back to that level
+/// at the inner rim, where a flat-ended rod's rim at the level meets it a second time: the two lines the
+/// outer walls cross in do not answer for the lip. The rod's seam stands away, or beside a line.
+#[test]
+fn a_lip_that_comes_back_to_its_rim_s_level_is_met_at_both_its_rims() {
+    use core::f64::consts::PI;
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let rod = |x: f64, r: f64, z: f64, h: f64, turn: f64| Rod {
+        x,
+        r,
+        z,
+        h,
+        turn,
+        boxed: false,
+    };
+    let (outer, bore) = (
+        rod(0.0, 5.0, -30.0, 30.0, 2.0).body(doc),
+        rod(0.0, 3.0, -40.0, 80.0, 2.0).body(doc),
+    );
+    let tube = boolean(&outer, &bore, BooleanOp::Subtract, &mut cx)
+        .unwrap()
+        .body;
+    let frame = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(fmath::cos(2.0), fmath::sin(2.0), 0.0),
+    )
+    .unwrap();
+    let ring = made::torus(&frame, Length::from_mm(4.0), Length::from_mm(1.0), &doc)
+        .unwrap()
+        .body;
+    let lipped = boolean(&tube, &ring, BooleanOp::Union, &mut cx)
+        .unwrap()
+        .body;
+    // the tube's ring by its height, and half the ring torus: pi^2 R r^2
+    let volume_of = PI * 16.0 * 30.0 + PI * PI * 4.0;
+    assert!((volume(&lipped) - volume_of).abs() < 1e-8);
+    let d = 3.0;
+    let line = fmath::acos((d / 2.0 - d) / 5.0);
+    let mut bad = Vec::new();
+    for turn in [1.0, line + 2.6e-6, line - 2.6e-6] {
+        let flat = rod(d, 5.0, -20.0, 20.0, turn);
+        let shared = (common_area(5.0, 5.0, d) - common_area(3.0, 5.0, d)) * flat.h;
+        let b = flat.body(doc);
+        let (a, b) = ((&lipped, volume_of), (&b, flat.volume()));
+        for op in [BooleanOp::Union, BooleanOp::Intersect, BooleanOp::Subtract] {
+            for (order, two) in [("ab", [a, b]), ("ba", [b, a])] {
+                if let Some(why) = off_by(two, shared, op) {
+                    bad.push(format!("turn {turn} {op:?} {order}: {why}"));
                 }
             }
         }
