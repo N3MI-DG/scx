@@ -281,6 +281,26 @@ impl<'d> Assembly<'d> {
             .add_face(FaceRecord::new(surface, sides, records))?)
     }
 
+    /// [`Self::face_between`] with one loop, `uses`, whose use `i` runs off `surface` by at most
+    /// `bounds[i]`.
+    pub(crate) fn face_within(
+        &mut self,
+        surface: Surface,
+        uses: &[(EdgeId, Sense)],
+        bounds: Vec<Option<Arc<Recorded>>>,
+        sides: [ShellId; 2],
+    ) -> Result<FaceId, MakeError> {
+        let mut records = self
+            .draft
+            .exact_loops(&surface, &[uses.to_vec()], self.doc)?;
+        for (u, bound) in records.iter_mut().flat_map(|l| &mut l.uses).zip(bounds) {
+            u.bound = bound;
+        }
+        Ok(self
+            .draft
+            .add_face(FaceRecord::new(surface, sides, records))?)
+    }
+
     /// Adds the face on `surface` whose front is the outside and whose back is the solid, with
     /// loops written out, pcurves and all: for a surface `Draft::exact_loops` has no pcurves
     /// on, where the constructor knows them exactly (a loft's walls on its skin).

@@ -12,15 +12,20 @@
 //! of the segment's own end, the two are one vertex, at the mitre: the vertex, the edge and its
 //! use on the turned wall record how far apart they are.
 //!
+//! A line that rises along the axis by no more than the resolution turns as a plane, at its middle
+//! height, as on every bend ([`super::wall`]); that plane has no pole, and each edge of its
+//! face records how far off it runs. Any other line cut at the axis turns as the cone it is, whose
+//! apex is the cut, however slight its slant: a cylinder would not reach the axis.
+//!
 //! A line square to the axis sweeps one plane along the legs and round the bend: one face
 //! ([`Build::flat`]), which needs no corner on the axis at all. Where the profile passes the axis by
 //! no more than the resolution, it is three faces, as on a bend the profile only touches.
 
 use super::{
     Accuracy, AngleAxis, AngleLine2, Arc, Arc2, Arcs, BTreeMap, Basis, Build, Curve, Curve2,
-    Defect, EdgeId, EdgeUse, Extent1d, FaceId, Length, Line2, LoopRecord, MakeError, Place, Point2,
-    Point3, Recorded, Run, Segment, Sense, Spindle, Surface, TAU, Turning, Unsupported, UseGeom,
-    Vec2, Vec3, Verdict, VertexId, Wall, fmath, rail_length, rail_width,
+    Defect, EdgeId, EdgeUse, Extent1d, FaceId, Length, Line2, LoopRecord, MakeError, Place, Plane,
+    Point2, Point3, Recorded, Run, Segment, Sense, Spindle, Surface, TAU, Turning, Unsupported,
+    UseGeom, Vec2, Vec3, Verdict, VertexId, Wall, fmath, rail_length, rail_width,
 };
 use scx_num::cert::{Cert, Claim, Method, Reads};
 use scx_num::extent2d::Extent2d;
@@ -55,6 +60,8 @@ pub(super) struct Sector {
     bits: Vec<usize>,
     circle: Option<Arc2>,
     surface: Surface,
+    /// Whether it is the plane that stands for a line rising along the axis.
+    flattened: bool,
     /// A cone's or a revolution's `v` at the segment's start and end.
     v: Option<[f64; 2]>,
 }
@@ -456,13 +463,14 @@ impl Bent {
             Run::Line => return Err(defect()),
         };
         let ivl = |p: Point3| p.map(Ivl::from);
-        let mut most = 0.0_f64;
-        let mut apart = |a: Point3<Ivl>, b: Point3<Ivl>| {
+        let between = |a: Point3<Ivl>, b: Point3<Ivl>| {
             let d = b - a;
-            let gap = (d.x.square() + d.y.square() + d.z.square()).sqrt().hi;
-            // a gap that is not a number is no bound, whatever the others are
-            most = most.max(if gap.is_finite() { gap } else { f64::INFINITY });
+            (d.x.square() + d.y.square() + d.z.square()).sqrt().hi
         };
+        let mut most = 0.0_f64;
+        // a gap that is not a number is no bound, whatever the others are
+        let mut apart =
+            |gap: f64| most = most.max(if gap.is_finite() { gap } else { f64::INFINITY });
         for (&(ref section, ends), u) in at.iter().zip([0.0, turn]) {
             if let Some(g) = &bit.circle {
                 let place = if bit.far { mitre } else { section };
@@ -473,21 +481,30 @@ impl Bent {
                 }
                 for ((t, p), joined) in stops.into_iter().zip(ends).zip(bit.joined) {
                     if joined {
-                        apart(ivl(p), curve.enclose_over(t, t));
+                        apart(between(ivl(p), curve.enclose_over(t, t)));
                     }
                 }
             } else if !bit.far {
                 let line = Curve::Line(scx_curve::Line::new(ends[0], ends[1] - ends[0])?);
-                let v = wall.and_then(|w| w.v).ok_or_else(defect)?;
-                for ((t, v), p) in [0.0, 1.0].into_iter().zip(v).zip(ends) {
+                let wall = wall.ok_or_else(defect)?;
+                for (i, (t, p)) in [0.0, 1.0].into_iter().zip(ends).enumerate() {
                     let edge = line.enclose_over(t, t);
-                    apart(ivl(p), edge);
-                    let surface = &wall.ok_or_else(defect)?.surface;
-                    apart(edge, over(surface, (u, u), v).ok_or_else(defect)?);
+                    apart(between(ivl(p), edge));
+                    if let Surface::Plane(plane) = &wall.surface {
+                        // the wall runs to the vertex itself, as far off it as that stands
+                        apart(off_plane(plane, edge));
+                        apart(off_plane(plane, ivl(p)));
+                    } else {
+                        let v = *wall.v.as_ref().and_then(|v| v.get(i)).ok_or_else(defect)?;
+                        apart(between(
+                            edge,
+                            over(&wall.surface, (u, u), v).ok_or_else(defect)?,
+                        ));
+                    }
                 }
             }
-            // the pole the wall closes to there
-            if let Some(w) = wall {
+            // the pole the wall closes to there (a plane has none)
+            if let Some(w) = wall.filter(|w| !matches!(w.surface, Surface::Plane(_))) {
                 for (i, (p, joined)) in ends.into_iter().zip(bit.joined).enumerate() {
                     let pole = match (&w.surface, w.v) {
                         (_, Some(v)) => {
@@ -509,7 +526,7 @@ impl Bent {
                         _ => return Err(defect()),
                     };
                     if joined {
-                        apart(ivl(p), pole);
+                        apart(between(ivl(p), pole));
                     }
                 }
             }
@@ -582,6 +599,11 @@ impl Bent {
                     };
                 } else {
                     let on = ends.map(|q| self.past(q).0.abs() <= self.pad);
+                    // a plane where the line rises along the axis by no more than the
+                    // resolution; else its own cone, whose apex is its end on the axis: no
+                    // cylinder, however near the axis its other end
+                    let height = |q: Point2| (self.start.point(q) - foot).dot(axis);
+                    let flat = (height(ends[0]) - height(ends[1])).abs() <= self.zone;
                     surface = super::wall(
                         self.run,
                         (&self.start, false, true),
@@ -598,25 +620,26 @@ impl Bent {
                             },
                         ),
                         at,
-                        self.zone,
+                        if flat { self.zone } else { self.pad },
                     )?;
                     if let Surface::Cone(c) = &surface {
                         let apex = c.pole().v;
                         let o = c.frame().origin();
-                        v = Some(ends.map(|q| {
-                            let p = self.start.point(q);
-                            let w = p - foot;
-                            if (w - axis * w.dot(axis)).length() <= self.zone {
+                        let [a, b] = [(ends[0], on[0]), (ends[1], on[1])].map(|(q, on)| {
+                            if on {
                                 apex
                             } else {
-                                (p - o).dot(axis)
+                                (self.start.point(q) - o).dot(axis)
                             }
-                        }));
+                        });
+                        v = Some([a, b]);
                     }
                 }
                 Ok(Sector {
                     bits: group,
                     circle,
+                    flattened: matches!(surface, Surface::Plane(_))
+                        && !self.square(Some(&a.segment)),
                     surface,
                     v,
                 })
@@ -634,6 +657,45 @@ fn over(surface: &Surface, (u0, u1): (f64, f64), v: f64) -> Option<Point3<Ivl>> 
         Ivl::new(lo.y, hi.y),
         Ivl::new(lo.z, hi.z),
     ))
+}
+
+/// An upper bound on how far `d` runs along the normal of `plane`, either way; not finite where
+/// there is none.
+fn across(plane: &Plane, d: Vec3<Ivl>) -> f64 {
+    let n = plane.frame().z().as_vec().map(Ivl::from);
+    let length = (n.x.square() + n.y.square() + n.z.square()).sqrt();
+    ((d.x * n.x + d.y * n.y + d.z * n.z) / length).mag()
+}
+
+/// An upper bound on how far `p` stands off `plane` ([`across`]).
+fn off_plane(plane: &Plane, p: Point3<Ivl>) -> f64 {
+    across(plane, p - plane.frame().origin().map(Ivl::from))
+}
+
+/// An upper bound on how far the edge over `along` of `curve`, a line or a circle, runs off
+/// `plane`: a line is farthest off at an end, and a circle by no more than its centre and its
+/// radius times the plane's tilt to it.
+fn runs_off(plane: &Plane, curve: &Curve, along: Extent1d) -> Option<f64> {
+    let off = match curve {
+        Curve::Line(_) => {
+            let [a, b] =
+                [along.min(), along.max()].map(|t| off_plane(plane, curve.enclose_over(t, t)));
+            if a.is_finite() && b.is_finite() {
+                a.max(b)
+            } else {
+                return None;
+            }
+        }
+        Curve::Circle(c) => {
+            let f = c.frame();
+            let [x, y] =
+                [f.x(), f.y()].map(|d| Ivl::from(across(plane, d.as_vec().map(Ivl::from))));
+            let tilt = (x.square() + y.square()).sqrt() * Ivl::from(c.radius().mm());
+            (Ivl::from(off_plane(plane, f.origin().map(Ivl::from))) + tilt).mag()
+        }
+        _ => return None,
+    };
+    off.is_finite().then_some(off)
 }
 
 /// `off` ([`Bent::stands_off`]) as the reach of an edge or its use.
@@ -980,10 +1042,14 @@ impl Build<'_, '_> {
                 && !build.on_axis(p, 0, j)
             {
                 let (e, sense) = build.rail(p, 0, j)?;
-                return Ok::<_, MakeError>((e, Some(sense)));
+                return Ok::<_, MakeError>(Some((e, Some(sense))));
+            }
+            // a plane has no pole there
+            if !pole {
+                return Ok(None);
             }
             let v = build.tip(p, p, tip)?;
-            Ok((build.asm.collapsed(v)?, None))
+            Ok(Some((build.asm.collapsed(v)?, None)))
         };
         let (start, end) = (side(self, a.tips[0])?, side(self, b.tips[1])?);
         let sides = self.outer_sides()?;
@@ -993,17 +1059,42 @@ impl Build<'_, '_> {
             || (matches!(s.surface, Surface::Cone(_)) && off != [0.0; 2]);
         if !by_hand {
             let mut uses = bottom;
-            let push =
-                |uses: &mut Uses, (e, sense): (EdgeId, Option<Sense>), way: Sense| match sense {
-                    Some(s) if way == Sense::Forward => uses.push((e, s)),
-                    Some(s) => uses.push((e, s.reversed())),
-                    None if pole => uses.push((e, Sense::Forward)),
-                    None => {}
-                };
+            let push = |uses: &mut Uses, side: Option<(EdgeId, Option<Sense>)>, way: Sense| {
+                if let Some((e, sense)) = side {
+                    let sense = sense.unwrap_or(way);
+                    uses.push((
+                        e,
+                        if way == Sense::Forward {
+                            sense
+                        } else {
+                            sense.reversed()
+                        },
+                    ));
+                }
+            };
             push(&mut uses, end, Sense::Forward);
             uses.extend(backward(top));
             push(&mut uses, start, Sense::Reversed);
-            return self.asm.face_between(s.surface.clone(), &[uses], sides);
+            let Surface::Plane(plane) = &s.surface else {
+                return self.asm.face_between(s.surface.clone(), &[uses], sides);
+            };
+            if !s.flattened {
+                return self.asm.face_between(s.surface.clone(), &[uses], sides);
+            }
+            // the plane stands for a line that rises: each edge says how far off it runs
+            let mut bounds = Vec::with_capacity(uses.len());
+            for &(e, _) in &uses {
+                let (curve, along) = self
+                    .asm
+                    .curve(e)
+                    .ok_or(MakeError::Defect(Defect::Interval))?;
+                let off =
+                    runs_off(plane, curve, along).ok_or(MakeError::Defect(Defect::Interval))?;
+                bounds.push(reach_of(off).map(Arc::new));
+            }
+            return self
+                .asm
+                .face_within(s.surface.clone(), &uses, bounds, sides);
         }
         let Some(Run::Arc { angle, .. }) = self.plan.runs.get(p).copied() else {
             return Err(MakeError::Defect(Defect::Interval));
@@ -1105,11 +1196,21 @@ impl Build<'_, '_> {
         for (&e, bit) in bottom.iter().zip(&bits) {
             uses.push(rim(e, bit, 0.0, Sense::Forward)?);
         }
-        uses.push(rail(end, v[1], off[1], Sense::Forward)?);
+        uses.push(rail(
+            end.ok_or(MakeError::Defect(Defect::Interval))?,
+            v[1],
+            off[1],
+            Sense::Forward,
+        )?);
         for (&e, bit) in top.iter().zip(&bits).rev() {
             uses.push(rim(e, bit, end_u, Sense::Reversed)?);
         }
-        uses.push(rail(start, v[0], off[0], Sense::Reversed)?);
+        uses.push(rail(
+            start.ok_or(MakeError::Defect(Defect::Interval))?,
+            v[0],
+            off[0],
+            Sense::Reversed,
+        )?);
         self.asm
             .face_records_between(s.surface.clone(), vec![LoopRecord::new(uses)], sides)
     }

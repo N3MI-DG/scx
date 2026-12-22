@@ -9572,3 +9572,148 @@ fn a_leg_between_two_mitred_bends_is_parted_between_them() {
     let fault = mitred_fault(made, truth, 12);
     assert!(fault.is_none(), "{fault:?}");
 }
+
+/// The area of polygon `p`, the integral over it of the distance to the line `x = at` short of the
+/// line, and the same past it.
+fn about_line(p: &[[f64; 2]], at: f64) -> [f64; 3] {
+    let part = |side: f64| {
+        let mut q: Vec<[f64; 2]> = Vec::new();
+        for (a, b) in p.iter().zip(p.iter().cycle().skip(1)) {
+            let (ma, mb) = (side * (a[0] - at), side * (b[0] - at));
+            if ma >= 0.0 {
+                q.push([ma, a[1]]);
+            }
+            if (ma > 0.0 && mb < 0.0) || (ma < 0.0 && mb > 0.0) {
+                q.push([0.0, a[1] + ma / (ma - mb) * (b[1] - a[1])]);
+            }
+        }
+        q.iter()
+            .zip(q.iter().cycle().skip(1))
+            .map(|(a, b)| (a[0] + b[0]) * (a[0] * b[1] - b[0] * a[1]) / 6.0)
+            .sum::<f64>()
+            .abs()
+    };
+    let area = p
+        .iter()
+        .zip(p.iter().cycle().skip(1))
+        .map(|(a, b)| 0.5 * (a[0] * b[1] - b[0] * a[1]))
+        .sum();
+    [area, part(-1.0), part(1.0)]
+}
+
+/// Row `PF5371`: a side that rises along the axis by `rise` over a length of 1 and passes the axis
+/// by 2e-6, its cut end one vertex with the profile's corner past it (turned on a leg by the
+/// resolution or less). Rising by no more than the resolution it turns as a plane, at its middle
+/// height, which every edge of the face records its distance from; above it, as its own cone. The
+/// flattening moves the volume by at most half the rise over the sector the side turns.
+#[test]
+fn a_nearly_square_side_cut_at_a_mitred_bends_axis_records_its_plane() {
+    let (radius, theta, e) = (2.0, 1.0, 2e-6);
+    let mut faults = Vec::new();
+    for rise in [1e-9, 5e-6, 9.9e-6, 1.01e-5, 2e-5, 1e-3] {
+        let points = [
+            [-4.0, -3.0],
+            [radius + e, -3.0],
+            [radius + e, 0.0],
+            [radius - 1.0, rise],
+            [-4.0, -1.0],
+        ];
+        let made =
+            bend_between_legs_at(&region(&[polygon(&points)]), radius, theta, [10.0; 2], 0.0);
+        let m = match made {
+            Ok(m) => m,
+            Err(e) => {
+                faults.push(format!("{rise:e}: {e:?}"));
+                continue;
+            }
+        };
+        let [area, near, far] = about_line(&points, radius);
+        let truth = mitred_volume(area, near, far, theta, 20.0);
+        let volume = measure_to(&m.body, 1e-13).unwrap().volume;
+        let flat = rise <= 1e-5;
+        let allowed = 1e-9 + if flat { 0.25 * rise * theta } else { 0.0 };
+        let full = scx_check::check(
+            &m.body,
+            &mut PlainCx::new().cx(&doc()),
+            scx_check::Scope::Full,
+        );
+        let clean = full
+            .as_ref()
+            .is_ok_and(|f| f.list.is_empty() && f.undecided.is_empty());
+        let bad = violations(&m.body.edit(), Tolerance::default());
+        // how far each edge runs off its plane, and what its use records of that; the merged
+        // vertex stands off some by the bit past the axis that went with it
+        let mut most = 0.0_f64;
+        let mut short = Vec::new();
+        for f in m.body.faces() {
+            for u in f.loops().flat_map(|l| l.uses().collect::<Vec<_>>()) {
+                let edge = u.edge();
+                let (
+                    Surface::Plane(plane),
+                    EdgeShape::Curve {
+                        curve,
+                        interval: along,
+                    },
+                ) = (f.surface(), edge.shape())
+                else {
+                    continue;
+                };
+                let n = plane.frame().z().as_vec();
+                let off = (0..=8)
+                    .map(|k| along.min() + (along.max() - along.min()) * f64::from(k) / 8.0)
+                    .map(|t| (curve.point(t) - plane.frame().origin()).dot(n).abs())
+                    .fold(0.0, f64::max);
+                let bound = u.bound().map_or(0.0, |b| b.acc.length().mm());
+                most = most.max(off);
+                if off > bound + 1e-12 {
+                    short.push((off, bound));
+                }
+            }
+        }
+        // the plane at the middle height is half the rise off its ends
+        let flattened = (most - 0.5 * rise).abs() <= 1e-3 * rise + 1e-12;
+        if !clean
+            || !bad.is_empty()
+            || (volume - truth).abs() > allowed
+            || !short.is_empty()
+            || (flat && !flattened)
+        {
+            faults.push(format!(
+                "{rise:e}: clean {clean}, {bad:?}, volume off {:e} of {allowed:e}, uses {short:?}, off a plane by {most:e}",
+                volume - truth
+            ));
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// Row `PF5371`: a side nearly along the axis, from 1 past it to `short` of it, over a turn of 2:
+/// its vertex short of the axis turns on an edge longer than the resolution, though it lies nearer
+/// the axis than that. Its wall is the cone to its cut on the axis: no cylinder reaches there.
+#[test]
+fn a_side_nearly_along_a_mitred_bends_axis_turns_as_its_cone() {
+    let (radius, theta) = (2.0, 2.0);
+    let mut faults = Vec::new();
+    for (e, short) in [
+        (8e-6, 7e-6),
+        (1e-3, 7e-6),
+        (1e-3, 9.9e-6),
+        (1e-3, 1.1e-5),
+        (1e-3, 1e-3),
+    ] {
+        let points = [
+            [-4.0, -3.0],
+            [radius + e, -3.0],
+            [radius - short, 3.0],
+            [-4.0, 3.0],
+        ];
+        let [area, near, far] = about_line(&points, radius);
+        let truth = mitred_volume(area, near, far, theta, 20.0);
+        let made = bend_between_legs(&region(&[polygon(&points)]), radius, theta, [10.0; 2]);
+        let faces = made.as_ref().map_or(0, |m| m.body.faces().len());
+        if let Some(f) = mitred_fault(made, truth, faces) {
+            faults.push(format!("{e:e} {short:e}: {f}"));
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
