@@ -5037,13 +5037,15 @@ fn pb_distance_bounds(r: &BoxR, p: V) -> Option<(f64, f64)> {
 
 /// `PseudoBox::distance_to_point` is the exact distance (TV3b). So is the pin's since
 /// 4ea5c83307 (#33910), to rounding, but for a point so far off that the square of its distance
-/// overflows: there it answers `f64::MAX` on a skew box. The check: containment and
+/// overflows: there it answers `f64::MAX` on a skew box, and infinity from an edge or corner of
+/// a square one. The check: containment and
 /// classification agree with the pin; scx's distance is the true one, as [`pb_distance_bounds`]
-/// brackets it with neither kernel's code; and the pin's is too, or is that `f64::MAX`.
+/// brackets it with neither kernel's code; and the pin's is too, or is one of
+/// those two overflows.
 /// `bug:distance-to-skew-box-assumes-square`.
 pub fn pb_point_queries() -> crate::harness::RecBetter<(BoxR, V, f64), PbQ> {
     crate::harness::RecBetter {
-        reason: "the pin's distance from a skew box to a far point overflows",
+        reason: "the pin's distance from a box to a far point overflows",
         check: |(r, p, _), x, pin| {
             use crate::harness::{Item, Verdict, want};
             let Some(x) = x else {
@@ -5093,7 +5095,11 @@ pub fn pb_point_queries() -> crate::harness::RecBetter<(BoxR, V, f64), PbQ> {
             // far point it is taken on the box and point scaled by 2^-600 (exact), so that no
             // square or sum in it overflows; `s` is the scale of every length below.
             let far = r.i.iter().flatten().chain(p).any(|c| c.abs() > 1e150);
-            let s = if far { 2.0_f64.powi(-600) } else { 1.0 };
+            let s = if far {
+                f64::from_bits(0x1A70_0000_0000_0000)
+            } else {
+                1.0
+            };
             let scaled = BoxR {
                 b: r.b,
                 i: r.i.map(|i| i.map(|c| c * s)),
@@ -5121,9 +5127,13 @@ pub fn pb_point_queries() -> crate::harness::RecBetter<(BoxR, V, f64), PbQ> {
                     "the pin's distance is the true one too, apart in rounding",
                 ));
             }
-            // the pin's search starts at f64::MAX, and an overflowed square never betters it
+            // the overflowed square is infinite: the distance to an edge or corner of a square
+            // box, and on a skew one never less than the f64::MAX its search over faces starts at
             let true_d = upper / s;
-            if far && true_d * true_d == f64::INFINITY && pin_d == f64::MAX {
+            if far
+                && true_d * true_d == f64::INFINITY
+                && (pin_d == f64::MAX || pin_d == f64::INFINITY)
+            {
                 return Ok(Verdict::Defect);
             }
             Err(format!(
