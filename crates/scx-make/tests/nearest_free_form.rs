@@ -310,26 +310,30 @@ fn a_cone_beside_a_flat_sheet_is_as_far_as_its_ruling() {
     none(&failed);
 }
 
-/// A ball of radius 7 written as a NURBS surface, its pole 0.05 from straight down, over a flat
-/// spline sheet `g` below it, seeded from the far side of the pole.
+/// A ball of radius 7 written as a NURBS surface, its pole 0.05 or 0.005 from straight
+/// down, over a flat spline sheet `g` below it, seeded from the far side of the pole and from
+/// beside it.
 #[test]
 fn a_seed_across_a_pole_leads_past_it() {
     let mut failed = Vec::new();
     for place in Place::ALL {
-        for g in GAPS {
-            let (s, c) = 0.05_f64.sin_cos();
+        for (g, off, turn) in GAPS.into_iter().flat_map(|g| {
+            [(0.05, 0.0), (0.05, 1.4), (0.005, 0.0), (0.005, 1.4)].map(|(off, turn)| (g, off, turn))
+        }) {
+            let (s, c) = f64::sin_cos(off);
             let frame = place.frame([0.0, 0.0, 7.0 + g], [s, 0.0, c], [c, 0.0, -s]);
             let ball = with_cx(|cx| scx_make::sphere(&frame, mm(7.0), cx).unwrap().body);
             let ball = twin(&ball);
             let s = flat(place, [-9.0, -9.0, 0.0], [18.0, 0.0, 0.0], [0.0, 18.0, 0.0]);
             let sheet = with_cx(|cx| scx_make::nurbs_sheet(s, None, cx).unwrap().body);
             let (s, c) = 0.15_f64.sin_cos();
-            let p = [-7.0 * s, 0.0, 7.0 + g - 7.0 * c];
+            let (side, back) = f64::sin_cos(turn);
+            let p = [-7.0 * s * back, 7.0 * s * side, 7.0 + g - 7.0 * c];
             let seed = [NearSeed {
                 a: (only_face(&ball), place.at(p)),
-                b: (only_face(&sheet), place.at([p[0], 0.0, 0.0])),
+                b: (only_face(&sheet), place.at([p[0], p[1], 0.0])),
             }];
-            let what = format!("{place:?}, {g}");
+            let what = format!("{place:?}, {g}, pole {off} off, turned {turn}");
             reads(&mut failed, (&ball, &sheet), &seed, 1e-3, g, &what);
         }
     }

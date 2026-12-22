@@ -9,7 +9,11 @@
 //! ([`super::facing`]). So half the squared distance is minimised over the parameters of both
 //! features together, by Newton's step on its own second derivatives, damped until it goes
 //! down (Levenberg): where the features touch, and that second derivative vanishes, each step
-//! still takes a third of what is left; where they are apart it closes as a square.
+//! still takes a third of what is left; where they are apart it closes as a square. A step is taken along the faces' tangent planes and each
+//! point put back on its face ([`Sheet::landed`]), with the faces' curvature for second
+//! derivatives, not the parameters': beside a pole, where a straight way in `u` and `v` is a
+//! tight arc on the face, a step in the parameters pulls the two points apart sideways, and was
+//! refused until it hardly moved (1e-4 too far a hair from a ball's pole).
 //!
 //! Which pairs are searched so is read from the stored kinds alone ([`takes`]), before
 //! anything is searched. A NURBS face is not recognised as the cylinder or ball it may be (row
@@ -43,8 +47,9 @@ use scx_surface::Surface;
 
 use super::{Feature, Hint, MAX_FACE_PAIRS, Near, SETTLED, project};
 use crate::error::BodyqError;
+use crate::geom::surface_foot;
 
-/// Most steps of one search. A contact is reached in about 60 from a body's size away.
+/// Most steps of one search. A contact is reached in about 30 from a body's size away.
 const STEPS: usize = 128;
 
 /// The least damping: a step along a line the features touch in has no second derivative.
@@ -53,6 +58,9 @@ const LEAST_DAMPING: f64 = 1e-14;
 /// Dampings tried for one step, each four times the last: from a rounding of the second
 /// derivative to past it.
 const DAMPINGS: usize = 40;
+
+/// The least sine between a face's two partials that gives it a normal.
+const LEAST_SQUARE: f64 = 1e-9;
 
 /// Meridians looked along from a pole: the slope along them is a cosine of the turn, so one of
 /// eight goes down wherever any does by more than a rounding.
@@ -88,7 +96,8 @@ struct Sheet<'a> {
     hi: [f64; 2],
 }
 
-/// A point of a feature with its first partials (`u`, `v`) and second (`uu`, `uv`, `vv`).
+/// A point of a feature with its first partials (`u`, `v`) and second (`uu`, `uv`, `vv`), a
+/// face's second only along its normal, where it has one.
 struct Jet {
     point: Point3,
     d: [Vec3; 2],
@@ -136,10 +145,19 @@ impl<'a> Sheet<'a> {
             Feature::Face(face) => {
                 let at = Point2::new(u, v);
                 let j = face.surface().jet::<2>(at, [side(u, hu), side(v, hv)]);
+                let d = [j.get(1, 0)?, j.get(0, 1)?];
+                let mut dd = [j.get(2, 0)?, j.get(1, 1)?, j.get(0, 2)?];
+                if let [Some(u), Some(v)] = d.map(Vec3::normalized)
+                    && let square = u.as_vec().cross(v.as_vec())
+                    && square.length() > LEAST_SQUARE
+                    && let Some(n) = square.normalized()
+                {
+                    dd = dd.map(|x| n.as_vec() * n.as_vec().dot(x));
+                }
                 Jet {
                     point: face.surface().point(at),
-                    d: [j.get(1, 0)?, j.get(0, 1)?],
-                    dd: [j.get(2, 0)?, j.get(1, 1)?, j.get(0, 2)?],
+                    d,
+                    dd,
                 }
             }
             Feature::Edge(edge) => {
@@ -160,10 +178,43 @@ impl<'a> Sheet<'a> {
     }
 }
 
+impl Sheet<'_> {
+    /// The parameters, in the box, of the face's point nearest `p`, from `near`; an edge's or a
+    /// plane's are `near` itself.
+    fn landed(
+        &self,
+        p: Point3,
+        near: [f64; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<[f64; 2], BodyqError> {
+        let Feature::Face(face) = self.of else {
+            return Ok(near);
+        };
+        let at = match face.surface() {
+            Surface::Plane(_) => return Ok(near),
+            s @ (Surface::Nurbs(_) | Surface::Procedural(_)) => {
+                let [u, v] = near;
+                let at = s.point_near(p, Point2::new(u, v), budget, stop);
+                at.map_err(|e| BodyqError::of_surface(e, face.id()))?
+            }
+            _ => Some(surface_foot(face, p, budget, stop)?.0),
+        };
+        let mut out = at.map_or(near, Point2::to_array);
+        for ((x, lo), hi) in out.iter_mut().zip(self.lo).zip(self.hi) {
+            *x = x.max(lo).min(hi);
+        }
+        Ok(out)
+    }
+}
+
 /// Half the squared distance over both features' parameters, with lengths for units.
 struct Slope {
-    /// The first point less the second.
+    /// The two points, and the first less the second.
+    at: [Point3; 2],
     apart: Vec3,
+    /// How `apart` goes with each parameter.
+    x: [Vec3; 4],
     /// The length each parameter's unit moves its point, at least a rounding of the size over
     /// the parameter's range (a pole's turn moves nothing).
     unit: Params,
@@ -247,7 +298,14 @@ impl<'a> Joint<'a> {
         for ((e, x), n) in g.iter_mut().zip(x).zip(unit) {
             *e = apart.dot(x) / n;
         }
-        Some(Slope { apart, unit, g, h })
+        Some(Slope {
+            at: [p.point, q.point],
+            apart,
+            x,
+            unit,
+            g,
+            h,
+        })
     }
 
     /// The low place reached from `w`: its parameters. A unit of `budget` a step.
@@ -286,7 +344,7 @@ impl<'a> Joint<'a> {
             for ((x, s), n) in to.iter_mut().zip(step).zip(at.unit) {
                 *x += s / n;
             }
-            let to = self.clamped(to);
+            let to = self.landed(&at, step, self.clamped(to), budget, stop)?;
             let next = self.slope(to);
             if let Some(next) = next.filter(|n| n.apart.length() < apart) {
                 (w, at) = (to, next);
@@ -305,6 +363,26 @@ impl<'a> Joint<'a> {
             }
         }
         Ok(Some(w))
+    }
+
+    /// `step` taken along the features' tangents at `at` and put back on them, `near` the same
+    /// step taken in their parameters.
+    fn landed(
+        &self,
+        at: &Slope,
+        step: Params,
+        near: Params,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Params, BodyqError> {
+        let mut moves = [Vec3::new(0.0, 0.0, 0.0); 4];
+        for (((m, x), s), n) in moves.iter_mut().zip(at.x).zip(step).zip(at.unit) {
+            *m = x * (s / n);
+        }
+        let ([pu, pv, qs, qt], [p, q], [u, v, s, t]) = (moves, at.at, near);
+        let [u, v] = self.a.landed(p + pu + pv, [u, v], budget, stop)?;
+        let [s, t] = self.b.landed(q - qs - qt, [s, t], budget, stop)?;
+        Ok([u, v, s, t])
     }
 
     /// The step from `w` to the low point of the second order there, kept in the parameters'
