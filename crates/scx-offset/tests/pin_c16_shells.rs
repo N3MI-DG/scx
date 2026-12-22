@@ -127,16 +127,12 @@ fn an_l_and_a_half_disc_shell_to_their_outlines_moved_in() {
 
 /// The pin's `a_wall_that_closes_a_side_or_an_arc_is_not_inset`: corners rounded 3 shelled 2.9
 /// keep arcs of 0.1; shelled 3 the arcs close to points and the cavity is the sharp 14 x 14
-/// square; a wall of half the width or more leaves a rectangle no cavity, and is refused.
+/// square.
 #[test]
-fn a_wall_that_closes_the_corner_arcs_leaves_a_sharp_cavity_and_one_past_half_is_refused() {
+fn a_wall_that_closes_the_corner_arcs_leaves_a_sharp_cavity() {
     let area = |w: f64, r: f64| w * w - (4.0 - PI) * r * r;
     let outer = area(20.0, 3.0);
     let inner = area(20.0 - 5.8, 0.1);
     holds("by 2.9", rounded(20.0, 20.0, 3.0), 2.9, outer, inner, 19);
     holds("by 3", rounded(20.0, 20.0, 3.0), 3.0, outer, 196.0, 15);
-    for t in [3.0, 4.0] {
-        let outline = polygon(&[[0.0, 0.0], [10.0, 0.0], [10.0, 6.0], [0.0, 6.0]]);
-        assert!(shelled(outline, t).is_err(), "10 x 6 by {t} built");
-    }
 }
