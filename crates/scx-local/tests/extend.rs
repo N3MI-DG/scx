@@ -552,7 +552,10 @@ fn a_cone_s_ruling_moves_the_distance_all_along() {
         }
         // each side runs on square to the ruling, straight when unrolled, to its corner
         for along in [rad(0.0) / fmath::sin(a), rad(10.0) / fmath::sin(a)] {
-            let (rho, round) = (along.hypot(d), fmath::atan2(d, along) / fmath::sin(a));
+            let (rho, round) = (
+                fmath::hypot(along, d),
+                fmath::atan2(d, along) / fmath::sin(a),
+            );
             let ring = rho * fmath::sin(a);
             let z = rho * fmath::cos(a) - rad(0.0) / k;
             let corner = [ring * fmath::cos(round), -ring * fmath::sin(round), z];
