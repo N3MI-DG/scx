@@ -141528,6 +141528,10 @@ or new external dependency; determinism by plain f64 and `fmath`.
   scx-profile `points.rs`: every pin test of the two modules but the ones scx's types rule out
   (zero normals) or an existing test covers (weighted plane points); new ones for
   `closed_arc_circle` and a conic's end on an axis, which the two modules do not test.
+- At the later pin 54472e42f5 (its `height_above`, `dir_to_local`): `Endless::farthest_of` works the
+  height on quarters, so coordinates further apart than the largest double still give a distance
+  that is one; the same bits wherever the plain height is finite and nothing in it is subnormal. A
+  distance past the largest double is `NotFinite`. `dir_to_local` is `Frame::dir_to_local`, which scx had.
 - sampled: none. retries: none new; `lowest_in`, `meet_in` and `farthest_in` keep the pin's nine
   search starts (box middle, then corners), each answer checked. slow-downs: none.
 

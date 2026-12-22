@@ -253,6 +253,28 @@ fn the_farthest_point_may_lie_on_either_side() {
     assert_eq!(far.on_shape, p(1.0, 1.0, -3.0));
 }
 
+/// Coordinates further apart than the largest double still give a distance that is one, and a
+/// distance past it is refused.
+#[test]
+fn a_distance_that_is_a_double_is_found_however_far_apart_the_coordinates() {
+    let m = f64::MAX;
+    let from = |point: Point3, normal: UnitVec3, to: Point3| {
+        let plane = Endless { point, normal };
+        plane.farthest_of([to]).map(|s| s.distance)
+    };
+    // twice the largest double apart along x, 1 along the normal
+    let wide = from(p(-m, 0.0, 0.0), UnitVec3::Y, p(m, 1.0, 0.0));
+    assert_eq!(wide, Ok(1.0));
+    // as far apart on every axis, the normal along (1, 1, -1.2): the first two products alone
+    // pass the largest double, and the third brings the height back to
+    // 2 m (2 - 1.2) / sqrt(3.44)
+    let n = Vec3::new(1.0, 1.0, -1.2).normalized().expect("a direction");
+    let d = from(p(-m, -m, -m), n, p(m, m, m)).expect("a double");
+    assert!((d / m - 1.6 / 3.44_f64.sqrt()).abs() < 1e-12, "{}", d / m);
+    let past = from(p(-m, 0.0, 0.0), UnitVec3::X, p(m, 0.0, 0.0));
+    assert_eq!(past, Err(PlaneGapError::NotFinite));
+}
+
 /// The plane runs on for ever: points far along it stand off by their height alone, whichever
 /// side they are on and whichever way it faces.
 #[test]

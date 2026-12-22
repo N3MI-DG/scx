@@ -47,7 +47,8 @@ const SAME_CUT: f64 = 1e-9;
 pub enum PlaneGapError {
     /// The shape has no point.
     Empty,
-    /// A point of the shape, or the plane's, is not finite.
+    /// A point of the shape, or the plane's, is not finite, or its height above the plane is past
+    /// the largest double.
     NotFinite,
 }
 
@@ -72,7 +73,9 @@ impl core::fmt::Display for PlaneGapError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(match self {
             Self::Empty => "the shape has no point to measure",
-            Self::NotFinite => "a point of the shape or of the plane is not finite",
+            Self::NotFinite => {
+                "a point of the shape or of the plane is not finite, or too far off to measure"
+            }
         })
     }
 }
@@ -143,6 +146,18 @@ impl Endless {
         h.is_finite().then_some(h).ok_or(PlaneGapError::NotFinite)
     }
 
+    /// [`Endless::height`] of any two finite points whose height is itself a double, worked on
+    /// quarters (the pin's `height_above`). `p / 4 - point / 4` is at most half the largest double
+    /// `M` on each axis, where `p - point` can pass it, and along a unit normal
+    /// (`|x| + |y| + |z| <= sqrt 3`) every partial sum is at most `sqrt 3 / 2 M`, so nothing
+    /// overflows before the last product by 4. Quartering and that product are exact: the height
+    /// is the plain one's bit for bit wherever that is finite and nothing in it is subnormal.
+    fn wide_height(&self, p: Point3) -> Result<f64, PlaneGapError> {
+        let quarters = p.to_vec() * 0.25 - self.point.to_vec() * 0.25;
+        let h = quarters.dot(*self.normal) * 4.0;
+        h.is_finite().then_some(h).ok_or(PlaneGapError::NotFinite)
+    }
+
     fn stand(&self, h: f64, p: Point3) -> Stand {
         Stand {
             distance: h.abs(),
@@ -185,7 +200,8 @@ impl Endless {
     }
 
     /// The one of `points` (a shape's corners, or samples along it) farthest from the plane, on
-    /// either side.
+    /// either side. Points whose coordinates differ from the plane's by more than the largest
+    /// double are measured where the distance itself is a double.
     ///
     /// # Errors
     ///
@@ -196,7 +212,7 @@ impl Endless {
     ) -> Result<Stand, PlaneGapError> {
         let mut farthest: Option<(f64, Point3)> = None;
         for p in points {
-            let h = self.checked_height(p)?;
+            let h = self.wide_height(p)?;
             if farthest.is_none_or(|(best, _)| h.abs() > best.abs()) {
                 farthest = Some((h, p));
             }
