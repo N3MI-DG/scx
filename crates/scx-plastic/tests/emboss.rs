@@ -811,6 +811,128 @@ fn a_fit_cut_short_is_not_taken_for_one() {
     );
 }
 
+/// The slab with a hole of radius 1 drilled down through its top at (20, 15), and the top.
+fn drilled_slab() -> (Brep, FaceId) {
+    let drill = cylinder(
+        &frame([20.0, 15.0, -1.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        Length::from_mm(1.0),
+        Length::from_mm(12.0),
+        &doc(),
+    )
+    .unwrap()
+    .body;
+    let body = with_cx(|cx| boolean(&slab().0, &drill, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let top = body
+        .faces()
+        .find(|f| f.bounding_box().is_some_and(|b| b.min().z > 9.0))
+        .unwrap()
+        .id();
+    (body, top)
+}
+
+/// The rule of a cylinder's wall on a flat face: a sunk profile removes what is there and leaves
+/// the opening open, a raised one needs the face under the whole of it. The sketch looks down on
+/// the face, up at it from below, or down at a slant, along which the profile is stretched.
+#[test]
+fn a_flat_face_s_openings_and_edges_are_read_as_a_wall_s() {
+    let (body, top) = drilled_slab();
+    let before = volume(&body);
+    let missed = EmbossCause::NotFitting { profiles: vec![1] };
+    let (sin, cos) = (PI / 6.0).sin_cos();
+    // the disc of radius 1 between the lines half a unit either side of its middle
+    let strip = 0.75_f64.sqrt() + 2.0 * 0.5_f64.asin();
+    let views = [
+        ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 1.0),
+        ([0.0, 0.0, -1.0], [1.0, 0.0, 0.0], 1.0),
+        ([sin, 0.0, cos], [cos, 0.0, -sin], cos),
+    ];
+    // the profile, its middle's x on the face, the area sunk, whether it can be raised
+    let cases = [
+        (6.0, 4.0, 20.0, Some(24.0 - PI), false),
+        (6.0, 4.0, 23.0, Some(24.0 - FRAC_PI_2), false),
+        (6.0, 1.0, 20.0, Some(6.0 - strip), false),
+        (6.0, 2.0, 20.0, Some(12.0 - PI), false),
+        (0.5, 0.5, 20.0, None, false),
+        (6.0, 4.0, 39.0, None, false),
+        (6.0, 4.0, 37.0, Some(24.0), true),
+        (6.0, 4.0, 10.0, Some(24.0), true),
+    ];
+    for (z, x, stretch) in views {
+        for (w, h, at, area, raised) in cases {
+            for depth in [-2.0, 2.0] {
+                let r = rect(w * stretch, h);
+                let e = Emboss {
+                    regions: std::slice::from_ref(&r),
+                    plane: frame([at, 15.0, 10.0], z, x),
+                    face: top,
+                    at: p(5.0, 5.0, 10.0),
+                    depth,
+                };
+                let got = with_cx(|cx| emboss(&body, &e, cx));
+                // aslant, the prism leaves the opening's rim and the block's side as it goes down
+                if stretch < 1.0 && (matches!(at, 23.0 | 37.0) || h < 3.0) {
+                    continue;
+                }
+                match area {
+                    Some(area) if depth < 0.0 || raised => {
+                        let out =
+                            got.unwrap_or_else(|e| panic!("{w} x {h} at {at} by {depth}: {e:?}"));
+                        let out = out.body.body();
+                        near(volume(out) - before, depth * area, 1e-6);
+                        assert!(
+                            with_cx(|cx| check(out, cx, Scope::Full))
+                                .unwrap()
+                                .is_clean()
+                        );
+                        for z in [5.0, 8.5, 9.5] {
+                            assert!(open_at(out, p(20.0, 15.0, z)));
+                        }
+                    }
+                    _ => assert_eq!(cause(got), missed, "{w} x {h} at {at} by {depth}"),
+                }
+            }
+        }
+    }
+}
+
+/// A hole of the profile over the opening passes raised and sunk; a sketch standing square to the
+/// face lands nowhere on it.
+#[test]
+fn a_profile_with_a_hole_over_a_flat_face_s_opening_passes_both_ways() {
+    let (body, top) = drilled_slab();
+    let pierced = Region::new(
+        rect(6.0, 4.0).outer().segments().to_vec(),
+        vec![void(Point2::new(0.0, 0.0), 1.5)],
+        doc().resolution(),
+    )
+    .unwrap();
+    for depth in [-2.0, 2.0] {
+        let e = Emboss {
+            regions: std::slice::from_ref(&pierced),
+            plane: frame([20.0, 15.0, 12.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            face: top,
+            at: p(5.0, 5.0, 10.0),
+            depth,
+        };
+        let out = with_cx(|cx| emboss(&body, &e, cx)).unwrap();
+        near(
+            volume(out.body.body()) - volume(&body),
+            depth * (24.0 - 2.25 * PI),
+            1e-6,
+        );
+        let e = Emboss {
+            plane: frame([20.0, 15.0, 12.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+            ..e
+        };
+        assert_eq!(
+            cause(with_cx(|cx| emboss(&body, &e, cx))),
+            EmbossCause::NotFitting { profiles: vec![1] }
+        );
+    }
+}
+
 /// The straight edges of a wall: a trough of radius 15 cut half a turn round along the top of a
 /// block (the pin's `projected_emboss_on_concave_and_convex_cylinders`). A square at its bottom is
 /// whole; one laid past the trough's edge, and one laid short of it whose far side lands past it,

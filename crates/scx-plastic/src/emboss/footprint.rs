@@ -1,10 +1,11 @@
 // Written for solidcorex. Apache-2.0.
-//! What of a profile lands on a cylinder's wall (PF6541).
+//! What of a profile lands on a cylinder's wall or a flat face (PF6541, PF6657).
 //!
-//! The prism of a profile stands square to the wall at the profile's centroid, so it meets the
+//! On a cylinder the prism of a profile stands square to the wall at the profile's centroid, so it meets the
 //! wall in the profile's shape seen along the wall's radius there: a point `s` across and `h` along
 //! the axis from the centroid lands `sqrt(r^2 - s^2)` out from the axis plane. [`Placed`] is that
-//! one frame, for the prism and for every reading of the fit.
+//! one frame, for the prism and for every reading of the fit. On a flat face the prism runs along the
+//! sketch's normal, so everything is read in the sketch's own axes, seen along that normal.
 //!
 //! [`cover`] says how much of the profile the wall is under. The wall's faces together end only at
 //! the edges one of them has and no other shares ([`rims`]: a seam, or an edge between two faces of
@@ -55,6 +56,23 @@ impl<E: Into<BodyqError>> From<E> for Unread {
 /// The most pieces each edge of an outline is read in to tell which way the outline runs.
 const FINEST: u32 = 1 << 14;
 
+/// The wall a profile is laid on.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Shape {
+    /// A cylinder of this radius about [`Placed::axis`].
+    Round {
+        /// The radius.
+        radius: f64,
+    },
+    /// The plane through a point, by its face's normal.
+    Flat {
+        /// The point.
+        at: Point3,
+        /// The normal.
+        normal: Vec3,
+    },
+}
+
 /// Where a profile is laid on a wall: its centroid on the wall, and the sketch's axes turned onto
 /// the wall's. The prism is made in this frame, so the fit is read in it too.
 #[derive(Debug, Clone, Copy)]
@@ -65,16 +83,16 @@ pub(super) struct Placed {
     pub along_axis: bool,
     /// The sign of the sketch's axial direction along the wall's axis.
     pub sign: f64,
-    /// The point of the axis level with the centroid.
+    /// The point of the axis level with the centroid; on a flat face, the centroid on the sketch.
     pub foot: Point3,
-    /// The wall's axis.
+    /// The wall's axis; on a flat face, the sketch's y.
     pub axis: Vec3,
-    /// Square to the axis, through the centroid.
+    /// Square to the axis, through the centroid; on a flat face, the sketch's normal.
     pub radial: Vec3,
     /// Across the wall at the centroid, square to both.
     pub tangent: Vec3,
-    /// The wall's radius.
-    pub radius: f64,
+    /// What the wall is.
+    pub shape: Shape,
 }
 
 impl Placed {
@@ -119,25 +137,34 @@ impl Placed {
         (Point2::new(s0, h0), Point2::new(s1, h1))
     }
 
-    /// A point of space: across and along from the centroid, and out from the axis.
+    /// A point of space: across and along from the centroid, and out from the axis. A flat face is
+    /// all on the prism's near side.
     fn read(&self, p: Point3) -> (Point2, f64) {
         let w = p - self.foot;
-        (
-            Point2::new(w.dot(self.tangent), w.dot(self.axis)),
-            w.dot(self.radial),
-        )
+        let out = match self.shape {
+            Shape::Round { .. } => w.dot(self.radial),
+            Shape::Flat { .. } => 1.0,
+        };
+        (Point2::new(w.dot(self.tangent), w.dot(self.axis)), out)
     }
 
     /// The point of the wall under a point across and along from the centroid.
     fn on_wall(&self, q: Point2) -> Point3 {
-        let out = (self.radius * self.radius - q.x * q.x).max(0.0).sqrt();
-        self.foot + self.tangent * q.x + self.axis * q.y + self.radial * out
+        let p = self.foot + self.tangent * q.x + self.axis * q.y;
+        match self.shape {
+            Shape::Round { radius } => {
+                p + self.radial * (radius * radius - q.x * q.x).max(0.0).sqrt()
+            }
+            Shape::Flat { at, normal } => {
+                p + self.radial * ((at - p).dot(normal) / self.radial.dot(normal))
+            }
+        }
     }
 }
 
 /// A piece of a curve: its chord, and how far the curve is from it at most.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Chord {
+struct Chord {
     a: Point2,
     b: Point2,
     off: f64,
@@ -159,7 +186,7 @@ fn along3(v: Vec3<Ivl>, d: Vec3) -> f64 {
 ///
 /// [`Unread::Query`] when `budget` runs out or `stop` is set; [`Unread::Unsettled`] for a segment
 /// with no curve or no bound.
-pub(super) fn boundary(
+fn boundary(
     region: &Region,
     laid: &Placed,
     tol: f64,
@@ -205,13 +232,6 @@ pub(super) fn boundary(
         }
     }
     Ok(out)
-}
-
-/// How far across the wall a profile is known to reach: a point of it is that far out.
-pub(super) fn known_reach(boundary: &[Chord]) -> f64 {
-    boundary
-        .iter()
-        .fold(0.0, |m, c| m.max(c.a.x.abs()).max(c.b.x.abs()))
 }
 
 fn to_chord(p: Point2, c: &Chord) -> f64 {
@@ -261,8 +281,8 @@ struct Rim<'a> {
     ends: [VertexId; 2],
     /// The edge's recorded accuracy (mm).
     own: f64,
-    /// 1 where the wall is on the left of the edge's direction, seen from outside the cylinder; -1
-    /// where it is on the right.
+    /// 1 where the wall is on the left of the edge's direction, seen from outside the cylinder or
+    /// from the head of the flat face's normal; -1 where it is on the right.
     left: f64,
 }
 
@@ -274,6 +294,7 @@ fn rims<'a>(body: &'a Brep, wall: &[FaceId]) -> Result<Vec<Rim<'a>>, Unread> {
         // a face lies to the left of its loops about its surface's normal
         let outward = match face.surface() {
             Surface::Cylinder(c) => c.sense().sign(),
+            Surface::Plane(_) => 1.0,
             _ => return Err(Unread::Unsettled),
         };
         for u in face.uses() {
@@ -355,8 +376,9 @@ impl Under<'_> {
                 split(&mut open, near)?;
                 continue;
             }
-            // on the wall's far side: the prism does not reach it
-            if xa.max(xb) + ex < 0.0 {
+            // on a cylinder's far side: the prism does not reach it
+            let round = matches!(self.laid.shape, Shape::Round { .. });
+            if round && xa.max(xb) + ex < 0.0 {
                 continue;
             }
             // into the profile's box, from one side of it, no deeper than the tolerance
@@ -440,7 +462,8 @@ fn outlines(rims: &[Rim<'_>]) -> Vec<usize> {
 
 /// Whether an outline of the wall is round an opening in it: it closes without going round the
 /// axis, and the area it bounds, unrolled, with the wall on its left, is below 0. An opening that
-/// touches the wall's end is in one outline with it, and is not one.
+/// touches the wall's end is in one outline with it, and is not one. On a flat face the area is the
+/// one seen along the sketch's normal, and the distance across stands for the angle.
 ///
 /// The area is the integral of `-h` over the angle, read piece by piece at the height of the
 /// piece's ends' middle. The height leaves that by at most half the piece's length by its speed, so
@@ -456,7 +479,11 @@ fn is_opening(
         .first()
         .map_or(0.0, |r| laid.read(r.curve.point(r.over.0)).0.y);
     // the frame's across may run either way round the axis
-    let hand = laid.tangent.cross(laid.axis).dot(laid.radial).signum();
+    let front = match laid.shape {
+        Shape::Round { .. } => laid.radial,
+        Shape::Flat { normal, .. } => normal,
+    };
+    let hand = laid.tangent.cross(laid.axis).dot(front).signum();
     let mut pieces = 8_u32;
     while pieces <= FINEST {
         let (mut turned, mut area, mut wrong, mut short) = (0.0, 0.0, 0.0, true);
@@ -469,7 +496,11 @@ fn is_opening(
                 } else {
                     lo + step * f64::from(k)
                 }));
-                (fmath::atan2(p.x, out), p.y - start)
+                let turn = match laid.shape {
+                    Shape::Round { .. } => fmath::atan2(p.x, out),
+                    Shape::Flat { .. } => p.x,
+                };
+                (turn, p.y - start)
             };
             let mut from = at(0);
             for k in 0..pieces {
@@ -481,17 +512,22 @@ fn is_opening(
                     .curve
                     .enclose_derivs_over::<2>(Ivl::new(l.min(h), h.max(l)))
                     .d[0];
-                let round = fmath::hypot(along3(speed, laid.tangent), along3(speed, laid.radial))
-                    * step
-                    / laid.radius;
                 let up = along3(speed, laid.axis) * step;
-                // below a radian, so the angle between the ends is not taken the wrong way round
-                short &= round < 1.0;
-                let turn = {
-                    let t = to.0 - from.0;
-                    t - TAU * (t / TAU).round()
+                let across = along3(speed, laid.tangent);
+                let turn = to.0 - from.0;
+                let (round, turn) = match laid.shape {
+                    Shape::Round { radius } => (
+                        fmath::hypot(across, along3(speed, laid.radial)) * step / radius,
+                        turn - TAU * (turn / TAU).round(),
+                    ),
+                    Shape::Flat { .. } => (across * step, turn),
                 };
-                turned += rim.left * turn;
+                if matches!(laid.shape, Shape::Round { .. }) {
+                    // below a radian, so the angle between the ends is not taken the wrong way
+                    // round
+                    short &= round < 1.0;
+                    turned += rim.left * turn;
+                }
                 area -= hand * rim.left * 0.5 * (from.1 + to.1) * turn;
                 wrong += 0.5 * up * round;
                 from = to;
@@ -511,31 +547,48 @@ fn is_opening(
     Err(Unread::Unsettled)
 }
 
-/// How much of a profile laid as `laid` the wall, its faces taken together, is under, but for
-/// `tol` and the edges' own accuracy at its rims. With `whole_only` an opening is not told from the
-/// wall's end: the answer is never [`Cover::Opened`].
+/// What a profile is asked of its wall.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Ask {
+    /// How far across the wall a profile may reach (mm).
+    pub widest: f64,
+    /// Only the whole profile will do: an opening is not told from the wall's end, and
+    /// [`Cover::Opened`] is not an answer.
+    pub whole: bool,
+    /// The resolution (mm).
+    pub tol: f64,
+}
+
+/// How much of a profile laid as `laid` the wall, its faces taken together, is under, but for the
+/// resolution and the edges' own accuracy at its rims.
 ///
 /// # Errors
 ///
 /// [`Unread::Query`] when `budget` runs out, `stop` is set or a query of a face fails;
 /// [`Unread::Unsettled`] where a curve is missing or does not show its place.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn cover(
     body: &Brep,
     wall: &[FaceId],
     region: &Region,
     laid: &Placed,
-    boundary: &[Chord],
-    whole_only: bool,
-    tol: f64,
+    ask: &Ask,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Cover, Unread> {
+    let tol = ask.tol;
+    let boundary = boundary(region, laid, tol, budget, stop)?;
+    // a point of the profile is known to be that far out
+    let reach = boundary
+        .iter()
+        .fold(0.0_f64, |m, c| m.max(c.a.x.abs()).max(c.b.x.abs()));
+    if reach > ask.widest + tol {
+        return Ok(Cover::Off);
+    }
     let (lo, hi) = laid.extent(region);
     let under = Under {
         region,
         laid,
-        boundary,
+        boundary: &boundary,
         lo,
         hi,
     };
@@ -543,7 +596,7 @@ pub(super) fn cover(
     let mut entered = Vec::new();
     for (i, rim) in rims.iter().enumerate() {
         if under.entered(rim, tol + rim.own, budget, stop)? {
-            if whole_only {
+            if ask.whole {
                 return Ok(Cover::Off);
             }
             entered.push(i);
