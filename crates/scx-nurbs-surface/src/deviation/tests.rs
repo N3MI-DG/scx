@@ -483,10 +483,75 @@ fn a_piece_s_own_error_is_kept_by_its_quarters() {
     assert!(splits < RATIONAL_SPLITS, "it was quartered");
 }
 
-/// A weight times the frame's origin past the floating range has no moved net: refused, though
-/// the surface's own numbers are finite.
+/// Two unit squares 2^-20 apart are that far apart at any common size of their weights, each
+/// surface's its own: at 2^-530 the product of two weights is a floating number and its product
+/// with the gap is not. Powers of two scale exactly, so the bound is the same to the bit.
+#[test]
+fn a_common_size_of_the_weights_is_no_part_of_the_bound() {
+    let gap = 1.0 / (1 << 20) as f64;
+    for shape in [[1.0; 4], [1.3, 0.7, 1.1, 1.9]] {
+        let square = |z: f64, e: i32| {
+            let k = 2.0_f64.powi(e);
+            bilinear(flat(0.0, [0.0, 0.0, z]), Some(shape.map(|w| w * k)))
+        };
+        for want in [0.0, 1e-9, f64::INFINITY] {
+            let at = |ea: i32, eb: i32| square(0.0, ea).distance_within(&square(gap, eb), want);
+            let near = at(0, 0).unwrap();
+            assert!(near >= gap && near <= 1.001 * gap, "{want}: {near}");
+            for e in [-1000, -530, -528, -300, 300, 528, 530, 1000] {
+                for (ea, eb) in [(e, e), (e, 0), (0, e), (e, -e)] {
+                    assert_eq!(at(ea, eb).unwrap(), near, "{want}: 2^{ea}, 2^{eb}");
+                }
+                // and one surface at two sizes is as far from itself as at one
+                let (own, same) = (square(gap, 0), square(gap, e));
+                assert_eq!(
+                    same.distance_within(&own, want).unwrap(),
+                    own.distance_within(&own, want).unwrap(),
+                    "{want}: 2^{e}"
+                );
+            }
+        }
+    }
+}
+
+/// Weights too far apart for their products to stay in the floating range, in one patch or past
+/// any exact scaling: the bound is a coarser one or a refusal, never under the gap.
+#[test]
+fn products_of_weights_lost_below_the_range_are_no_bound() {
+    let gap = 1.0 / (1 << 20) as f64;
+    for low in [2.0_f64.powi(-530), 2.0_f64.powi(-1000), f64::from_bits(1)] {
+        for weights in [[1.0, 1.0, low, low], [low, 1.0, low, low], [low; 4]] {
+            let a = bilinear(flat(0.0, [0.0; 3]), Some(weights));
+            let b = bilinear(flat(0.0, [0.0, 0.0, gap]), Some(weights));
+            // the stored numerators may themselves have lost the gap
+            let gap = corner_gap(&b, a.points());
+            for want in [0.0, 1e-9, f64::INFINITY] {
+                if let Ok(d) = a.distance_within(&b, want) {
+                    assert!(d >= gap, "{weights:?} {want}: {d} {gap}");
+                }
+            }
+        }
+    }
+}
+
+/// Weights 1 and 1e308 have no exact common scaling, and the homogeneous bound of so large a
+/// weight overflows; a weight of 1.9 times a frame at 1.5e308 has no moved net. Both are refused,
+/// though the surfaces' own numbers are finite.
 #[test]
 fn a_frame_past_the_floating_range_is_refused() {
+    let far = bilinear(flat(0.0, [1.5e308, 0.0, 0.0]), None);
+    let heavy = bilinear(flat(0.0, [0.0; 3]), Some([1.9; 4]));
+    let e = far.distance_within(&heavy, 1e-9).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            NurbsSurfaceError::Deviation {
+                cause: DeviationError::BoundOverflows,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
     let mut net = flat(0.0, [0.0; 3]);
     let k = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
     net = net.map(|&[x, y, z]| [if x == 0.0 { 10.0 } else { 0.0 }, y, z]);
@@ -507,7 +572,8 @@ fn a_frame_past_the_floating_range_is_refused() {
 
 /// The pin's `weights_past_the_floating_range_are_refused_not_read` (#34756): a bilinear patch
 /// weighted 1e308 at u = 0 and 9e307 at u = 1 is `x = 0.009 u / (1 - 0.1 u)`, at most 2.6334e-4
-/// from `0.01 u`: a bound given is at least that, or the bound overflows.
+/// from `0.01 u`: a bound given is at least that, or the bound overflows (here the weights are
+/// brought near 1 first, so it is given).
 #[test]
 fn weights_past_the_floating_range_are_refused_not_read() {
     let k = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
