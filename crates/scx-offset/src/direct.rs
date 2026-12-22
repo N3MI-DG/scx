@@ -45,6 +45,7 @@ use crate::OffsetError;
 
 mod end;
 mod feature;
+mod return_bevel;
 mod shoulder;
 mod slide;
 mod step_bevel;
@@ -485,6 +486,14 @@ fn bare(
         if matches!(s, Surface::Plane(_))
             && let Some(made) = cx.metered(&mut remaining, |cx| {
                 shoulder::move_end(body, *id, request, target.as_ref(), cx)
+            })?
+        {
+            return Ok(include(own(made), prior));
+        }
+        let prior = remaining.used();
+        if matches!(s, Surface::Plane(_))
+            && let Some(made) = cx.metered(&mut remaining, |cx| {
+                end::recess(body, *id, request, target.as_ref(), cx)
             })?
         {
             return Ok(include(own(made), prior));

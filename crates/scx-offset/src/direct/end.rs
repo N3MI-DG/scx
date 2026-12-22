@@ -148,6 +148,17 @@ pub(super) fn trim(
         },
         |d| Some(&d.report),
     )?;
+    section(raised, id, target, behind, cx, budget)
+}
+
+fn section(
+    raised: Done<Moved>,
+    id: FaceId,
+    target: &Surface,
+    behind: bool,
+    cx: &mut Cx<'_>,
+    mut budget: scx_num::budget::Budget,
+) -> Result<Option<Done<Moved>>, OffsetError> {
     let cut = super::stage(
         cx,
         &mut budget,
@@ -191,4 +202,272 @@ pub(super) fn trim(
     }
     cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
     Ok(Some(made))
+}
+
+/// Both recess planners can inspect remote stock. A geometric miss
+/// returns None, but cancellation and exhaustion must end the edit.
+pub(super) fn scan<T>(
+    cx: &mut Cx<'_>,
+    budget: &mut scx_num::budget::Budget,
+    plan: impl FnOnce(&mut dyn FnMut() -> Option<()>) -> Option<T>,
+) -> Result<Option<T>, OffsetError> {
+    let mut status = Ok(());
+    let out = plan(&mut || {
+        status = cx
+            .stop
+            .check()
+            .map_err(|_| OffsetError::Stopped)
+            .and_then(|()| {
+                cx.scratch.note_charged(1);
+                budget.charge(1).map_err(|_| OffsetError::Exhausted)
+            });
+        status.as_ref().ok().copied()
+    });
+    status?;
+    Ok(out)
+}
+
+/// An inward plane can run into a new rim on a neighbouring wall.
+/// Extending only the old rails would then leave a self-crossing
+/// loop. Split only if the moving face supports the whole cap and
+/// unrelated features stay clear of its sweep.
+pub(super) fn recess(
+    b: &Brep,
+    id: FaceId,
+    request: super::Request<'_>,
+    moved: Option<&Surface>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Moved>>, OffsetError> {
+    let Some(face) = b.face(id) else {
+        return Ok(None);
+    };
+    let Some((p, n)) = crate::thin::outward_plane(face) else {
+        return Ok(None);
+    };
+    let d = match (request, moved) {
+        (super::Request::Motion(Motion::Offset(d)), _) => d.mm(),
+        (_, Some(Surface::Plane(t)))
+            if t.frame().z().as_vec().cross(n).length() <= 64. * f64::EPSILON =>
+        {
+            (t.frame().origin() - p).dot(n)
+        }
+        _ => return Ok(None),
+    };
+    if !d.is_finite() || d.abs() <= b.resolution().zone().mm() {
+        return Ok(None);
+    }
+    // Both the clearance test and the section must use the same
+    // plane. A tiny tilt about a distant origin can change the cut.
+    if let Some(target) = moved
+        && !super::parallel_target(b, face.surface(), target, n * d)
+    {
+        return Ok(None);
+    }
+    if d > 0. {
+        return super::return_bevel::restore(b, id, p, n, d, request, cx);
+    }
+    let mut budget = cx.budget();
+    if scan(cx, &mut budget, |tick| crosses(b, face, p, n, d, tick))?.is_none() {
+        return Ok(None);
+    }
+    let translated;
+    let target = if let super::Request::Supports([(_, target)]) = request {
+        target
+    } else {
+        translated = face
+            .surface()
+            .transformed(&scx_num::math::Affine::translation(n * d))
+            .map_err(|_| super::topology(&[id]))?
+            .0;
+        &translated
+    };
+    let Surface::Plane(plane) = target else {
+        return Ok(None);
+    };
+    let behind = plane.frame().z().as_vec().dot(n) > 0.;
+    let stock = Done::new(
+        b.clone(),
+        scx_brep::Changes::default(),
+        Report::empty(budget.used()),
+    );
+    section(stock, id, target, behind, cx, budget)
+}
+
+fn crosses(
+    b: &Brep,
+    face: scx_brep::Face<'_>,
+    p: scx_num::vector3d::Point3,
+    n: scx_num::vector3d::Vec3,
+    d: f64,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<()> {
+    let zone = b.resolution().zone().mm();
+    let mut pockets = BTreeSet::new();
+    let mut walls = BTreeSet::new();
+    for u in face.uses() {
+        tick()?;
+        let w = u.edge().fins().find(|f| f.face != face.id())?.face;
+        let g = b.face(w)?;
+        if let Surface::Sphere(s) = g.surface() {
+            if g.shell(FaceSide::Front).region().is_solid() != (s.sense().sign() > 0.) {
+                return None;
+            }
+            pockets.insert(w);
+            continue;
+        }
+        // A split of the picked plane is a separate patch. A
+        // section through both would move an unselected face.
+        let (_, wall) = crate::thin::outward_plane(b.face(w)?)?;
+        if wall.cross(n).length() <= 64. * f64::EPSILON {
+            return None;
+        }
+        walls.insert(w);
+    }
+
+    for &w in &walls {
+        tick()?;
+        for u in b.face(w)?.uses() {
+            tick()?;
+            let scx_brep::EdgeShape::Curve {
+                curve: curve @ (scx_curve::Curve::Circle(_) | scx_curve::Curve::Ellipse(_)),
+                interval,
+            } = u.edge().shape()
+            else {
+                continue;
+            };
+            let (lo, hi) = scx_curve::circle_gap::distance_range(curve, *interval, p, n)?;
+            if lo >= d - zone || hi <= d + zone {
+                continue;
+            }
+            let f = b.face(u.edge().fins().find(|f| f.face != w)?.face)?;
+            let sign = match f.surface() {
+                Surface::Sphere(s) => s.sense().sign(),
+                Surface::Cylinder(s) => s.sense().sign(),
+                _ => return None,
+            };
+            if f.shell(FaceSide::Front).region().is_solid() != (sign > 0.) {
+                return None;
+            }
+            pockets.insert(f.id());
+        }
+    }
+    if pockets.is_empty() || b.lumps().take(2).count() != 1 {
+        return None;
+    }
+    // Linear height on a plane peaks on its boundary. The interior
+    // of an inward-facing round wall cannot support the solid.
+    for f in b.faces() {
+        tick()?;
+        if pockets.contains(&f.id()) {
+            // A seam belongs to the recess itself. Every other
+            // boundary must also be checked from a planar neighbour.
+            for fin in f.uses().flat_map(|u| u.edge().fins()) {
+                tick()?;
+                if fin.face != f.id() && pockets.contains(&fin.face) {
+                    return None;
+                }
+            }
+            continue;
+        }
+        let local = f.id() == face.id() || walls.contains(&f.id());
+        if !local
+            && f.bounding_box()
+                .is_some_and(|bx| bx.span_along(p, n)[1] < d - zone)
+        {
+            continue;
+        }
+        if !matches!(f.surface(), Surface::Plane(_)) {
+            return None;
+        }
+        for u in f.uses() {
+            tick()?;
+            let scx_brep::EdgeShape::Curve { curve, interval } = u.edge().shape() else {
+                return None;
+            };
+            let (_, hi) = scx_curve::circle_gap::distance_range(curve, *interval, p, n)?;
+            if hi > zone || (!local && hi >= d - zone) {
+                return None;
+            }
+        }
+    }
+    Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use scx_brep::{Document, op::PlainCx};
+    use scx_num::{
+        frame::Frame,
+        units::Length,
+        vector3d::{Point3, Vec3},
+    };
+
+    #[test]
+    fn an_inward_section_must_match_the_clearance_plane() {
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        let b = scx_make::block(&Frame::WORLD, [Length::from_mm(10.); 3], cx)
+            .unwrap()
+            .body;
+        let centre = Point3::new(5., 5., 10.);
+        let frame = Frame::new(centre, Vec3::Z, Vec3::X).unwrap();
+        let tool = scx_make::sphere(&frame, Length::from_mm(2.), cx)
+            .unwrap()
+            .body;
+        let body = scx_boolean::boolean(&b, &tool, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+        let id = body
+            .faces()
+            .find(|f| crate::thin::outward_plane(*f).is_some_and(|(_, n)| n.z > 0.99))
+            .unwrap()
+            .id();
+        // The inward and outward scans both honour a stop before the
+        // first constructor, even if they would decline this face.
+        // The outward scan takes a single loop. The top has two.
+        let wall = body
+            .faces()
+            .find(|f| crate::thin::outward_plane(*f).is_some_and(|(_, n)| n.x > 0.99))
+            .unwrap()
+            .id();
+        for (id, d) in [(id, -0.5), (wall, 0.5)] {
+            let ask = super::super::Request::Motion(Motion::Offset(Length::from_mm(d)));
+            let mut low = PlainCx::with_budget(1);
+            assert!(matches!(
+                recess(&body, id, ask, None, &mut low.cx(&doc)),
+                Err(OffsetError::Exhausted)
+            ));
+            assert_eq!(low.charged(), 2);
+            let mut stopped = PlainCx::new();
+            let cx = &mut stopped.cx(&doc);
+            cx.stop.set();
+            assert!(matches!(
+                recess(&body, id, ask, None, cx),
+                Err(OffsetError::Stopped)
+            ));
+            assert_eq!(stopped.charged(), 0);
+        }
+        for tilt in [0., 1e-14] {
+            let frame = Frame::new(
+                centre - Vec3::Z * 0.5 - Vec3::X * if tilt > 0. { 1e14 } else { 2. },
+                Vec3::Z + Vec3::X * tilt,
+                Vec3::Y,
+            )
+            .unwrap();
+            let target = Surface::Plane(scx_surface::Plane::new(frame));
+            let with = [(id, target.clone())];
+            let out = recess(
+                &body,
+                id,
+                super::super::Request::Supports(&with),
+                Some(&target),
+                cx,
+            )
+            .unwrap();
+            assert_eq!(out.is_some(), tilt == 0.);
+        }
+    }
 }
