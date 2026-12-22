@@ -3,7 +3,7 @@
 //! checked one, and a point lies in one of them exactly where its distance to the curve, by
 //! closed form, is less than the radius.
 
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::panic)]
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
@@ -35,8 +35,8 @@ fn agrees(seg: &Seg2, radius: f64, distance: impl Fn(Point2) -> f64) {
             if (d - radius).abs() < 1e-4 {
                 continue;
             }
-            let places = regions.iter().map(|r| r.classify(q).unwrap());
-            let inside = places.fold(false, |any, at| any || at != Place::Outside);
+            let mut places = regions.iter().map(|r| r.classify(q).unwrap());
+            let inside = places.any(|at| at != Place::Outside);
             assert_eq!(inside, d < radius, "{q:?} is {d} from {seg:?}");
         }
     }
