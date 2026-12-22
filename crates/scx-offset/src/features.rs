@@ -519,8 +519,24 @@ fn split(
         .filter(|f| !opened.contains(f))
         .map(|f| (f, thickness))
         .collect();
-    let inner = match offset_faces_opened(a, &a_asks, opened, join, cx) {
-        Ok(o) => crate::apex::capped(a, &a_asks, join, o.done, cx)?,
+    // A rib the wall closes: `A`'s offset loses its crest and walls, so where `A` is proved to be
+    // the union of its faces' sides that union is its cavity, chosen from its planes with no
+    // offset tried.
+    // perf: the reading's Booleans, only on a body with such a rib beside a landed cut.
+    let read = if !landed.is_empty()
+        && join == Join::Extend
+        && crate::landing::rib_closes(a, opened, -thickness.mm())
+    {
+        crate::terms::cavity(a, opened, thickness.mm(), cx)?
+    } else {
+        None
+    };
+    let whole = match read {
+        Some(made) => Ok(made),
+        None => offset_faces_opened(a, &a_asks, opened, join, cx).map(|o| o.done),
+    };
+    let inner = match whole {
+        Ok(o) => crate::apex::capped(a, &a_asks, join, o, cx)?,
         // Owed::ScxRetry (RD54): `A` without its landed cut is a body as any other, and where its
         // other features break through its offset its cavity is their split, taken on that
         // refusal as it is for the shell of `A` alone. The landed cut has no second route.

@@ -1201,15 +1201,22 @@ fn a_cut_that_lands_beside_a_feature_the_wall_breaks_through_shells() {
     let flange = block([-10.0, 0.0, 0.0], [11.0, 40.0, 3.0]);
     let blind = cylinder([6.5, 6.5, 5.0], 5.0, 20.0);
     let pocket = block([10.0, 10.0, 3.0], [10.0, 10.0, 12.0]);
+    let rib = block([10.0, 0.0, 9.0], [3.0, 40.0, 9.0]);
+    let edge = block([0.0, 0.0, 9.0], [3.0, 40.0, 9.0]);
     let mut wrong = Vec::new();
     for (name, b) in [
+        ("rib", op(&drilled, &rib, BooleanOp::Union)),
+        ("edge rib", op(&drilled, &edge, BooleanOp::Union)),
         ("flange", op(&drilled, &flange, BooleanOp::Union)),
         ("blind", op(&drilled, &blind, BooleanOp::Subtract)),
         ("pocket", op(&drilled, &pocket, BooleanOp::Subtract)),
     ] {
         let plain = shelled(&b, &[], 2.0).unwrap_or_else(|e| panic!("{name}: {e:?}"));
-        if name == "flange" {
-            // The flange holds no cavity: the block's inset less the drilled hole grown.
+        // The wall closes a flange or a rib, so it holds no cavity, and the cavity beside a landed
+        // cut is chosen from the planes, with no retry.
+        let closed = ["flange", "rib", "edge rib"].contains(&name);
+        if closed {
+            // The block's inset less the drilled hole grown.
             let cavity = 76.0 * 36.0 * 6.0 - 25.0 * PI * 6.0;
             assert!(rel(vol(&plain), vol(&b) - cavity) < 1e-9);
         }
@@ -1225,7 +1232,7 @@ fn a_cut_that_lands_beside_a_feature_the_wall_breaks_through_shells() {
                     let (c, v) = (class(&s), vol(&s));
                     if c != Class::Solid
                         || rel(v, want) > 1e-9
-                        || fell_back(&s) != fell_back(&plain)
+                        || fell_back(&s) != (!closed && fell_back(&plain))
                     {
                         wrong.push(format!("{name} {at:?} {size:?}: {c:?} {v} vs {want}"));
                     }

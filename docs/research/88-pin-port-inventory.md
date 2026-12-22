@@ -147032,21 +147032,29 @@ edge, a slot cut down into its front, shelled open at its top. scx refused 11 of
 - A body of planes alone keeps its own routes, which read it whole from its faces' sides: they build a landed cut there on main
   already, also beside a flange, a rib or a pocket whose wall is thinner than the cavity's, or in a plate of no room, where the
   split of the cut alone refuses.
-- Where another feature breaks through the offset of the body with the slot filled (a blind hole near a corner, a flange thinner
-  than two walls beside a drilled hole), that body's cavity is its own feature split, as for its shell with no slot in it:
-  main's retry on that refusal (RD54), owed there as before. None is taken for the slot.
+- RD54's retry (`Owed::ScxRetry`) runs beside a landed slot in one place (`features::split`): the body with the slot filled is
+  offset, that offset refuses `TopologyChanges`, and its cavity is then that body's own feature split, as for its shell with no slot
+  in it. No other refusal reaches it, and none is taken for the slot. Of the 636 shells below it builds a blind hole near a
+  corner, a pocket whose floor is thinner than two walls, and, open at the top, a rib along the block's edge or half across it (with
+  a notch only); a rib right across or a plate of no room refuses there as on main.
 - Once a landed slot is found the split is the shell's only route: an empty cavity is `NoSolid`, a step that refuses is the
   shell's refusal, and a made offset too near the slot is `ShellWhy::LandedCut`. Tests force each on the body and on the source a
   round was dropped from (`landing.rs`). How far a face stands from the slot is measured from the slot's own planes, and
   the rounding of the body's coordinates is charged to it, so a part far from the origin answers alike.
-- Not kept: a drilled block with a rib 3 wide standing on it, a flat notch landing in its back, shelled closed by 2. Main builds it on
-  a route past the offset's refusal (16732.4956 mm3); here the rest of the body, drilled and ribbed, refuses `TopologyChanges`,
-  and so does the shell. With a slot in the notch's place main refuses too.
+- Where a rib or flange the wall closes stands on the body with the slot filled (`landing::rib_closes`, read from its planes: a
+  crest no wider than two walls between walls facing away from each other), the offset face by face would lose the crest and its
+  walls. That body's cavity is then the union of its faces' moved sides (`terms::cavity`), once it is proved to be the union of
+  its sides: no offset is tried and no retry is owed. On main a drilled block with a rib 3 wide and a flat notch landing in its
+  back, closed by 2, went to that same reading (`by_terms`) after the offset's refusal: 16732.4956 and 16702.4956 mm3, the closed
+  form 80 x 40 x 10 + 960 - 90 pi - 6 x 36 x 10 less (76 x 36 x 6 - 150 pi - 10 x 36 x 6), and 30 less at y = 36.5. A slot
+  in the notch's place, which main refuses, builds too. A rib whose shoulder is open is not read so, and keeps RD54's split.
+- Main against this branch on 636 shells (22 bodies, plain and drilled, no cut and 4 cuts, closed, open at the top or at the foot):
+  none lost, none of another volume, 39 gained, each at the closed form, and 109 that owed a retry owe none.
 - Cost of the operation, instructions, release: the plate landing at 2 is 376 M and the one that drops its round 159 M (main refuses
   both; the pin 3,709 M and 8,864 M). A shell with no landed cut reads its floors for under 1% (136.21 M against 136.16 M on a
   rounded plate). On a block of planes the split of the cut took 53 M where the body's own route takes 9.5 M, for the same
   solid, which is the other reason those bodies keep it.
-- sampled: none. retries: none new; RD54's (`Owed::ScxRetry`) for the rest of the body, as above.
+- sampled: none. retries: none new; RD54's for the rest of the body, as above.
 
 ## PF6814 as built (12-22): a round-ended notch in a shell's feature split
 

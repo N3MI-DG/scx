@@ -74,6 +74,9 @@ pub(crate) struct Landed {
     /// The faces its grown material may meet: the sides it runs out through, the face below
     /// and the strips' rounds.
     meets: BTreeSet<FaceId>,
+    /// The body's other faces on the planes of those: a rib or a groove parts one side into
+    /// several faces, whose offsets are one plane and may be one face.
+    level: BTreeSet<FaceId>,
 }
 
 impl Landed {
@@ -93,9 +96,11 @@ impl Landed {
     }
 
     /// Whether the face `f`, `changes` after the feature's body, is or came only of the
-    /// feature's faces and those it may meet.
+    /// feature's faces, those it may meet and those on their planes.
     fn its_own(&self, f: FaceId, changes: &Changes) -> bool {
-        let of = |x: &FaceId| self.meets.contains(x) || self.feature.faces().contains(x);
+        let of = |x: &FaceId| {
+            self.meets.contains(x) || self.level.contains(x) || self.feature.faces().contains(x)
+        };
         let came = changes.faces.origins(f).map_or_else(
             || of(&f),
             |from| {
@@ -345,13 +350,87 @@ fn owned(
         meets.insert(x.below);
         meets.extend(x.round.map(|(f, _)| f));
     }
-    let l = Landed {
+    let mut l = Landed {
         feature,
         floor,
         walls,
         meets,
+        level: BTreeSet::new(),
     };
-    l.apart(body, &Changes::default(), 2.0 * t).then_some(l)
+    // Every other face stands clear in the body, those on a met plane too; in the offset these
+    // last are that plane moved.
+    if !l.apart(body, &Changes::default(), 2.0 * t) {
+        return None;
+    }
+    let met: Vec<Plane> = l
+        .meets
+        .iter()
+        .filter_map(|&f| outward_plane(body.face(f)?))
+        .collect();
+    l.level = body
+        .faces()
+        .filter(|f| {
+            outward_plane(*f).is_some_and(|(o, n)| {
+                met.iter()
+                    .any(|&(p, m)| parallel(n, m) && n.dot(m) > 0.0 && m.dot(o - p).abs() <= tol)
+            })
+        })
+        .map(Face::id)
+        .collect();
+    Some(l)
+}
+
+/// Whether `body` has a rib or flange the inward wall `t > 0` closes and no thin feature's loop
+/// bounds: a crest between two closed plane walls facing away from each other, no wider than
+/// two walls, at least one standing on a shoulder that faces as the crest does, one end of the
+/// crest on a side that shoulder ends on too. The walls' offsets pass each other there, so the crest and both walls
+/// go from the cavity and the end's face loses a step: an offset that keeps every face its
+/// loops cannot say so. (A boss whose own walls close it all round has a loop on its base: its
+/// inset turns inside out whole and is dropped as one.) Closed forms, from the faces' planes.
+pub(crate) fn rib_closes(body: &Brep, opened: &BTreeSet<FaceId>, t: f64) -> bool {
+    let wide = 2.0 * t + body.resolution().zone().mm();
+    let closed = |f: Face<'_>| (!opened.contains(&f.id())).then(|| outward_plane(f))?;
+    // The faces across the straight edges of `f`.
+    let beside = |f: Face<'_>| -> Vec<FaceId> {
+        f.uses()
+            .map(Use::edge)
+            .filter(|&e| line(e).is_some())
+            .filter_map(|e| across(body, e, f.id()).map(Face::id))
+            .collect()
+    };
+    body.faces().any(|crest| {
+        let Some((_, up)) = closed(crest) else {
+            return false;
+        };
+        let around = beside(crest);
+        // Each wall beside the crest, square to it, and whether its shoulder shares an end with
+        // the crest.
+        let walls: Vec<(Plane, bool)> = around
+            .iter()
+            .filter_map(|&w| {
+                let wall = body.face(w)?;
+                let on = closed(wall).filter(|&(_, n)| square(n, up))?;
+                let shoulder = beside(wall)
+                    .into_iter()
+                    .filter(|&s| s != crest.id())
+                    .filter_map(|s| body.face(s))
+                    .find(|&s| {
+                        outward_plane(s).is_some_and(|(_, n)| parallel(n, up) && n.dot(up) > 0.0)
+                    });
+                let shares = shoulder.is_some_and(|s| {
+                    let ends = beside(s);
+                    around.iter().any(|e| *e != w && ends.contains(e))
+                });
+                Some((on, shares))
+            })
+            .collect();
+        walls.iter().enumerate().any(|(i, &((o, n), one))| {
+            walls.iter().skip(i + 1).any(|&((p, m), other)| {
+                let w = n.dot(o - p);
+                (one || other) && parallel(n, m) && n.dot(m) < 0.0 && w > 0.0 && w <= wide
+            })
+        })
+    })
 }
 
 /// The cavity of `body`'s inward shell by `thickness` (negative), open through `opened`, where
@@ -497,11 +576,54 @@ mod tests {
             .map(Face::id)
             .collect();
         Landed {
+            level: BTreeSet::new(),
             feature,
             floor,
             walls,
             meets,
         }
+    }
+
+    /// Row `PF5723`: what a wall of 2 closes, read from the planes: a rib right across a block, half
+    /// across it or along its edge and a flange, up to 4 thick; not a rib 4.1 thick, nor a boss
+    /// that stands clear of every side, nor a rib whose own wall is open.
+    #[test]
+    fn a_rib_the_wall_closes_is_told_from_its_planes() {
+        let doc = Document::default();
+        let with = |at, size| {
+            let f = Frame::WORLD;
+            let base = block(&f, [0.0; 3], [80.0, 40.0, 10.0]);
+            let cx = &mut PlainCx::new();
+            boolean(
+                &base,
+                &block(&f, at, size),
+                BooleanOp::Union,
+                &mut cx.cx(&doc),
+            )
+            .unwrap()
+            .body
+        };
+        for (at, size, closes) in [
+            ([10.0, 0.0, 9.0], [3.0, 40.0, 9.0], true),
+            ([10.0, 0.0, 9.0], [4.0, 40.0, 9.0], true),
+            ([10.0, 0.0, 9.0], [4.1, 40.0, 9.0], false),
+            ([10.0, 0.0, 9.0], [3.0, 20.0, 9.0], true),
+            ([0.0, 0.0, 9.0], [3.0, 40.0, 9.0], true),
+            ([-10.0, 0.0, 0.0], [11.0, 40.0, 3.0], true),
+            ([15.0, 15.0, 9.0], [3.0, 3.0, 9.0], false),
+        ] {
+            let b = with(at, size);
+            assert_eq!(
+                rib_closes(&b, &BTreeSet::new(), 2.0),
+                closes,
+                "{at:?} {size:?}"
+            );
+        }
+        let b = with([10.0, 0.0, 9.0], [3.0, 40.0, 9.0]);
+        let wall = b.faces().find(|&f| {
+            outward_plane(f).is_some_and(|(o, n)| n.x > 0.5 && (o.x - 13.0).abs() < 1e-9)
+        });
+        assert!(!rib_closes(&b, &BTreeSet::from([wall.unwrap().id()]), 2.0));
     }
 
     /// Row `PF5723` (review 1222iL): past the choice there is no second route. A wall of 2 grows
