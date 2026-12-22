@@ -1141,7 +1141,7 @@ pub(crate) fn interferences(
         let doubles = runs_beside_an_edge(ops, found, budget, stop)?;
         if !doubles.is_empty() {
             found.contacts.truncate(hits);
-            drop_runs(ops, found, &doubles, budget)?;
+            drop_runs(ops, found, &doubles, budget, stop)?;
             read_spans(ops, &touched, found, budget, stop)?;
         }
         // PF3279: a crossing that is an end vertex's touch on the face is that vertex's.
@@ -1244,15 +1244,18 @@ struct FromVertex {
 /// The contacts and spans read by the passes of [`runs_beside_an_edge`], charged one unit per
 /// 64 in all: a unit is an evaluation or a search step, and an entry read and compared is a
 /// small part of one.
-#[derive(Default)]
-struct Scanned(usize);
+/// Between passes only the entries past the last whole 64 are kept, not a running total: the
+/// total passes 2^32 on arrays of a few ten thousand, and a 32-bit target's `usize` with it.
+#[derive(Debug, Default)]
+pub(crate) struct Scanned(u64);
 
 impl Scanned {
     /// Charges a pass over `entries` more.
-    fn pass(&mut self, entries: usize, budget: &mut Budget) -> Result<(), BooleanError> {
-        let before = self.0 / 64;
-        self.0 += entries;
-        budget.charge((self.0 / 64 - before) as u64)?;
+    pub(crate) fn pass(&mut self, entries: usize, budget: &mut Budget) -> Result<(), BooleanError> {
+        // below 64 before, so the sum is far from the type's end
+        let read = self.0 + entries as u64;
+        self.0 = read % 64;
+        budget.charge(read / 64)?;
         Ok(())
     }
 }
@@ -1478,21 +1481,24 @@ pub(crate) fn runs_beside_an_edge(
         .collect())
 }
 
-/// Takes the spans at `doubles` ([`runs_beside_an_edge`]) out of `found`, each with the one
-/// contact its inner end made.
+/// Takes the spans at `doubles` ([`runs_beside_an_edge`], in rising order) out of `found`, each
+/// with the one contact its inner end made.
 ///
 /// # Errors
 ///
-/// [`BooleanError`] where the passes over the contacts exhaust `budget`.
-// perf: charged as the passes of [`runs_beside_an_edge`] are.
-fn drop_runs(
+/// [`BooleanError`] where the passes over the contacts exhaust `budget` or `stop` is set;
+/// `found` is then as it was.
+// perf: charged and stopped as the passes of [`runs_beside_an_edge`] are.
+pub(crate) fn drop_runs(
     ops: Operands<'_>,
     found: &mut Found,
     doubles: &[usize],
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<(), BooleanError> {
     let (mut made, mut scanned) = (BTreeSet::new(), Scanned::default());
     for g in doubles.iter().filter_map(|&k| found.spans.get(k)) {
+        stop.check()?;
         made.extend(run_from_vertex(ops, found, g, &mut scanned, budget)?.map(|run| run.made));
     }
     let mut i = 0_usize;
@@ -1503,7 +1509,7 @@ fn drop_runs(
     let mut k = 0_usize;
     found.spans.retain(|_| {
         k += 1;
-        !doubles.contains(&(k - 1))
+        doubles.binary_search(&(k - 1)).is_err()
     });
     Ok(())
 }

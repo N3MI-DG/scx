@@ -13087,7 +13087,7 @@ mod tests {
         let wall = scx_surface::InVolume::new(
             Surface::Cylinder(base),
             scx_surface::VolumeMap::Bend(bend),
-            scx_num::extent2d::Extent2d::from_bounds(0.0, v[0], 1.0, v[1]).unwrap(),
+            Extent2d::from_bounds(0.0, v[0], 1.0, v[1]).unwrap(),
             1e-6,
             &mut Budget::unlimited(),
             &Stop::new(),

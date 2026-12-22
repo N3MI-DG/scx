@@ -18,7 +18,8 @@ use scx_planar::{Region, Segment};
 use scx_testkit::bodies::made::{Span as Heights, extrude};
 
 use super::{cuboid, pt};
-use crate::contact::{Contact, Found, Member, On, Span, runs_beside_an_edge};
+use crate::BooleanError;
+use crate::contact::{Contact, Found, Member, On, Scanned, Span, drop_runs, runs_beside_an_edge};
 use crate::geom::{Operands, Side};
 
 const RISE: f64 = 0.01;
@@ -185,6 +186,48 @@ fn a_short_run_beside_a_whole_edge_goes() {
     assert_eq!(w.gone(&spans, &hits), [w.rising]);
 }
 
+/// Entries are charged one unit per 64 of their total, past 2^32 as below it: 32,768 contacts
+/// and as many spans read twice a span get there.
+#[test]
+fn entries_past_a_32_bit_count_are_charged_as_the_first_are() {
+    let (mut budget, mut scanned) = (Budget::unlimited(), Scanned::default());
+    let entries = 0x1_0001_usize;
+    let passes = 0x1_0000_u64;
+    for k in 1..=passes {
+        scanned.pass(entries, &mut budget).unwrap();
+        assert_eq!(budget.used(), k * entries as u64 / 64, "pass {k}");
+    }
+    assert!(passes * entries as u64 > 1 << 32);
+}
+
+/// The runs that go are taken out with the contact each made and nothing else is; a stop leaves
+/// everything in.
+#[test]
+fn dropped_runs_take_their_own_contacts_and_a_stop_drops_none() {
+    let w = bodies();
+    let x = w.inner();
+    let spans = vec![
+        w.span(w.rising, x),
+        w.span(w.flat, 10.0),
+        w.span(w.rising, x),
+        w.span(w.flat, 5.0),
+    ];
+    let contacts = vec![w.hit(w.flat, 5.0, false), w.hit(w.rising, x, false)];
+    let mut found = Found {
+        contacts: contacts.clone(),
+        spans: spans.clone(),
+        ..Found::default()
+    };
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    stop.set();
+    let halted = drop_runs(w.ops(), &mut found, &[0, 2], &mut budget, &stop);
+    assert!(matches!(halted, Err(BooleanError::Cancelled)), "{halted:?}");
+    assert_eq!((&found.contacts, &found.spans), (&contacts, &spans));
+    drop_runs(w.ops(), &mut found, &[0, 2], &mut budget, &Stop::new()).unwrap();
+    assert_eq!(found.contacts, contacts[..1]);
+    assert_eq!(found.spans, [spans[1], spans[3]]);
+}
+
 /// Something else at the run's inner end makes that end a place of its own: a hit of the run's
 /// edge, a touch put on the neighbour there, another edge's hit within the reach, or another
 /// span's end. The same things farther off do not.
@@ -290,7 +333,7 @@ fn the_passes_over_contacts_and_spans_are_charged_and_stop() {
     stop.set();
     assert!(matches!(
         ask(&mut Budget::unlimited(), &stop),
-        Err(crate::BooleanError::Cancelled)
+        Err(BooleanError::Cancelled)
     ));
 }
 
