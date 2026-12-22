@@ -6244,7 +6244,8 @@ fn apart((r, rc): (&Round, &[Cut; 2]), (o, oc): (&Round, &[Cut; 2]), gap: f64) -
     })
 }
 
-/// Bounds on the heights along `n` of the prism on `r`'s section triangle between `cuts`.
+/// Bounds on the heights along `n` of the prism on `r`'s section triangle between `cuts`. A
+/// corner piece past a crossing's cut is no part of it: [`clear::all_clear`] compares the pieces.
 fn heights(r: &Round, cuts: &[Cut; 2], n: Vec3) -> Option<(f64, f64)> {
     let iv = |v: Vec3| v.map(Ivl::from);
     let (start, dir, up) = (iv(r.start.to_vec()), iv(r.dir), iv(n));
@@ -6260,16 +6261,6 @@ fn heights(r: &Round, cuts: &[Cut; 2], n: Vec3) -> Option<(f64, f64)> {
                 return None;
             }
             (lo, hi) = (lo.min(h.lo), hi.max(h.hi));
-            // a crossing's cut: the corner piece joined to the region runs on past the plane
-            // by its reach ([`corner_piece`])
-            if let Some(x) = c.crossing {
-                let back = if r.dir.dot(c.normal) > 0.0 { -1.0 } else { 1.0 };
-                let h = q.dot(up) + (t + Ivl::from(back * x.reach)) * dir.dot(up);
-                if !h.is_finite() {
-                    return None;
-                }
-                (lo, hi) = (lo.min(h.lo), hi.max(h.hi));
-            }
         }
     }
     for c in cuts {
