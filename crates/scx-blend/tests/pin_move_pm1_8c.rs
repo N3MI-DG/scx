@@ -1274,10 +1274,9 @@ fn a_ledge_chain_whose_arc_overflows_away_from_the_cliff_keeps_its_refusal() {
     assert!(
         matches!(
             got,
-            Err(InsertError::Unrolled {
-                why: scx_blend::RollWhy::Concave,
-                ..
-            })
+            // naming the size at which the rail reaches the notch's edge at (0.95, 0, 0.9),
+            // less the fit margin (row PF6362)
+            Err(InsertError::TooLarge { fits, .. }) if (fits - 0.890_657_8).abs() < 1e-6
         ),
         "{got:?}"
     );
@@ -1320,15 +1319,12 @@ fn a_pocket_floor_with_rounded_corners_is_rounded_as_before() {
         + 4.0 * strip * (20.0 - 2.0 * RC)
         + 4.0 * strip * (PI / 2.0) * (RC - centroid);
     assert!(rel(vol(&made), want) < 1e-11, "{} {want}", vol(&made));
-    // past the walls' height 6 it is refused
+    // past the walls' height 6 it is refused, naming 6 less the fit margin (row PF6362)
     let got = round(&b, floor, 7.0).map(|b| vol(&b));
     assert!(
         matches!(
             got,
-            Err(InsertError::Unrolled {
-                why: scx_blend::RollWhy::Concave,
-                ..
-            })
+            Err(InsertError::TooLarge { fits, .. }) if (fits - 5.99).abs() < 1e-9
         ),
         "{got:?}"
     );
