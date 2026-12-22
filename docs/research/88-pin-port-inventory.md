@@ -146534,13 +146534,13 @@ help. Open: fewer rounds a witness, or a cheaper side of a trim.
   `a_wide_half_vase_that_is_a_narrow_one_inside_out_is_read_narrow`,
   `a_half_vase_whose_flats_are_both_wrong_by_their_bounds_keeps_its_width`,
   `a_half_vase_shaped_void_keeps_its_width_whatever_its_flats_bounds`,
-  `a_contradictory_half_vase_shaped_void_is_the_narrower_and_says_so`; each on a turned spline, its net run either way about and a ball.
+  `a_contradictory_half_vase_shaped_void_is_the_narrower_and_says_so`; each on a turned spline, its net run either way about (read as the revolution it is), that net stretched, either way (which stays a net), and a ball.
   Sheets, on the ball: `a_flat_wrong_by_itself_turns_no_lune_of_a_sheet`,
   `a_lune_of_a_sheet_against_a_right_flat_is_the_narrower_and_says_so`.
 - Proved, not sampled: each side of the lune lies in one half-plane through the axis, within the build's allowance, by the control
   points of its edges over their intervals; both poles and that side lie on the flat's own plane, within the allowance less the rounding;
   angles grow with `u` by construction on a ball and a revolution, and on a net by the turn of its middle parallel, each eighth of it in
   a hull clear of the axis. A net's end row taken as a pole from samples (`Owed::SplinePoleSampled`) settles nothing
-  (`a_lune_to_a_pole_known_from_samples_is_not_settled`). Where one is not proved the lune is not settled, and stands as written.
+  (`a_lune_to_a_pole_known_from_samples_is_not_settled`, asked of the assembler: a file with such a row waits for its pcurves). Where one is not proved the lune is not settled, and stands as written.
 - sampled: none.
   retries: none. slow-downs: +0.15 % on right files (400 half vases in one file: 128.31 G to 128.50 G instructions). Open: the ported tests ask no findings rather than a clean Full check, which waits for PF6039.

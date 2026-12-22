@@ -10226,10 +10226,15 @@ enum VaseFault {
 /// The cubic Bézier (0, -10), (10, -10), (10, 10), (0, 10) in (radius, height), in the plane at
 /// `angle` about z: it touches the z axis at both ends.
 fn vase_profile(w: &mut W, angle: f64) -> u64 {
+    stretched_profile(w, angle, 1.0)
+}
+
+/// [`vase_profile`] stretched by `stretch` along x.
+fn stretched_profile(w: &mut W, angle: f64, stretch: f64) -> u64 {
     let (sin, cos) = fmath::sin_cos(angle);
     let points: Vec<u64> = [(0.0, -10.0), (10.0, -10.0), (10.0, 10.0), (0.0, 10.0)]
         .iter()
-        .map(|&(r, h)| w.pt([r * cos, r * sin, h]))
+        .map(|&(r, h)| w.pt([stretch * r * cos, r * sin, h]))
         .collect();
     w.add(format!(
         "B_SPLINE_CURVE_WITH_KNOTS('',3,({}),.UNSPECIFIED.,.F.,.F.,(4,4),(0.,1.),.UNSPECIFIED.)",
@@ -10247,31 +10252,42 @@ enum VaseWall {
     Net,
     /// The net turned the other way about, its natural normal inward.
     NetBack,
-    /// The net with one corner of its low end row [`OPEN`] off the pole: the row lies within the
-    /// reader's `1.1e-8` of a pole and its control points do not, so only samples say it is one.
-    NetOpen,
+    /// The net stretched by [`STRETCH`] along x: no turned face, so it stays a net where the
+    /// reader takes the other two as the revolutions they are.
+    Oval,
+    /// The stretched net turned the other way about.
+    OvalBack,
     /// A ball of radius 10, its poles at the profile's ends.
     Ball,
 }
 
-/// How far off the pole the corner of [`VaseWall::NetOpen`] is (mm): its arc comes 0.41 of that
-/// off, in its middle.
-const OPEN: f64 = 2e-8;
+/// How much longer along x the vases on a stretched net are than the turned one, and so how much
+/// larger; a face's angle is the turned one's.
+const STRETCH: f64 = 1.1;
 
 impl VaseWall {
     /// The volume of the vase per radian of its width: half the integral of the profile's
     /// `r^2 dz`, for the spline 2700 / 7 and for the ball `2 / 3 r^3`.
     fn per_radian(self) -> f64 {
         match self {
-            Self::Turned | Self::Net | Self::NetBack | Self::NetOpen => 2700.0 / 7.0,
+            Self::Turned | Self::Net | Self::NetBack => 2700.0 / 7.0,
+            Self::Oval | Self::OvalBack => STRETCH * 2700.0 / 7.0,
             Self::Ball => 2000.0 / 3.0,
+        }
+    }
+
+    /// How far the wall is stretched along x.
+    fn stretch(self) -> f64 {
+        match self {
+            Self::Oval | Self::OvalBack => STRETCH,
+            Self::Turned | Self::Net | Self::NetBack | Self::Ball => 1.0,
         }
     }
 
     /// The profile at `angle` about z, from the low pole to the high one.
     fn profile(self, w: &mut W, angle: f64) -> u64 {
         if self != Self::Ball {
-            return vase_profile(w, angle);
+            return stretched_profile(w, angle, self.stretch());
         }
         let (sin, cos) = fmath::sin_cos(angle);
         // from -z towards the outward direction, so about its negative cross with +z
@@ -10290,7 +10306,7 @@ impl VaseWall {
                 let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
                 w.add(format!("SPHERICAL_SURFACE('',#{a},10.)"))
             }
-            Self::Net | Self::NetBack | Self::NetOpen => {
+            Self::Net | Self::NetBack | Self::Oval | Self::OvalBack => {
                 let start = 0.5 * (width + TAU);
                 let c = real(core::f64::consts::FRAC_1_SQRT_2);
                 let (mut rows, mut weights) = (Vec::new(), Vec::new());
@@ -10305,16 +10321,15 @@ impl VaseWall {
                     let row: Vec<u64> = [(0.0, -10.0), (10.0, -10.0), (10.0, 10.0), (0.0, 10.0)]
                         .iter()
                         .map(|&(r, h)| {
-                            let off = self == Self::NetOpen && k == 1 && r == 0.0 && h < 0.0;
-                            let r = if off { OPEN } else { r * reach };
-                            w.pt([r * cos, r * sin, h])
+                            let r = r * reach;
+                            w.pt([self.stretch() * r * cos, r * sin, h])
                         })
                         .collect();
                     rows.push(format!("({})", list(&row)));
                     let x = if corner { c.as_str() } else { "1." };
                     weights.push(format!("({x},{x},{x},{x})"));
                 }
-                if self == Self::NetBack {
+                if matches!(self, Self::NetBack | Self::OvalBack) {
                     rows.reverse();
                 }
                 w.add(format!(
@@ -10355,9 +10370,13 @@ fn vase_on(w: &mut W, wall: VaseWall, width: f64, fault: VaseFault) -> Vec<u64> 
         true,
         !matches!(fault, VaseFault::Loop | VaseFault::Loops),
     );
-    let outward = wall != VaseWall::NetBack;
+    let outward = !matches!(wall, VaseWall::NetBack | VaseWall::OvalBack);
     let curved = w.face(&[bound], surface, outward == (fault != VaseFault::Sense));
     let (sin, cos) = fmath::sin_cos(width);
+    // the direction of the last meridian, stretched with it
+    let along = wall.stretch() * cos;
+    let length = fmath::hypot(along, sin);
+    let (sin, cos) = (sin / length, along / length);
     let flat = |w: &mut W, normal: V, x: V, uses: [(u64, bool); 2], right: bool| {
         let plane = w.plane([0.0; 3], normal, x);
         let uses = uses.map(|(e, way)| w.oe(e, way));
@@ -10489,17 +10508,19 @@ fn reads_as(wall: VaseWall, width: f64, fault: VaseFault, want: f64, turns: bool
     s
 }
 
-const VASE_WALLS: [VaseWall; 4] = [
+const VASE_WALLS: [VaseWall; 6] = [
     VaseWall::Turned,
     VaseWall::Net,
     VaseWall::NetBack,
+    VaseWall::Oval,
+    VaseWall::OvalBack,
     VaseWall::Ball,
 ];
 
 /// #34147: the narrow half vase whose curved face has its loop, or its `same_sense`, written
 /// the wrong way round is still the narrow half vase, its curved face turned over (the pin's
 /// test asks a clean Full check too, which waits for row PF6039). On the turned spline, on the
-/// same face as a rational net, and on a ball.
+/// same face as a rational net, on that net stretched, and on a ball.
 #[test]
 fn a_narrow_face_between_two_poles_written_the_wrong_way_round_is_still_turned_over() {
     for wall in VASE_WALLS {
@@ -10690,33 +10711,6 @@ fn a_lune_of_a_sheet_against_a_right_flat_is_the_narrower_and_says_so() {
         let got = ball_sheet_width(&s, 2.0);
         assert!((got - width).abs() < 1e-7, "{width} closed: {got}");
         assert_eq!((turned(&s), narrower(&s)), (1, None), "{:?}", s.notes);
-    }
-}
-
-/// Row PF6038: where a net's end row is a pole by samples alone nothing is turned on it: each
-/// file reads as its loop is written, the rest of the turn where that is wrong, and no choice is
-/// noted. The exact net beside it is put right.
-#[test]
-fn a_lune_to_a_pole_known_from_samples_is_not_settled() {
-    for (width, fault, want) in [
-        (1.2, VaseFault::None, 1.2),
-        (4.7, VaseFault::None, 4.7),
-        (1.2, VaseFault::Loop, TAU - 1.2),
-        (1.2, VaseFault::Sense, TAU - 1.2),
-    ] {
-        let case = format!("{width} {fault:?}");
-        let s = vase_built_on(VaseWall::NetOpen, width, fault)
-            .unwrap_or_else(|e| panic!("{case}: {e}"));
-        let volume = VaseWall::NetOpen.per_radian() * want;
-        assert!(
-            (vol(&s) - volume).abs() < 1e-7 * volume,
-            "{case}: {} for {volume}",
-            vol(&s)
-        );
-        assert_eq!(narrower(&s), None, "{case}: {:?}", s.notes);
-        let exact = vase_built_on(VaseWall::Net, width, fault).unwrap();
-        let volume = VaseWall::Net.per_radian() * width;
-        assert!((vol(&exact) - volume).abs() < 1e-7 * volume, "{case}");
     }
 }
 

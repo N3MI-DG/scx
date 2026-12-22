@@ -508,3 +508,153 @@ impl Assembler<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use scx_brep::Document;
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::cert::Owed;
+    use scx_num::frame::Frame;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::Plane;
+
+    use super::*;
+    use crate::assemble::{BoundSpec, EdgeSpec, FaceSpec, ShellSpec};
+    use crate::{ProvedTo, SolidOrSheet, Uncertainty};
+
+    /// The profile of the turned face, in (radius, height).
+    const PROFILE: [(f64, f64); 4] = [(0.0, -10.0), (10.0, -10.0), (10.0, 10.0), (0.0, 10.0)];
+
+    fn bezier() -> KnotVector {
+        KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap()
+    }
+
+    /// [`PROFILE`] turned about z from the angle pi on, a quarter turn to each knot span. With
+    /// `open`, one corner of the low end row lies 0.01 mm off the pole with a millionth of its
+    /// weight: the row stays 7.1e-9 mm from it, inside what a pole is read to, and no control
+    /// point says so.
+    fn turned(open: bool) -> Surface {
+        let (mut points, mut weights) = (Vec::new(), Vec::new());
+        for k in 0..9_u32 {
+            let corner = k % 2 == 1;
+            let (sin, cos) = fmath::sin_cos(PI + 0.25 * PI * f64::from(k % 8));
+            let (reach, w) = if corner {
+                (core::f64::consts::SQRT_2, core::f64::consts::FRAC_1_SQRT_2)
+            } else {
+                (1.0, 1.0)
+            };
+            for (i, (r, h)) in PROFILE.into_iter().enumerate() {
+                let off = open && k == 1 && i == 0;
+                let r = if off { 1e-2 } else { r * reach };
+                points.push([r * cos, r * sin, h]);
+                weights.push(if off { 1e-6 * w } else { w });
+            }
+        }
+        let turn = vec![
+            0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+        ];
+        let net = NurbsSurface::new(
+            KnotVector::new(2, turn).unwrap(),
+            bezier(),
+            Net::new(9, 4, points).unwrap(),
+            Some(Net::new(9, 4, weights).unwrap()),
+        )
+        .unwrap();
+        Surface::Nurbs(Arc::new(net.with_periods()))
+    }
+
+    /// Row PF6038 (review 1222kN): the solid of a quarter turn of [`PROFILE`], the bound of its
+    /// curved face the wrong way round. On the exact net the bound is put right; where one end row
+    /// is a pole by samples alone the face is no lune and stays as written, with nothing noted.
+    /// Asked of the assembler: a file's net with such a row is refused later, its pcurves not
+    /// built, so no body shows it.
+    #[test]
+    fn a_lune_to_a_pole_known_from_samples_is_not_settled() {
+        let doc = Document::default();
+        for open in [false, true] {
+            let shell = ShellSpec {
+                entity: 1,
+                role: ShellRole::Outer,
+                reversed: false,
+            };
+            let mut asm = Assembler::new(
+                &doc,
+                SolidOrSheet::Solid,
+                Uncertainty::Stated(1e-5),
+                ProvedTo::Document,
+                vec![shell],
+                None,
+            );
+            let (low, high) = (Point3::new(0.0, 0.0, -10.0), Point3::new(0.0, 0.0, 10.0));
+            let start = asm.add_vertex(10, low).unwrap();
+            let end = asm.add_vertex(11, high).unwrap();
+            let profile = |x: f64, y: f64| {
+                let points = PROFILE.map(|(r, h)| [r * x, r * y, h]).to_vec();
+                Curve::Nurbs(Arc::new(NurbsCurve::new(bezier(), points, None).unwrap()))
+            };
+            let axis = scx_curve::Line::new(low, high - low).unwrap();
+            let curves = [profile(1.0, 0.0), profile(0.0, 1.0), Curve::Line(axis)];
+            let mut edges = Vec::new();
+            for (entity, curve) in (20..).step_by(2).zip(curves) {
+                let spec = EdgeSpec {
+                    entity,
+                    curve_entity: entity + 1,
+                    curve,
+                    start,
+                    end,
+                    same_sense: true,
+                };
+                edges.push(
+                    asm.add_edge(spec, &mut Budget::new(1 << 20), &Stop::new())
+                        .unwrap(),
+                );
+            }
+            let [first, last, axis] = edges[..] else {
+                panic!("three edges")
+            };
+            let way = |(e, s): (EdgeId, Sense), up: bool| (e, if up { s } else { s.reversed() });
+            let plane = |normal: Vec3, x: Vec3| {
+                let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), normal, x).unwrap();
+                Surface::Plane(Plane::new(frame))
+            };
+            let (x, y) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+            let faces = [
+                // the right bound runs up `last` and down `first`
+                (turned(open), [way(first, true), way(last, false)]),
+                (plane(-y, x), [way(first, true), way(axis, false)]),
+                (plane(-x, y), [way(axis, true), way(last, false)]),
+            ];
+            for (entity, (surface, uses)) in (40..).zip(faces) {
+                asm.add_face(FaceSpec {
+                    entity,
+                    shell: 0,
+                    surface,
+                    natural: true,
+                    bounds: vec![BoundSpec {
+                        uses: uses.to_vec(),
+                        outer: true,
+                        pcurves: vec![None, None],
+                    }],
+                    points: Vec::new(),
+                });
+            }
+            let written = asm.faces[0].loops.clone();
+            assert_eq!(poles(&asm.faces[0].surface).len(), 2, "open {open}");
+            assert_eq!(
+                pole_owed(&asm.faces[0].surface),
+                open.then_some(Owed::SplinePoleSampled)
+            );
+            asm.settle_lunes();
+            if open {
+                assert_eq!(asm.faces[0].loops, written);
+                assert!(asm.notes.is_empty(), "{:?}", asm.notes);
+            } else {
+                assert_eq!(asm.faces[0].loops, vec![reversed(&written[0])]);
+                assert_eq!(asm.notes, vec![Note::TurnedFace { face: 40 }]);
+            }
+        }
+    }
+}
