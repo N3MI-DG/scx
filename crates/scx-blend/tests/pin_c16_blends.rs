@@ -310,7 +310,7 @@ fn a_round_reaching_a_void_ball_is_refused_and_one_short_of_it_builds() {
 
 /// The pin's `a_chamfer_larger_than_a_plain_cube_is_still_refused` (#34792): a chamfer of 20 on a
 /// 10 mm cube takes the whole of it (the pin's `TooLarge`, for `OverflowKeepsNothing`), and is
-/// refused naming the size whose rails stay on the two faces, 10 less the fit's margin.
+/// refused naming the largest whose rails stay on the two faces, their width of 10.
 #[test]
 fn a_chamfer_larger_than_a_plain_cube_is_refused() {
     let b = block([0.0; 3], [10.0; 3]);
@@ -320,7 +320,7 @@ fn a_chamfer_larger_than_a_plain_cube_is_refused() {
         panic!("{refused:?}")
     };
     assert_eq!(edge, e[0]);
-    assert!(fits > 9.9 && fits <= 10.0, "{fits}");
+    near(fits, 10.0, 1e-12, "the largest that fits");
 }
 
 /// The pin's `a_round_square_to_its_edge_meets_its_end_face_in_its_radius` (#34931): a cube's
