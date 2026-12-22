@@ -41,6 +41,7 @@ use std::sync::Arc;
 use scx_brep::FaceId;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::series::{GnScalar, Ser, Trunc, VSer};
 use scx_num::vector3d::{Point3, Vec3};
@@ -83,7 +84,7 @@ impl Flat {
         let past = rho + (rho - major) * (self.lead / minor);
         let own = major + (self.off - major) * (minor / (minor + self.lead));
         let height = |rho: f64| (minor * minor - (rho - major) * (rho - major)).sqrt();
-        if (rho - own).hypot(height(rho) - height(own)) <= tol {
+        if fmath::hypot(rho - own, height(rho) - height(own)) <= tol {
             return Some(0.0);
         }
         let s = (past - self.off) * (past + self.off);
