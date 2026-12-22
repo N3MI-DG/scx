@@ -6,7 +6,7 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use scx_brep::op::{PlainCx, Scratch};
+use scx_brep::op::{Outcome, PlainCx, Scratch, WarningKind};
 use scx_brep::{Brep, Document};
 use scx_make::loft::{
     Leave, Loft, LoftEnd, LoftError, LoftRefusal, Section, loft, loft_piecewise, loft_to_point,
@@ -215,4 +215,85 @@ fn a_section_with_cusps_builds_however_it_is_rounded() {
             );
         }
     }
+}
+
+/// Lines of no length are left out of the match; a refusal still names the segments as given.
+#[test]
+fn a_refusal_counts_the_segments_left_out() {
+    let point = |x: f64, y: f64| Segment::line(p(x, y), p(x, y));
+    let bow = lines(
+        0.0,
+        [(-10.0, -10.0), (10.0, -10.0), (-5.0, 10.0), (5.0, 10.0)],
+    );
+    let mut drawn = bow.segments;
+    drawn.insert(0, point(-10.0, -10.0));
+    let up = at(20.0, drawn.clone());
+    let got = made(&[circle(0.0), up], &Loft::new());
+    assert_crosses(got, 1, [2, 4], "a point first");
+    drawn.insert(3, point(-5.0, 10.0));
+    let got = made(&[at(0.0, drawn), circle(20.0)], &Loft::new());
+    assert_crosses(got, 0, [2, 5], "a point between too");
+}
+
+/// An arc 2e-6 long closed over the ray it starts on is no crossing: the loft is refused for
+/// the edge that short, both ways round, as with the gap the other way.
+#[test]
+fn a_short_arc_closed_past_its_start_is_refused_as_short() {
+    for next in [-2e-6, 2e-6] {
+        let c = [
+            p(1.000_006, next),
+            p(2.0, -0.1),
+            p(2.0, -2.0),
+            p(0.25, -2.0),
+            p(0.25, 0.0),
+            p(1.0, 0.0),
+        ];
+        let arc = Segment::arc(p(0.0, 0.0), p(1.0, 0.0), p(1.0, 2e-6), Sense::Forward);
+        let sides = c.windows(2).map(|w| Segment::line(w[0], w[1]));
+        let drawn: Vec<Segment> = [arc].into_iter().chain(sides).collect();
+        let back: Vec<Segment> = drawn.iter().rev().map(Segment::reversed).collect();
+        for drawn in [drawn, back] {
+            let e = made(&[at(0.0, drawn.clone()), at(20.0, drawn)], &Loft::new()).unwrap_err();
+            assert!(format!("{e:?}").contains("EdgeTooShort"), "{next}: {e:?}");
+        }
+    }
+}
+
+fn may_cross(sections: &[Section]) -> Vec<(usize, [usize; 2])> {
+    let doc = Document::default();
+    let made = loft(sections, &Loft::new(), &mut PlainCx::new().cx(&doc)).unwrap();
+    let named = |w: &scx_brep::op::Warning| match w.kind {
+        WarningKind::SectionMayCross { section, segments } => Some((section, segments)),
+        _ => None,
+    };
+    made.warnings().iter().filter_map(named).collect()
+}
+
+/// A cusp between arcs of radius 1000, its far end drawn 1e-6 off, may cross as the numbers have
+/// it: the loft is built and says so, by the section and the segments as given. The same cusp
+/// drawn exactly, and a corner that touches a side, say nothing.
+#[test]
+fn a_section_that_may_cross_is_built_with_a_warning() {
+    let r = 1000.0;
+    let y = r - f64::sqrt(r * r - 100.0);
+    let cusp = |z: f64, d: f64, dot: bool| {
+        let (o, up, down) = (p(0.0, 0.0), p(10.0, y + d), p(10.0, -y));
+        let mut sides = vec![
+            Segment::arc(p(0.0, r), up, o, Sense::Reversed),
+            Segment::arc(p(0.0, -r), o, down, Sense::Reversed),
+            Segment::line(down, up),
+        ];
+        if dot {
+            sides.insert(1, Segment::line(o, o));
+        }
+        at(z, sides)
+    };
+    // One sign tilts the sides apart, the other across each other.
+    let warned = |d: f64, dot: bool| may_cross(&[cusp(0.0, 0.0, false), cusp(20.0, d, dot)]);
+    let [plus, minus] = [1e-6, -1e-6].map(|d| warned(d, false));
+    let both: Vec<_> = plus.iter().chain(&minus).copied().collect();
+    assert_eq!(both, [(1, [0, 1])], "{plus:?} {minus:?}");
+    let d = if plus.is_empty() { -1e-6 } else { 1e-6 };
+    assert_eq!(warned(d, true), [(1, [0, 2])]);
+    assert_eq!(warned(0.0, false), []);
 }

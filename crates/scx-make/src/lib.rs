@@ -259,7 +259,6 @@ says_nothing!(
     loft::ApexFaces,
     loft::HullFaces,
     loft::LoftCapped,
-    loft::LoftFaces,
     loft::LoftSheet,
     loft::RailSheet,
     loft::SpaceLoft,

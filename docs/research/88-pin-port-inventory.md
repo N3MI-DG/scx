@@ -146004,11 +146004,12 @@ goes on refusing there.
 
 
 
-## PF6707 as built (12-22, area-loft-cross-1 and -2): a loft of a section proved to cross itself is refused
+## PF6707 as built (12-22, area-loft-cross-1 to -3): a loft of a section proved to cross itself is refused
 - Before: no section test existed. The row's refusal at sag 4.143 came from the corner's leave (`LoftRefusal::LeaveAlongSide`, a corner
   nearly closed), which stops applying once the corner is open again the other way round, so 4.16 and 4.2 were built. With free ends
   every sag past 4.142136 was built, and Full finds `RadialOrder` at the corners from 4.1422 on.
-- `scx_planar::loop_crossing` answers `Crosses`, `Unresolved` (with the place) or `NoneFound`, which is no proof of a simple loop. The
+- `scx_planar::loop_crossing` answers `Crosses`, `Unresolved` (with the place), `Undecided` (nothing found, a search not finished) or
+  `NoneFound`, which is no proof of a simple loop; a spent budget is an error. The
   pairs asked are those the region's contacts do not prove apart, and neighbours that may meet again within their joint's reach.
 - Why neighbours are asked again: `Region::new` gives what lies within `4 sqrt(r res) + 4 res` of a joint to the joint (0.048 mm here), so
   it takes the square as simple up to sag 4.15. Which neighbours is a bound: the chord from the joint to a second meeting leaves it no
@@ -146022,7 +146023,15 @@ goes on refusing there.
 - Limit: sides with no redundant numbers (conics, cubics) are taken as drawn. A cusp between them whose rounding turns a tangent by `e`
   crosses about `r e` from the corner, and is refused where that passes the resolution, as 4.1422 is; nothing in the numbers tells them apart.
 - `loft::section::matched` calls it, so every loft through it refuses alike (`LoftRefusal::SectionCrosses`): plain, piecewise, to a
-  point, with rails, the walls alone, and the pairing queries. An unresolved one builds, as before. Sheets through open or mixed sections
+  point, with rails, the walls alone, and the pairing queries. An unresolved one builds, as before,
+  with `WarningKind::SectionMayCross` by section and segments (`LoftFaces::warnings`; the planar G1 sheet notes it on the scratch). An
+  undecided one builds and says nothing. Refusals and warnings count the segments as given, the points left out of the match too. Sheets through open or mixed sections
   do not come this way and are not asked.
 - The pin builds these with free ends: `bug:loft-section-crosses-itself`.
+- An arc is read by its own two ends, its last control point then moved onto the next side's start, as the skin does. Read again from the
+  moved end, an arc of 2e-6 radians closed 4e-6 back over its start's ray went nearly all the way round and was proved to cross a line it
+  cannot reach; and one that does go round was lost. Such an arc is asked against every other side. One whose ends are on one ray from its
+  centre to rounding tells no way round: undecided.
+- A conic and a cubic cusp whose numbers are rounded: 2e-3 and 2e-4 from the corner at 5 and 6 digits they cross and are refused, from 8
+  digits on (2e-6) they are a corner. The transition is the resolution and the strip's width against the rounding; no digits are assumed.
 - Tests: scx-planar `loop_crossing.rs`, scx-make `loft_section_crosses.rs`. sampled: none. retries: none.

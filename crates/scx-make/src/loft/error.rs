@@ -552,7 +552,8 @@ pub enum LoftRefusal {
     SectionCrosses {
         /// Which section.
         section: usize,
-        /// The two segments, the lesser first; the same twice for one that crosses itself.
+        /// The two segments as given, the lesser first; the same twice for one that crosses
+        /// itself.
         segments: [usize; 2],
     },
     /// The ruled walls between two sections in parallel planes, paired as matched, would fold

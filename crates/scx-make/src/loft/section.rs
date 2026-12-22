@@ -55,6 +55,8 @@
 use core::f64::consts::TAU;
 use std::collections::BTreeMap;
 
+use scx_brep::op::{Warning, WarningKind};
+use scx_brep::{Entity, RegionId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
@@ -162,6 +164,14 @@ impl Section {
             segments,
             joins: self.joins.as_ref().map(|_| joins),
         }
+    }
+
+    /// The segment as given that segment `i` of [`Section::without_points`] is.
+    fn given(&self, i: usize) -> usize {
+        let point = |s: &Segment| matches!(s, Segment::Line { start, end } if start == end);
+        let kept = self.segments.iter().enumerate().filter(|(_, s)| !point(s));
+        // One of such lines only is kept as it is.
+        kept.map(|(k, _)| k).nth(i).unwrap_or(i)
     }
 
     /// Whether segment `i` goes on the curve of the one before it.
@@ -783,6 +793,8 @@ pub(super) struct Matched {
     /// folded, `folds`), and [`Owed::WallsFold`] where it sampled the walls for folds. The
     /// caller owes each on its operation (`Scratch::owe`).
     pub(super) owed: Vec<Owed>,
+    /// The sections two of whose segments may cross ([`WarningKind::SectionMayCross`]).
+    pub(super) warnings: Vec<Warning>,
 }
 
 impl Matched {
@@ -832,9 +844,11 @@ pub(super) fn matched(
     // PF1368: a segment of no length (a corner drawn twice) is left out of the match, as the
     // pin's `Traced::without_points`; [`sources`] names it under the wall before it.
     let kept: Vec<Section> = sections.iter().map(Section::without_points).collect();
+    let given = sections;
     let sections = kept.as_slice();
-    let (mut loops, turned) = Loops::new(sections, to.apex, to.way, res)?;
-    not_crossed(sections, res, budget, stop)?;
+    let (mut loops, turned) =
+        Loops::new(sections, to.apex, to.way, res).map_err(|e| named_as_given(given, e))?;
+    let warnings = not_crossed(given, sections, res, budget, stop)?;
     loops.piecewise = to.piecewise;
     let crossings = crossings(&loops.placed, to.rails, res, res.max(to.within), to.apex)?;
     // One or two rails turn the smooth sections and circles of the loft.
@@ -900,28 +914,57 @@ pub(super) fn matched(
         connectors,
         crossings,
         owed,
+        warnings,
     })
 }
 
+/// `e` of sections without their points, its segment the one of the `given` sections.
+fn named_as_given(given: &[Section], mut e: LoftError) -> LoftError {
+    if let LoftError::Segment {
+        section, segment, ..
+    }
+    | LoftError::Refused(
+        LoftRefusal::Open { section, segment } | LoftRefusal::Degenerate { section, segment },
+    ) = &mut e
+        && let Some(s) = given.get(*section)
+    {
+        *segment = s.given(*segment);
+    }
+    e
+}
+
 /// Refuses a section with two segments proved to cross, as drawn and as the skin closes it
-/// ([`loop_crossing`](scx_planar::loop_crossing)): it bounds no one region.
+/// ([`loop_crossing`](scx_planar::loop_crossing)): it bounds no one region. The warnings are of the
+/// sections where two may cross. Both name the segments of the `given` sections, whose points
+/// `sections` leaves out.
 // perf: the box pairs of each section, one contact for each pair of neighbours and the certified
 // crossings of two that turn enough to meet again beside their corner, which no loft paid before.
 fn not_crossed(
+    given: &[Section],
     sections: &[Section],
     res: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(), LoftError> {
+) -> Result<Vec<Warning>, LoftError> {
     let Some(res) = Resolution::new(Length::from_mm(res)) else {
         return Err(LoftError::Defect(LoftDefect::Matching));
     };
-    for (section, s) in sections.iter().enumerate() {
+    let mut warnings = Vec::new();
+    for (section, (as_given, s)) in given.iter().zip(sections).enumerate() {
         match scx_planar::loop_crossing(&s.segments, res, budget, stop) {
-            // A cusp or a touch is a profile, and builds. A crossing its numbers do not settle
-            // builds as one: nothing here says it is simple.
-            Ok(LoopCrossing::NoneFound | LoopCrossing::Unresolved { .. }) => {}
+            // A cusp or a touch is a profile, and builds. Where the search did not finish it found
+            // no crossing to name.
+            Ok(LoopCrossing::NoneFound | LoopCrossing::Undecided { .. }) => {}
+            // A crossing the numbers do not settle builds as one: nothing says it is simple.
+            Ok(LoopCrossing::Unresolved { segments, .. }) => {
+                let segments = segments.map(|i| as_given.given(i));
+                warnings.push(Warning {
+                    entity: Entity::Region(RegionId::OUTSIDE),
+                    kind: WarningKind::SectionMayCross { section, segments },
+                });
+            }
             Ok(LoopCrossing::Crosses { segments, .. }) => {
+                let segments = segments.map(|i| as_given.given(i));
                 return Err(LoftRefusal::SectionCrosses { section, segments }.into());
             }
             Err(CrossError::Exhausted(e)) => return Err(LoftError::Exhausted(e)),
@@ -929,7 +972,7 @@ fn not_crossed(
             Err(_) => return Err(LoftError::Defect(LoftDefect::Matching)),
         }
     }
-    Ok(())
+    Ok(warnings)
 }
 
 /// The sections as they are matched.
@@ -1201,6 +1244,7 @@ impl Loops {
                 connectors,
                 crossings: Vec::new(),
                 owed,
+                warnings: Vec::new(),
             });
         }
         let kept = |j: usize| marks.iter().any(|m| m.get(j).is_some_and(|m| m.kept()));
@@ -1223,6 +1267,7 @@ impl Loops {
             connectors,
             crossings: Vec::new(),
             owed,
+            warnings: Vec::new(),
         })
     }
 

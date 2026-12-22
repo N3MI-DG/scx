@@ -914,6 +914,21 @@ pub(crate) fn contacts(
     res: f64,
     pinches: &[Point2],
 ) -> Vec<(Contact, SegmentRef, SegmentRef)> {
+    match contacts_until(loops, res, pinches, || {
+        Ok::<(), core::convert::Infallible>(())
+    }) {
+        Ok(found) => found,
+        Err(never) => match never {},
+    }
+}
+
+/// [`contacts`], given up where `go_on` fails: it is asked at every segment and every pair.
+pub(crate) fn contacts_until<E>(
+    loops: &[Pending],
+    res: f64,
+    pinches: &[Point2],
+    go_on: impl Fn() -> Result<(), E>,
+) -> Result<Vec<(Contact, SegmentRef, SegmentRef)>, E> {
     // Every segment, flattened, with its reference, its shape and its box.
     let mut refs = Vec::new();
     let mut shapes = Vec::new();
@@ -923,6 +938,7 @@ pub(crate) fn contacts(
     for l in loops {
         lens.push(l.segments.len());
         for (i, s) in l.segments.iter().enumerate() {
+            go_on()?;
             let shape = Shape::new(s);
             refs.push(SegmentRef {
                 in_loop: l.id,
@@ -940,6 +956,7 @@ pub(crate) fn contacts(
     }
     let mut found = Vec::new();
     for (i, j) in candidate_pairs(&boxes) {
+        go_on()?;
         let (Some(&ra), Some(&rb), Some((sa, ga)), Some((sb, gb))) =
             (refs.get(i), refs.get(j), shapes.get(i), shapes.get(j))
         else {
@@ -973,7 +990,7 @@ pub(crate) fn contacts(
             found.push((Contact::Touching, at(0), at(1)));
         }
     }
-    found
+    Ok(found)
 }
 
 /// Whether `l` is a closed loop of two lines or arcs on the same two joints that lies within

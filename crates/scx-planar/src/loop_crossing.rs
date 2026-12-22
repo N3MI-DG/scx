@@ -15,7 +15,10 @@
 //! # What is a crossing
 //!
 //! [`crossings`] says where to look. What it finds is a crossing of the curves it was given: arcs
-//! as rational quadratics, each segment's end moved onto the next one's start. Where two sides
+//! as rational quadratics, each segment's end moved onto the next one's start. An arc is the one
+//! its own two ends give ([`Segment::conic_pieces`]) with its last control point moved: read
+//! again from the end it is closed on, one whose ends lie nearly on one ray from its centre would
+//! go nearly all the way round where it was drawn a hair long, or the other way about. Where two sides
 //! leave a joint almost along each other the strip between them is far thinner than it is long
 //! (3e-9 mm by 3e-4 for sides of radius 14 that cross 9e-6 radians past their tangent), and an
 //! arc of radius `r` and length `l` whose far end is off by `d` crosses one it should touch about
@@ -42,9 +45,9 @@ use crate::cert::{IP, Iv, greater};
 use crate::contact::{Contact, Shape, joint_reach};
 use crate::cross::{CrossError, Curve2, Meet, crossings};
 use crate::error::LoopId;
-use crate::general::Param;
+use crate::general::{Param, sweep};
 use crate::profiles::{HALVINGS, halves};
-use crate::region::{Pending, check_numbers, contacts};
+use crate::region::{Pending, check_numbers, contacts_until};
 use crate::segment::Segment;
 
 /// What [`loop_crossing`] finds of a closed loop.
@@ -54,13 +57,20 @@ pub enum LoopCrossing {
     /// that turns a half turn in every one of its parts may cross itself inside one, and a loop
     /// with a coordinate a region does not take is not looked at.
     NoneFound,
+    /// Nothing was found, and the search of two segments did not finish: the arithmetic could not
+    /// settle what they do, or which way round an arc runs, its ends on one ray from its centre
+    /// to rounding.
+    Undecided {
+        /// The two segments, the lesser first; the same twice for one against itself.
+        segments: [usize; 2],
+    },
     /// Two segments may cross, which the numbers they are drawn with do not settle: a cusp or a
     /// touch drawn to a few digits, or a crossing too shallow for them.
     Unresolved {
         /// The two segments, the lesser first; the same twice for one against itself.
         segments: [usize; 2],
-        /// Where, if the arithmetic found a place.
-        at: Option<Point2>,
+        /// Where.
+        at: Point2,
     },
     /// Two segments cross, whichever loop the numbers stand for.
     Crosses {
@@ -72,8 +82,9 @@ pub enum LoopCrossing {
 }
 
 /// Whether two segments of the closed loop `segments` cross more than the resolution `res` from
-/// a joint they share, the first two proved to, else the first two unsettled. Each segment ends
-/// where the next one starts, as a [`Region`](crate::Region) and a loft's skin close the loop.
+/// a joint they share: the first two proved to, else the first two that may, else the first two
+/// whose search did not finish. Each segment ends where the next one starts, as a
+/// [`Region`](crate::Region) and a loft's skin close the loop.
 ///
 /// # Errors
 ///
@@ -84,21 +95,35 @@ pub fn loop_crossing(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<LoopCrossing, CrossError> {
-    let mut cut = Vec::with_capacity(segments.len());
-    // The segment each part is of.
+    let mut drawn = Vec::with_capacity(segments.len());
+    // The segment each part is of, and the parts of each.
     let mut of = Vec::with_capacity(segments.len());
+    let mut parts_of = Vec::with_capacity(segments.len());
     for (k, s) in segments.iter().enumerate() {
-        halves(*s, HALVINGS, &mut cut);
-        of.resize(cut.len(), k);
+        stop.check()?;
+        let first = drawn.len();
+        halves(*s, HALVINGS, &mut drawn);
+        of.resize(drawn.len(), k);
+        parts_of.push(first..drawn.len());
     }
-    let starts: Vec<Point2> = cut.iter().map(Segment::start).collect();
-    let mut gaps = Vec::with_capacity(cut.len());
-    for (s, next) in cut.iter_mut().zip(starts.iter().cycle().skip(1)) {
+    let n = drawn.len();
+    let mut cut = drawn.clone();
+    let mut gaps = Vec::with_capacity(n);
+    // The parts every other is asked against: an arc closed as a region closes it, whose contacts
+    // would not be the drawn one's, and one whose way round its numbers do not tell.
+    let mut round = Vec::new();
+    for (k, (s, next)) in cut.iter_mut().zip(drawn.iter().cycle().skip(1)).enumerate() {
         if matches!(s, Segment::Circle { .. }) {
             gaps.push(0.0);
+            continue;
+        }
+        let next = next.start();
+        gaps.push(s.end().distance(next));
+        let closed = s.with_end(next);
+        if !one_way_round(s) || turns_over(s, &closed) {
+            round.push(k);
         } else {
-            gaps.push(s.end().distance(*next));
-            *s = s.with_end(*next);
+            *s = closed;
         }
     }
     let whole = Pending {
@@ -109,37 +134,56 @@ pub fn loop_crossing(
     if check_numbers(&whole, true).is_err() {
         return Ok(LoopCrossing::NoneFound);
     }
-    let n = whole.segments.len();
     let zone = res.zone().mm();
-    let mut asked: BTreeSet<(usize, usize)> = contacts(core::slice::from_ref(&whole), zone, &[])
+    let near = contacts_until(core::slice::from_ref(&whole), zone, &[], || stop.check())?;
+    let mut asked: BTreeSet<(usize, usize)> = near
         .into_iter()
         .filter(|&(c, _, _)| c != Contact::Apart)
         .map(|(_, a, b)| (a.segment, b.segment))
         .collect();
+    for i in round {
+        asked.extend((0..n).filter(|&j| j != i).map(|j| (i.min(j), i.max(j))));
+    }
     let nexts = whole.segments.iter().cycle().skip(1);
     for (i, (s, next)) in whole.segments.iter().zip(nexts).enumerate() {
+        stop.check()?;
         let j = (i + 1) % n;
         if i != j && may_meet_again(s, next, zone) {
             asked.insert((i.min(j), i.max(j)));
         }
     }
-    // The segment of part `k`, all of it, for a crossing may lie at a cut.
-    let track = |k: usize| {
-        let own = of.get(k)?;
-        let first = of.iter().position(|o| o == own)?;
-        let count = of.iter().filter(|o| *o == own).count();
-        let gap = |k: usize| gaps.get(k).copied().unwrap_or(0.0);
-        // The joint before it too: a loft of a loop drawn the other way round starts there.
-        let gaps = gap(first + count - 1) + gap((first + n - 1) % n);
-        let parts = whole.segments.get(first..first + count)?;
-        Some(Track::new(parts, k - first, gaps))
-    };
-    let mut unresolved = None;
+    // The curves of a whole segment, for a crossing may lie at a cut: made once, when first asked.
+    let mut tracks: Vec<Option<Track>> = Vec::new();
+    tracks.resize_with(segments.len(), || None);
+    let mut doubt = LoopCrossing::NoneFound;
     for (i, j) in asked {
-        let (Some(a), Some(b), Some(&p), Some(&q)) = (track(i), track(j), of.get(i), of.get(j))
-        else {
+        stop.check()?;
+        let (Some(&p), Some(&q)) = (of.get(i), of.get(j)) else {
             continue;
         };
+        for k in [p, q] {
+            let (Some(slot), Some(parts)) = (tracks.get_mut(k), parts_of.get(k)) else {
+                continue;
+            };
+            if slot.is_none() {
+                let gap = |k: usize| gaps.get(k).copied().unwrap_or(0.0);
+                // The joint before it too: a loft of a loop drawn the other way round starts there.
+                let gaps = gap(parts.end - 1) + gap((parts.start + n - 1) % n);
+                let end = drawn.get(parts.end % n).map(Segment::start);
+                *slot = drawn
+                    .get(parts.clone())
+                    .zip(end)
+                    .and_then(|(own, end)| Track::new(own, end, gaps));
+            }
+        }
+        let side = |k: usize, part: usize| {
+            let first = parts_of.get(k)?.start;
+            tracks.get(k)?.as_ref()?.side(part - first)
+        };
+        let (Some(a), Some(b)) = (side(p, i), side(q, j)) else {
+            continue;
+        };
+        let segments = [p, q];
         let pair = Tracks {
             a,
             b,
@@ -149,17 +193,62 @@ pub fn loop_crossing(
         };
         match pair.cross(res, budget, stop)? {
             Pair::Apart => {}
+            Pair::Undecided => {
+                if doubt == LoopCrossing::NoneFound {
+                    doubt = LoopCrossing::Undecided { segments };
+                }
+            }
             Pair::Unresolved(at) => {
-                let segments = [p, q];
-                unresolved = unresolved.or(Some(LoopCrossing::Unresolved { segments, at }));
+                if !matches!(doubt, LoopCrossing::Unresolved { .. }) {
+                    doubt = LoopCrossing::Unresolved { segments, at };
+                }
             }
-            Pair::Crosses(at) => {
-                let segments = [p, q];
-                return Ok(LoopCrossing::Crosses { segments, at });
-            }
+            Pair::Crosses(at) => return Ok(LoopCrossing::Crosses { segments, at }),
         }
     }
-    Ok(unresolved.unwrap_or(LoopCrossing::NoneFound))
+    Ok(doubt)
+}
+
+/// An arc's or an ellipse arc's signed sweep and its shorter semi-axis; `None` for other kinds.
+fn swept(s: &Segment) -> Option<(f64, f64)> {
+    match *s {
+        Segment::Arc {
+            centre,
+            start,
+            end,
+            sense,
+        } => {
+            let angle = |p: Point2| fmath::atan2(p.y - centre.y, p.x - centre.x);
+            let r = start.distance(centre).min(end.distance(centre));
+            Some((sweep(angle(start), angle(end), sense), r))
+        }
+        Segment::Ellipse { major, ratio, .. } => {
+            let (_, sweep) = s.ellipse_angles()?;
+            Some((sweep, major.length() * ratio.min(1.0)))
+        }
+        _ => None,
+    }
+}
+
+/// Whether the numbers of `s` tell which way round it runs: an arc whose two ends lie on one ray
+/// from its centre to rounding is one of next to no length or a whole turn. One that ends at the
+/// very point it starts from is a whole turn.
+fn one_way_round(s: &Segment) -> bool {
+    let Some((sweep, b)) = swept(s) else {
+        return true;
+    };
+    let size = s.coordinates().iter().fold(b, |m, x| m.max(x.abs()));
+    let short = sweep.abs().min(core::f64::consts::TAU - sweep.abs());
+    s.start() == s.end() || short * b > ROUNDING * size
+}
+
+/// Whether the arc `s` closed as `closed`, its end moved within the loop's gap there, goes the
+/// rest of the way round instead: its end has passed the ray to its start.
+fn turns_over(s: &Segment, closed: &Segment) -> bool {
+    match (swept(s), swept(closed)) {
+        (Some((a, _)), Some((b, _))) => (a - b).abs() > core::f64::consts::PI,
+        _ => false,
+    }
 }
 
 /// Whether `s` and `next`, which share the joint between them, may meet again within its reach
@@ -234,29 +323,45 @@ fn turned(s: &Segment, reach: f64) -> f64 {
         .sum()
 }
 
+/// A bound on the rounding of a point placed on an arc or an ellipse, in units of the largest
+/// coordinate: its angle is within a few ulps of 2 pi, the point within that times its size.
+const ROUNDING: f64 = 64.0 * f64::EPSILON;
+
 /// A segment as its pieces end to end, the `k`-th over `[k, k + 1]`.
 struct Track {
     pieces: Vec<Param>,
-    /// The curves of the part asked, and the range they are.
+    /// The pieces as [`crossings`] takes them.
     curves: Vec<Curve2>,
-    part: [f64; 2],
+    /// Whether the pieces are one part (an arc's conics), not a part each (a cubic's halves).
+    one: bool,
     /// How far from here any curve the segment may stand for runs, at the like parameter.
     unsure: f64,
+    /// Whether its numbers tell which way round it runs ([`one_way_round`]).
+    settled: bool,
+}
+
+/// A part of a segment.
+#[derive(Clone, Copy)]
+struct Side<'a> {
+    track: &'a Track,
+    /// The curves of the part, and the range they are.
+    curves: &'a [Curve2],
+    part: [f64; 2],
 }
 
 /// What a pair of segments does.
 enum Pair {
     Apart,
-    Unresolved(Option<Point2>),
+    Undecided,
+    Unresolved(Point2),
     Crosses(Point2),
 }
 
 impl Track {
-    /// The segment of the `parts` end to end (more than one only of a cubic or a Bézier), its
-    /// `asked`-th asked, whose ends stand off its neighbours' by `gaps` in all as drawn.
-    fn new(parts: &[Segment], asked: usize, gaps: f64) -> Self {
-        let first = parts.first().copied();
-        let s = &first.unwrap_or(Segment::line(Point2::ORIGIN, Point2::ORIGIN));
+    /// The segment of the `parts` end to end (more than one only of a cubic or a Bézier) as drawn,
+    /// closed onto `end`, its ends off its neighbours' by `gaps` in all.
+    fn new(parts: &[Segment], end: Point2, gaps: f64) -> Option<Self> {
+        let s = parts.first()?;
         let (mut controls, weight) = match *s {
             // A whole circle is a loop alone, and has no pair.
             Segment::Line { .. }
@@ -273,10 +378,11 @@ impl Track {
                 .conic_pieces()
                 .map_or((Vec::new(), 1.0), |c| (c.controls, c.weight)),
         };
-        // An end moved by `g` moves a Bézier's points by `g` at most. An arc's or an ellipse's
-        // moves its angle too, by `g / b` on the shorter semi-axis `b`, and so its points by
+        // An end control point moved by `g` moves a Bézier's or a conic's points by `g` at most,
+        // as here. An arc or an ellipse read again between its moved ends, the same way round,
+        // moves its angles instead, by `g / b` on the shorter semi-axis `b`, and so its points by
         // `pi / 2 (a / b) g` at most (an arcsine is within `pi / 2` of its sine), and an arc's
-        // mean radius by `g / 2`.
+        // mean radius by `g / 2`: with the `g` here under 4 `g`, and 3 `a / b g` for an ellipse.
         let (mut unsure, mut size) = match *s {
             Segment::Arc {
                 centre, start, end, ..
@@ -284,7 +390,7 @@ impl Track {
                 let (r0, r1) = (start.distance(centre), end.distance(centre));
                 // Either radius, against their mean here.
                 let radii = (r1 - r0).abs();
-                (3.0 * gaps + radii, centre.to_vec().length() + r0.max(r1))
+                (4.0 * gaps + radii, centre.to_vec().length() + r0.max(r1))
             }
             Segment::Ellipse {
                 centre,
@@ -297,11 +403,10 @@ impl Track {
             ),
             _ => (gaps, 0.0),
         };
-        // Its own ends, so that neighbours share their joint exactly.
+        // Its own start and the next one's, so that neighbours share their joint exactly.
         if let [first, .., last] = controls.as_mut_slice() {
-            let (start, end) = (s.start(), s.end());
-            unsure += first.distance(start).max(last.distance(end));
-            (*first, *last) = (start, end);
+            unsure += first.distance(s.start()).max(last.distance(s.end()));
+            (*first, *last) = (s.start(), end);
         }
         let conics: Vec<Segment> = controls
             .iter()
@@ -315,26 +420,38 @@ impl Track {
                 weight,
             })
             .collect();
-        let (pieces, from, count) = if conics.is_empty() {
-            (parts, asked, 1)
-        } else {
-            (conics.as_slice(), 0, conics.len())
-        };
-        for p in pieces {
+        let one = !conics.is_empty();
+        let mut pieces = if one { conics } else { parts.to_vec() };
+        if let Some(last) = pieces.last_mut() {
+            *last = last.with_end(end);
+        }
+        for p in &pieces {
             size = p.coordinates().iter().fold(size, |m, x| m.max(x.abs()));
         }
-        // The rounding of the controls: an arc's angles are within a few ulps of 2 pi, its
-        // points of that times its size.
-        unsure += 64.0 * f64::EPSILON * size;
-        let curves = pieces.iter().skip(from).take(count);
-        #[allow(clippy::cast_precision_loss, reason = "at most 2^4 pieces")]
-        let part = [from as f64, (from + count) as f64];
-        Self {
-            curves: curves.filter_map(curve).collect(),
-            part,
+        unsure += ROUNDING * size;
+        Some(Self {
+            curves: pieces.iter().filter_map(curve).collect(),
             pieces: pieces.iter().map(Param::of).collect(),
+            one,
             unsure,
-        }
+            settled: one_way_round(s),
+        })
+    }
+
+    /// Its `k`-th part.
+    fn side(&self, k: usize) -> Option<Side<'_>> {
+        let range = if self.one {
+            0..self.curves.len()
+        } else {
+            k..k + 1
+        };
+        #[allow(clippy::cast_precision_loss, reason = "at most 2^4 pieces")]
+        let part = [range.start as f64, range.end as f64];
+        Some(Side {
+            track: self,
+            curves: self.curves.get(range)?,
+            part,
+        })
     }
 
     fn len(&self) -> f64 {
@@ -353,35 +470,6 @@ impl Track {
             k += 1.0;
         }
         None
-    }
-
-    /// The range about the meet over `at`: on each side out to half the way back from the
-    /// nearest of the `others`, or, by the share `ends` of it, from the part's end, or from the
-    /// next part's where the meet lies near the cut and `alone` does not forbid it.
-    fn range(
-        &self,
-        at: [f64; 2],
-        others: impl Iterator<Item = [f64; 2]>,
-        ends: [f64; 2],
-        alone: bool,
-    ) -> [f64; 2] {
-        let c = 0.5 * (at[0] + at[1]);
-        let [mut from, mut to] = self.part;
-        if !alone && c - from < 0.125 {
-            from = (from - 1.0).max(0.0);
-        }
-        if !alone && to - c < 0.125 {
-            to = (to + 1.0).min(self.len());
-        }
-        let (mut lo, mut hi) = (from + (c - from) * ends[0], to - (to - c) * ends[1]);
-        for m in others {
-            if m[1] < at[0] {
-                lo = lo.max(0.5 * (m[1] + c));
-            } else if m[0] > at[1] {
-                hi = hi.min(0.5 * (m[0] + c));
-            }
-        }
-        [lo, hi]
     }
 
     fn point(&self, s: f64) -> Option<IP> {
@@ -430,6 +518,37 @@ impl Track {
     }
 }
 
+impl Side<'_> {
+    /// The range about the meet over `at`: on each side out to half the way back from the
+    /// nearest of the `others`, or, by the share `ends` of it, from the part's end, or from the
+    /// next part's where the meet lies near the cut and `alone` does not forbid it.
+    fn range(
+        &self,
+        at: [f64; 2],
+        others: impl Iterator<Item = [f64; 2]>,
+        ends: [f64; 2],
+        alone: bool,
+    ) -> [f64; 2] {
+        let c = 0.5 * (at[0] + at[1]);
+        let [mut from, mut to] = self.part;
+        if !alone && c - from < 0.125 {
+            from = (from - 1.0).max(0.0);
+        }
+        if !alone && to - c < 0.125 {
+            to = (to + 1.0).min(self.track.len());
+        }
+        let (mut lo, mut hi) = (from + (c - from) * ends[0], to - (to - c) * ends[1]);
+        for m in others {
+            if m[1] < at[0] {
+                lo = lo.max(0.5 * (m[1] + c));
+            } else if m[0] > at[1] {
+                hi = hi.min(0.5 * (m[0] + c));
+            }
+        }
+        [lo, hi]
+    }
+}
+
 /// Whether the curve over `[lo, hi]` is proved to lie on one side of a line further than `margin`
 /// from `q`; `None` where its point at `mid` is within `margin` of `q`, so no part of it helps.
 ///
@@ -466,23 +585,24 @@ fn middle(p: IP) -> Vec2 {
 
 /// Two parts of a loop, and whether the first runs into the second and the second into the
 /// first.
-struct Tracks {
-    a: Track,
-    b: Track,
+struct Tracks<'a> {
+    a: Side<'a>,
+    b: Side<'a>,
     joints: [bool; 2],
     /// Whether they are parts of one segment, whose ranges must not come to share a point.
     alone: bool,
     zone: f64,
 }
 
-impl Tracks {
+impl Tracks<'_> {
     fn cross(&self, res: Resolution, budget: &mut Budget, stop: &Stop) -> Result<Pair, CrossError> {
         let mut meets: Vec<Meet> = Vec::new();
-        let mut settled = true;
+        let mut settled = self.a.track.settled && self.b.track.settled;
+        let told = settled;
         let mut i = self.a.part[0];
-        for u in &self.a.curves {
+        for u in self.a.curves {
             let mut j = self.b.part[0];
-            for v in &self.b.curves {
+            for v in self.b.curves {
                 match crossings(u, v, res, budget, stop) {
                     Ok(found) => meets.extend(found.meets.into_iter().map(|m| Meet {
                         a: m.a.map(|s| s + i),
@@ -504,27 +624,27 @@ impl Tracks {
             let touches = m.exact && !m.crosses();
             let ends = self.ends();
             if touches
-                || !inside(m.a, &self.a)
-                || !inside(m.b, &self.b)
+                || !inside(m.a, self.a.track)
+                || !inside(m.b, self.b.track)
                 || ends.iter().any(|joint| m.at.distance(*joint) <= self.zone)
             {
                 continue;
             }
-            if self.proved(m, &meets, &ends, budget, stop)? {
+            if told && self.proved(m, &meets, &ends, budget, stop)? {
                 return Ok(Pair::Crosses(m.at));
             }
             place = place.or(Some(m.at));
         }
-        Ok(if place.is_some() || !settled {
-            Pair::Unresolved(place)
-        } else {
-            Pair::Apart
+        Ok(match place {
+            Some(at) => Pair::Unresolved(at),
+            None if settled => Pair::Apart,
+            None => Pair::Undecided,
         })
     }
 
     /// The joints the two share.
     fn ends(&self) -> Vec<Point2> {
-        let from = |t: &Track| Some(middle(t.point(t.part[0])?).to_point());
+        let from = |t: &Side<'_>| Some(middle(t.track.point(t.part[0])?).to_point());
         let [ab, ba] = self.joints;
         let ab = ab.then(|| from(&self.b)).flatten();
         ab.into_iter()
@@ -542,7 +662,7 @@ impl Tracks {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, CrossError> {
-        let unsure = self.a.unsure + self.b.unsure;
+        let unsure = self.a.track.unsure + self.b.track.unsure;
         let [ab, ba] = self.joints;
         // The joint's share of the way from it to the meet that the rectangle leaves out: half,
         // where the strip between the sides is widest, or halfway to the resolution's circle.
@@ -554,9 +674,9 @@ impl Tracks {
                 0.5
             }
         };
-        let ends = |t: &Track, [from, to]: [bool; 2]| {
+        let ends = |t: &Side<'_>, [from, to]: [bool; 2]| {
             let [lo, hi] = t.part;
-            [off(from, t.point(lo)), off(to, t.point(hi))]
+            [off(from, t.track.point(lo)), off(to, t.track.point(hi))]
         };
         let s = self.a.range(
             m.a,
@@ -573,17 +693,23 @@ impl Tracks {
         for joint in joints {
             let clear = self.zone + unsure;
             let q = IP::exact(*joint);
-            if self.a.turn_about(s, q, clear, budget, stop)?.is_none() {
+            if self
+                .a
+                .track
+                .turn_about(s, q, clear, budget, stop)?
+                .is_none()
+            {
                 return Ok(false);
             }
         }
         // Round the rectangle: along `a` at `t0`, along `b` at `s1`, and back. The direction from
         // the point of `a` to `b` turns as the one from `b` to it does.
+        let (a, b) = (self.a.track, self.b.track);
         let sides = [
-            (&self.a, s, &self.b, t[0], 1.0),
-            (&self.b, t, &self.a, s[1], 1.0),
-            (&self.a, s, &self.b, t[1], -1.0),
-            (&self.b, t, &self.a, s[0], -1.0),
+            (a, s, b, t[0], 1.0),
+            (b, t, a, s[1], 1.0),
+            (a, s, b, t[1], -1.0),
+            (b, t, a, s[0], -1.0),
         ];
         let mut sum = 0.0;
         for (along, over, other, at, way) in sides {

@@ -1233,6 +1233,17 @@ pub enum WarningKind {
         /// Why no geometry honours it.
         why: NotHonoured,
     },
+    /// Two segments of a loft's closed section may cross, which could not be decided with the
+    /// numbers they are drawn with (a cusp or a touch drawn to a few digits, or a crossing too
+    /// shallow for them). The loft is built as if they do not, and nothing here says the section
+    /// is simple (row `PF6707`); on the outside region, the body as a whole. Segments proved to
+    /// cross are refused instead, and ones proved to touch are not named.
+    SectionMayCross {
+        /// The section, in loft order.
+        section: usize,
+        /// The two segments as given, the lesser first; the same twice for one against itself.
+        segments: [usize; 2],
+    },
     /// A sweep's path corner, numbered `corner` along the path, built as the union of its
     /// runs (the swept points and the corner's outer wedge), not mitred, where the mitre does
     /// not say how far a run is cut: next to an arc of more than a half turn whose run the
