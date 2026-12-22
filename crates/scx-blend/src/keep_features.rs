@@ -2409,7 +2409,7 @@ fn with_boss(
         .filter_map(|w| part.face(w))
         .flat_map(|w| [FaceSide::Front, FaceSide::Back].map(|s| w.shell(s).region()))
         .filter(|r| r.is_solid())
-        .map(|r| r.id())
+        .map(scx_brep::Region::id)
         .collect();
     let mut held = held.into_iter();
     match (held.next(), held.next()) {
@@ -2497,7 +2497,7 @@ fn foot_filled(
         .map_err(|e| refuse(KeepError::Boolean(e)))?;
     let cap = filled.changes.faces.kept(cap).first().copied();
     match cap {
-        Some(cap) if !lost.body.regions().any(|r| r.is_solid()) => Ok((filled.body, cap)),
+        Some(cap) if !lost.body.regions().any(scx_brep::Region::is_solid) => Ok((filled.body, cap)),
         _ => Err(refuse(s.unsure(support))),
     }
 }
