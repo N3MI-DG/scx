@@ -48,17 +48,17 @@ fn ball(at: [f64; 3], (_, z, x): (&str, Vec3, Vec3)) -> Brep {
 
 /// The part of the ball about the origin inside the block `lo..hi`.
 fn piece(chart: (&str, Vec3, Vec3), lo: [f64; 3], hi: [f64; 3]) -> Brep {
+    inside(&ball([0.0; 3], chart), lo, hi)
+}
+
+/// The part of `b` inside the block `lo..hi`.
+fn inside(b: &Brep, lo: [f64; 3], hi: [f64; 3]) -> Brep {
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let doc = Document::default();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    boolean(
-        &ball([0.0; 3], chart),
-        &cuboid(lo, hi),
-        BooleanOp::Intersect,
-        &mut cx,
-    )
-    .unwrap_or_else(|e| panic!("{chart:?} {lo:?}: {e}"))
-    .body
+    boolean(b, &cuboid(lo, hi), BooleanOp::Intersect, &mut cx)
+        .unwrap_or_else(|e| panic!("{lo:?}: {e}"))
+        .body
 }
 
 /// Asks whether `make(k)`'s two bodies come within the allowance of each other, `k` allowances
@@ -127,14 +127,19 @@ fn a_pole_the_trim_holds_touches() {
     all_right(&bad);
 }
 
+/// A cone with its apex at the origin.
+fn point_up() -> Brep {
+    let f = Frame::new(Point3::new(0.0, 0.0, -3.0), Vec3::Z, Vec3::X).unwrap();
+    let radii = [Length::from_mm(2.0), Length::ZERO];
+    cone(&f, radii, Length::from_mm(3.0), &Document::default())
+        .unwrap()
+        .body
+}
+
 /// A cone's apex under a plane is a point of the cone.
 #[test]
 fn an_apex_touches() {
-    let f = Frame::new(Point3::new(0.0, 0.0, -3.0), Vec3::Z, Vec3::X).unwrap();
-    let radii = [Length::from_mm(2.0), Length::ZERO];
-    let cone = cone(&f, radii, Length::from_mm(3.0), &Document::default())
-        .unwrap()
-        .body;
+    let cone = point_up();
     all_right(&asked("apex", &|g| [cone.clone(), over(g)]));
 }
 
@@ -179,6 +184,31 @@ fn a_pole_past_the_rim_is_no_point_of_the_face() {
                 let name = format!("{name} {} rim {d:e}", c.0);
                 bad.extend(asked(&name, &|g| [b.clone(), beside(rim - g)]));
             }
+        }
+    }
+    all_right(&bad);
+}
+
+/// The controls beside the touching cases: the cap with the pole inside it, the octant whose
+/// corner is the pole and the cone, each cut by a wall through the pole or the apex, which is
+/// then a point of what is left, and by one two zones past it, which leaves it out: a wall 1.5
+/// allowances off the rim is half an allowance past where the pole was.
+#[test]
+fn a_pole_cut_away_is_no_point_of_what_is_left() {
+    let mut bad = Vec::new();
+    let cone = point_up();
+    for d in [0.0, 2.0 * A] {
+        let mut bodies = vec![("cone".to_owned(), inside(&cone, [d, -BIG, -BIG], [BIG; 3]))];
+        for c in CHARTS {
+            let cap = piece(c, [d, -BIG, 5.0], [BIG; 3]);
+            let octant = piece(c, [d, 0.0, 0.0], [BIG; 3]);
+            bodies.push((format!("cap {}", c.0), cap));
+            bodies.push((format!("octant {}", c.0), octant));
+        }
+        for (name, b) in bodies {
+            let name = format!("{name} cut at {d:e}");
+            assert!((reach(&b) - d).abs() < 1e-14, "{name}: {:e}", reach(&b));
+            bad.extend(asked(&name, &|g| [b.clone(), beside(d - g)]));
         }
     }
     all_right(&bad);

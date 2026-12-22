@@ -1044,6 +1044,7 @@ mod tests {
         let ball = Turn::Ball {
             c: Point3::new(0.0, 0.0, 20.0),
             r: 2.0,
+            arc: None,
         };
         let g = tube_gap(hole(o, 3.0), ball).unwrap();
         assert!(g <= 10.0 - 3.0 - 2.0 + 1e-12, "{g}");
@@ -1161,7 +1162,12 @@ mod tests {
     fn a_circle_s_stretch_maps_between_its_heights() {
         let z = Vec3::Z;
         let frame = scx_num::frame::Frame::new(Point3::ORIGIN, Vec3::Y, Vec3::X).unwrap();
-        let k = Circle::new(frame, scx_num::units::Length::from_mm(2.0)).unwrap();
+        let k = Circle::new(
+            frame,
+            scx_num::units::Length::from_mm(2.0),
+            scx_num::frame::Sense::Forward,
+        )
+        .unwrap();
         for (t0, t1) in [(0.1, 0.6), (0.3, 2.0), (-1.0, 0.4), (2.0, 5.0)] {
             let a = band_of(&k, [t0, t1], z, 1.0);
             let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
