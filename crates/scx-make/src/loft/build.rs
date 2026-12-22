@@ -27,7 +27,8 @@
 //! G1 across it ([`creased_at`], test 4 of the surface check, the pin's
 //! `create_faces_from_surface`, which splits its skin at the knots where it is at most G1). A
 //! knot every section is smooth across in the same way (a circle's quarter joints, in every
-//! circle loft) keeps its wall whole. Each face carries its wall's sources.
+//! circle loft) keeps its wall whole. Each face carries its wall's sources. A wall is cut too
+//! where every section touches one point inside it ([`touches`](super::touches), PF3286).
 //!
 //! **A net that turns back across the sections (#23853, #24630).** Where a face's control
 //! net turns back on itself along or across the sections though the skin runs on (sections
@@ -89,6 +90,7 @@ use super::rails::Crossing;
 use super::section::{Holds, Matched, Placed, Section, Way, matched};
 use super::sheet::returns;
 use super::slab::{ChordEnds, SectionPlane, skinned};
+use super::touches::touches;
 use crate::Made;
 use crate::assembly::Assembly;
 use crate::error::{Defect, MakeError};
@@ -698,6 +700,29 @@ pub(super) struct Cuts {
 }
 
 impl Cuts {
+    /// Cuts each face where every section touches one point inside it ([`touches`]).
+    fn at_touches(
+        &mut self,
+        skin: &NurbsSurface<3>,
+        last: (Point3, Vec3),
+        zone: f64,
+    ) -> Result<(), LoftError> {
+        let faces = self.us.windows(2).zip(&self.of);
+        let (mut us, mut of) = (Vec::new(), Vec::new());
+        for (on, &wall) in faces {
+            let &[lo, hi] = on else { continue };
+            us.push(lo);
+            of.push(wall);
+            for t in touches(skin, last, (lo, hi), zone)? {
+                us.push(t);
+                of.push(wall);
+            }
+        }
+        us.extend(self.us.last());
+        (self.us, self.of) = (us, of);
+        Ok(())
+    }
+
     /// `sources` ([`LoftFaces::sources`], one entry per wall for each section) with one entry
     /// per face: each face names its wall's.
     pub(super) fn sources(&self, sources: &[Vec<Vec<usize>>]) -> Vec<Vec<Vec<usize>>> {
@@ -927,6 +952,10 @@ impl Plan {
         };
         let dom = skin.domain();
         let mut cuts = self.cuts(skin);
+        // The walls pinched to a point where the sections touch (PF3286).
+        if let (Flat::Solid(zone) | Flat::Uncapped(zone), None) = (flat, self.apex) {
+            cuts.at_touches(skin, (last.origin, last.n), zone)?;
+        }
         let refined = refined_across(skin, &cuts.us)?;
         let skin = refined.as_ref().unwrap_or(skin);
         let mut asm = if self.uncapped {
