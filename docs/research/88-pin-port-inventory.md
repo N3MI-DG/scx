@@ -145022,3 +145022,9 @@ and one inside out (which `finish_unoriented` allows) was refused on read with
   encodings; the held body as version 25 reads holding its sides; a bad flag and a missing one
   refused). The record tests' helpers (`as_version`, `current`) and offsets take the flag in;
   the corruption suite's re-finish keeps an unoriented body unoriented.
+- A caller that needs the sides (12-22, after review): `scx_mass::mass` is the first a replayed record meets. It
+  takes no claim on trust: a shell whose estimate contradicts its region is asked for its certified sign, and an
+  inside-out one is refused by name (`MassRefusal::NotOutward`), never measured with the wrong sign. scx-rig
+  `a_reversed_record_is_refused_by_the_mass_and_measured_once_turned` holds it through both encodings and the
+  loader's replay of the record's files: the reversed cube is read, its faces, box and area looked at, its mass and
+  its checked finish refused; turned and finished with the check, it measures 8.
