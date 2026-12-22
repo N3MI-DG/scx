@@ -23,7 +23,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{Join, Thicken, thicken};
-use scx_planar::{Region, Seg2, Segment, SketchPiece};
+use scx_planar::{Polycurve, Region, Seg2, Segment, SketchPiece};
 use scx_surface::Surface;
 
 use super::clip::{self, From, Labels};
@@ -91,28 +91,35 @@ pub(super) fn slab(
     drilled(whole, &holes, &beside, cx)
 }
 
-/// The plane of a flat wall, its z out of the material: a plane's own, or the one a face held as another
-/// surface is proved to lie in. `None` for a wall that is not flat.
-pub(super) fn flat(body: &Brep, face: FaceId, cx: &Cx<'_>) -> Result<Option<Frame>, EmbossError> {
+/// How a wall lies, for text sunk past its edge.
+pub(super) enum Lies {
+    /// In the plane of this frame, its z out of the material.
+    Flat(Frame),
+    /// In that plane, but held as another surface, which this operation may not read as a plane
+    /// ([`Cx::promotes`]).
+    Unread(Frame),
+    /// Not in a plane.
+    Curved,
+}
+
+/// How `face` lies. Of a face held as another surface the plane is the one it is recognized as, proved
+/// within the resolution of every point of the face: a floor at a depth from it is at that depth from
+/// the wall, wherever over the wall, and `z` is square to it, whichever way a net that waves
+/// within the resolution turns at one point.
+pub(super) fn lies(body: &Brep, face: FaceId, cx: &Cx<'_>) -> Result<Lies, EmbossError> {
     let f = body
         .face(face)
         .ok_or_else(|| fail(Stage::Params, EmbossCause::NoFace))?;
-    let (from, z, x) = if let Surface::Plane(p) = f.surface() {
-        let Some(out) = outward(f) else {
-            return Err(fail(Stage::Params, EmbossCause::NoWall));
-        };
-        let on = p.frame();
-        (on.origin(), Vec3::from(on.z()) * out, on.x().as_vec())
-    } else {
-        let found = scx_bodyq::face_sketch_plane(body, face, &mut cx.budget(), cx.stop)
-            .map_err(|e| fail(Stage::Params, EmbossCause::Fit(e)))?;
-        let Some(p) = found else {
-            return Ok(None);
-        };
-        (p.point, p.outward, across(p.outward))
-    };
-    let on = Frame::new(from, z, x).ok_or_else(|| fail(Stage::Params, EmbossCause::Frame))?;
-    Ok(Some(on))
+    if outward(f).is_none() {
+        return Err(fail(Stage::Params, EmbossCause::NoWall));
+    }
+    let on = scx_bodyq::face_plane_within(body, face, &mut cx.budget(), cx.stop)
+        .map_err(|e| fail(Stage::Params, EmbossCause::Fit(e)))?;
+    Ok(match on {
+        None => Lies::Curved,
+        Some(on) if matches!(f.surface(), Surface::Plane(_)) || cx.promotes() => Lies::Flat(on),
+        Some(on) => Lies::Unread(on),
+    })
 }
 
 /// The world axis least along `d`.
@@ -211,22 +218,24 @@ fn outline(
         }
         loops.push(segments);
     }
-    // The outer one is the largest. Read from points of the loops: `Region::new` proves the others
-    // inside it, and refuses where they are not.
-    let size = |l: &[Segment]| {
-        let p: Vec<Point2> = l
-            .iter()
-            .flat_map(|s| (0..8).map(|k| s.point_at(f64::from(k) / 8.0)))
-            .collect();
-        let next = p.iter().cycle().skip(1);
-        let twice: f64 = p.iter().zip(next).map(|(a, b)| a.x * b.y - b.x * a.y).sum();
-        twice.abs()
-    };
-    let (outer, _) = loops
-        .iter()
-        .enumerate()
-        .max_by(|(_, a), (_, b)| size(a).total_cmp(&size(b)))
-        .ok_or_else(|| fail(Stage::Params, EmbossCause::NoFace))?;
+    // The outer one encloses the most: by the area under its own curves, since a thin ring's two differ by
+    // less than a polygon through points of them would. `Region::new` proves the others inside it.
+    let mut outer = (0, f64::NEG_INFINITY);
+    if loops.len() > 1 {
+        for (i, l) in loops.iter().enumerate() {
+            let size = Polycurve::new(l.clone(), cx.doc.resolution())
+                .map_err(|e| fail(Stage::Make, EmbossCause::Make(scx_make::MakeError::from(e))))?
+                .signed_area()
+                .abs();
+            if size > outer.1 {
+                outer = (i, size);
+            }
+        }
+    }
+    if loops.is_empty() {
+        return Err(fail(Stage::Params, EmbossCause::NoFace));
+    }
+    let outer = outer.0;
     let outer = loops.swap_remove(outer);
     Region::new(outer, loops, cx.doc.resolution())
         .map_err(|e| fail(Stage::Make, EmbossCause::Make(scx_make::MakeError::from(e))))
@@ -668,4 +677,45 @@ fn closed(sheet: &Brep, holes: &[Hole], cx: &Cx<'_>) -> Result<Brep, scx_brep::F
         }
     }
     draft.finish(cx.doc).map(|(b, _)| b).map_err(|e| e.cause)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scx_brep::op::PlainCx;
+
+    /// A ring 0.1 wide, 1e4 from the origin, its outer circle in one arc and its inner one in five of
+    /// uneven length: the outer is told from the inner, and the outline is the ring.
+    #[test]
+    fn a_thin_ring_s_outer_circle_is_told_from_its_inner_one() {
+        let doc = scx_brep::Document::default();
+        let mut plain = PlainCx::new();
+        let mut cx = plain.cx(&doc);
+        let c = Point2::new(1e4, -1e4);
+        let at = |turn: f64| {
+            let (s, k) = scx_num::fmath::sin_cos(turn);
+            Point2::new(c.x + 9.9 * k, c.y + 9.9 * s)
+        };
+        let cuts = [0.0, 0.1, 0.7, 2.5, 4.0];
+        let inner: Vec<Segment> = (0..5)
+            .map(|i| Segment::arc(c, at(cuts[i]), at(cuts[(i + 1) % 5]), Sense::Forward))
+            .collect();
+        for above in [true, false] {
+            let outer = vec![Segment::circle(c, 10.0, Sense::Forward)];
+            let region = Region::new(outer, vec![inner.clone()], doc.resolution()).unwrap();
+            let span = scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(5.0));
+            let made = scx_make::extrude(&region, &Frame::WORLD, span, &mut cx).unwrap();
+            // the end cap's outline from above, and the start's from below
+            let (face, on) = if above {
+                (made.faces.end, Frame::WORLD)
+            } else {
+                let down = Frame::new(Point3::new(0.0, 0.0, 0.0), -Vec3::Z, Vec3::X).unwrap();
+                (made.faces.start, down)
+            };
+            let got = outline(&made.body, &BTreeSet::from([face]), &[], &on, &mut cx).unwrap();
+            assert_eq!(got.holes().len(), 1);
+            let want = PI * (100.0 - 9.9 * 9.9);
+            assert!((got.area() - want).abs() < 1e-6, "{} {want}", got.area());
+        }
+    }
 }

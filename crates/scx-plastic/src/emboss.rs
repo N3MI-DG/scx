@@ -64,6 +64,7 @@ mod under;
 pub mod wrap;
 use clip::{From, Labels, traced};
 use footprint::{Placed, Unread};
+use slab::Lies;
 pub use wrap::{
     CylinderEmboss, MAX_WRAP_PROFILES, emboss_cylinder, has_cylinder_emboss_wall,
     infer_cylinder_emboss,
@@ -159,6 +160,12 @@ pub enum EmbossCause {
         /// A point of it.
         at: Option<Point3>,
     },
+    /// Sunk past the wall's edge by a profile (from 1), a flat wall is held as another surface, and the
+    /// operation may not read it as a plane ([`Cx::promotes`]).
+    FlatUnread {
+        /// The profile (from 1).
+        profile: usize,
+    },
     /// An edge that ends sunk text past the wall is not read as an outline on the wall's plane.
     Outline {
         /// The edge.
@@ -181,6 +188,7 @@ impl Caused for EmbossCause {
             | Self::CrossesEdge { .. }
             | Self::Unsettled { .. }
             | Self::Turns { .. }
+            | Self::FlatUnread { .. }
             | Self::Outline { .. } => ErrorKind::Unsupported,
             Self::Fit(e) => e.kind(),
             Self::Deform(e) => wrap::deform_kind(e),
@@ -212,6 +220,7 @@ impl Caused for EmbossCause {
             Self::Fit(e) => e.name(),
             Self::Unsettled { .. } => "unsettled",
             Self::Turns { .. } => "turns",
+            Self::FlatUnread { .. } => "flat_unread",
             Self::Outline { .. } => "outline",
             Self::Sheet(e) => e.name(),
             Self::Offset(e) => e.name(),
@@ -478,10 +487,14 @@ pub fn emboss(
         _ => vec![e.face],
     };
     let slab = slab::slab(body, &wall, e.depth, cx)?;
-    let flat = if e.depth < 0.0 {
-        slab::flat(body, e.face, cx)?
+    let lies = if e.depth < 0.0 {
+        slab::lies(body, e.face, cx)?
     } else {
-        None
+        Lies::Curved
+    };
+    let plane = match &lies {
+        Lies::Flat(on) | Lies::Unread(on) => Some(on),
+        Lies::Curved => None,
     };
 
     if let Surface::Cylinder(c) = face.surface() {
@@ -640,10 +653,17 @@ pub fn emboss(
         // Sunk text takes the material past the wall's edge too, where the next face is not square.
         let mut more = None;
         if e.depth < 0.0 {
-            let leaning = under::leaning(body, flat.as_ref(), &slab, (&piece, &faces), d, zone)
+            let leaning = under::leaning(body, plane, &slab, (&piece, &faces), d, zone)
                 .map_err(|e| fail(Stage::Make, EmbossCause::Fit(e)))?;
             let mut top: BTreeSet<FaceId> = wall.iter().copied().collect();
-            if let Some(on) = &flat {
+            if matches!(lies, Lies::Unread(_)) && !leaning.is_empty() {
+                // The way for a curved wall would carry a rounded edge down with it, below the depth.
+                return Err(fail(
+                    Stage::Params,
+                    EmbossCause::FlatUnread { profile: i + 1 },
+                ));
+            }
+            if let Lies::Flat(on) = &lies {
                 let past =
                     under::falling(body, (&wall, on), &leaning, prism, (i + 1, d, zone), cx)?;
                 if !past.faces.is_empty() {

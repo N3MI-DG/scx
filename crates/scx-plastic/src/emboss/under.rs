@@ -13,10 +13,10 @@
 use core::f64::consts::PI;
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_bodyq::{BodyqError, ConvexAlong, convex_along, face_range_along};
+use scx_bodyq::{BodyqError, Descent, descent_along, face_range_along};
 use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, Region, RegionId};
+use scx_brep::{Brep, Edge, EdgeShape, Face, FaceId, FaceSide, Region, RegionId};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
@@ -188,16 +188,6 @@ fn edge_heights(edge: Edge<'_>, n: Vec3) -> Option<(f64, f64)> {
     Some((least.to_vec().dot(n), farthest.to_vec().dot(n)))
 }
 
-/// Whether `edge` is proved convex along all of it. A side that changes along it, or is not told, is not.
-fn convex(body: &Brep, edge: EdgeId, slack: f64, cx: &Cx<'_>) -> Result<bool, EmbossError> {
-    match convex_along(body, edge, slack, &mut cx.budget(), cx.stop) {
-        Ok(along) => Ok(along == ConvexAlong::Convex),
-        // The heights decide.
-        Err(BodyqError::Unsupported(_)) => Ok(false),
-        Err(e) => Err(fail(Stage::Params, EmbossCause::Fit(e))),
-    }
-}
-
 /// The body with each of its round faces near the profile parted where it turns: along its lowest and
 /// highest lines over the wall, and where its side stands square to the wall. Each part then only falls,
 /// only rises or only turns under. With it, the parts of each face of `leaning`.
@@ -259,7 +249,8 @@ pub(super) struct Falling {
 ///
 /// # Errors
 ///
-/// [`EmbossCause::Turns`] for a face that is not told to fall or to rise and cannot be parted.
+/// [`EmbossCause::Turns`] for a face that is not told to fall or to rise and cannot be parted, and for one
+/// not proved to go down, or not to, from the whole part of the edge the profile reaches.
 pub(super) fn falling(
     body: &Brep,
     (wall, on): (&[FaceId], &Frame),
@@ -331,23 +322,36 @@ pub(super) fn falling(
             let falls = if from_wall || h.lo >= top - tol {
                 // in the wall's plane, or down from it
                 h.hi <= top + tol
-            } else if convex(&body, edge.id(), slack, cx)? {
-                true
             } else {
-                let (lo, hi) = edge_heights(edge, n).ok_or_else(turns)?;
-                let own_rim = || {
-                    face.uses()
-                        .any(|u| u.edge().fins().any(|f| wall.contains(&f.face)))
-                };
-                if h.lo >= lo - tol {
-                    false
-                } else if h.hi <= hi + tol {
-                    true
-                } else if own_rim() {
-                    // met across the line two slopes meet in: the way down it is from the wall
-                    false
-                } else {
-                    return Err(turns());
+                // Down from the edge, square to it, all along the part the profile reaches. The
+                // heights of a sloping edge and of the face beyond it do not say so.
+                let across = descent_along(
+                    &body,
+                    edge.id(),
+                    by,
+                    (n, slack),
+                    reach.as_ref(),
+                    &mut cx.budget(),
+                    cx.stop,
+                );
+                match across {
+                    Ok(Descent::Down) => true,
+                    Ok(Descent::Up | Descent::Clear) => false,
+                    // Level square to the edge there: a plane goes no further down. Any other face
+                    // may yet, and does from a level edge it lies wholly under.
+                    Ok(Descent::Level) if matches!(face.surface(), Surface::Plane(_)) => false,
+                    Ok(Descent::Level) => {
+                        let (lo, hi) = edge_heights(edge, n).ok_or_else(turns)?;
+                        if h.lo >= lo - tol {
+                            false
+                        } else if hi - lo <= tol && h.hi <= hi + tol {
+                            true
+                        } else {
+                            return Err(turns());
+                        }
+                    }
+                    Ok(_) | Err(BodyqError::Unsupported(_)) => return Err(turns()),
+                    Err(e) => return Err(fail(Stage::Params, EmbossCause::Fit(e))),
                 }
             };
             if !falls && from_wall && h.lo < top - tol {

@@ -19,7 +19,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Scope, check};
-use scx_make::{Span, Turn, extrude, revolve};
+use scx_make::{Span, Turn, extrude, polyhedron, revolve};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
@@ -1010,6 +1010,143 @@ fn sunk_text_leaves_the_layer_below() {
     ]);
     sinks(plate.clone(), 36.0, 2.0, f64::INFINITY, 8.75, 2.0);
     sinks(plate, 41.0, 2.0, f64::INFINITY, 8.75, 4.5);
+}
+
+/// The body of t2's control for the way down past a sloping edge: a top at z = 0 for x <= 0 between y = 0
+/// and 2, a slope z = -x from there to the line x = 1 + y, and past that line a triangle that
+/// rises across it, z = x - 2 - 2 y, though it lies wholly under the line's upper end. `split` parts
+/// the triangle along y = 1.
+fn past_a_sloping_edge(split: bool) -> (Brep, FaceId) {
+    let slope = |x: f64| p(x, x - 1.0, -x);
+    let rise = |x: f64, y: f64| p(x, y, x - 2.0 - 2.0 * y);
+    let mut corners = vec![
+        p(-10.0, 0.0, 0.0),
+        p(0.0, 0.0, 0.0),
+        slope(1.0),
+        rise(5.0, 3.5),
+        slope(3.0),
+        p(0.0, 2.0, 0.0),
+        p(-10.0, 2.0, 0.0),
+    ];
+    let foot = |q: Point3| p(q.x, q.y, -10.0);
+    for i in 0..7 {
+        corners.push(foot(corners[i]));
+    }
+    let mut rings: Vec<Vec<usize>> = vec![vec![0, 1, 5, 6], (7..14).rev().collect()];
+    rings.extend((0..7).map(|i| {
+        let next = (i + 1) % 7;
+        vec![i, i + 7, next + 7, next]
+    }));
+    if split {
+        // on the line, and on the triangle's side from (1, 0) to (5, 3.5)
+        corners.extend([slope(2.0), rise(1.0 + 4.0 / 3.5, 1.0)]);
+        rings.extend([vec![1, 2, 14, 4, 5], vec![2, 15, 14], vec![14, 15, 3, 4]]);
+        rings[4] = vec![2, 9, 10, 3, 15];
+    } else {
+        rings.extend([vec![1, 2, 4, 5], vec![2, 3, 4]]);
+    }
+    let made = with_cx(|cx| polyhedron(&corners, &rings, cx)).unwrap();
+    let top = made
+        .body
+        .faces()
+        .find(|f| f.bounding_box().is_some_and(|b| b.min().z > -1e-3))
+        .unwrap()
+        .id();
+    (made.body, top)
+}
+
+/// Text sunk 2.5 over that top, its slope and the start of the triangle: it goes down to its depth as
+/// far as the line, and the triangle, which rises from the line, is left alone.
+#[test]
+fn sunk_text_stops_at_a_sloping_edge_the_next_face_rises_from() {
+    for split in [false, true] {
+        let (body, top) = past_a_sloping_edge(split);
+        let (x0, x1, half) = (-1.0, 2.1, 0.02);
+        let plane = frame(
+            [0.5 * (x0 + x1), 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+        );
+        let letter = rect(x1 - x0, 2.0 * half);
+        let e = Emboss {
+            regions: std::slice::from_ref(&letter),
+            plane,
+            face: top,
+            at: p(-0.5, 1.0, 0.0),
+            depth: -2.5,
+        };
+        let out = with_cx(|cx| emboss(&body, &e, cx)).unwrap();
+        let out = out.body.body();
+        let found = with_cx(|cx| check(out, cx, Scope::Full)).unwrap();
+        assert!(found.is_clean(), "{split}: {found:?}");
+        assert!(!open_at(out, p(2.08, 1.0, -2.2)), "{split}");
+        assert!(open_at(out, p(1.9, 1.0, -2.2)), "{split}");
+        // 2.5 deep under the top, and under the slope to x = 1 + y the integral of 2.5 - x
+        let section = 2.5 + 2.5 * 2.0 - 0.5 * (4.0 + half * half / 3.0);
+        near(volume(&body) - volume(out), 2.0 * half * section, 1e-9);
+    }
+}
+
+/// Part of the block that hangs over a slot, less deep than the text: where the web that carries it is
+/// under the letter, the letter and what is below the slot are one piece of the block, and the text
+/// goes through the slot to its depth. Where the web is beside the letter
+/// (`sunk_text_leaves_the_layer_below`) the block below the slot is another layer, and is left.
+#[test]
+fn sunk_text_goes_on_below_a_slot_whose_web_is_under_it() {
+    let hanging = |web: f64| {
+        lines(&[
+            (45.0, 0.0),
+            (45.0, 8.5),
+            (web, 8.5),
+            (web, 9.0),
+            (39.0, 9.0),
+            (38.0, 10.0),
+        ])
+    };
+    let far = f64::INFINITY;
+    // above the slot 4.5, the web 0.5 high from 34 to 36, and 0.5 below it as far as the chamfer's foot
+    sinks(hanging(36.0), 41.0, 2.0, 39.0, f64::NEG_INFINITY, 8.0);
+    sinks(hanging(33.0), 41.0, 2.0, far, 8.75, 4.5);
+}
+
+/// A block's top held as a net, where the operation may not read a net as the plane it is: a letter on
+/// the top is sunk as ever, one past its rounded edge is refused by name, since the way for a curved
+/// wall would cut below the depth. A stored plane is a plane either way.
+#[test]
+fn a_flat_net_is_not_read_as_a_plane_where_that_is_off() {
+    let mut round = lines(&[(39.0, 0.0), (39.0, 9.0)]);
+    round.push(arc((38.0, 9.0), (39.0, 9.0), (38.0, 10.0), Sense::Forward));
+    let (body, top) = sectioned(round);
+    let twin = nurbs_twin(&body, &[]).unwrap().body;
+    let level = |f: &scx_brep::Face<'_>| {
+        f.bounding_box()
+            .is_some_and(|b| b.min().z > 9.99 && b.min().x < 1e-3)
+    };
+    let twin_top = twin.faces().find(level).unwrap().id();
+    let run = |body: &Brep, face, x: f64, off: bool| {
+        let d = doc();
+        let settings = Settings::new().with_geometry_promotion_disabled(off);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+        let letter = rect(6.0, 4.0);
+        let e = Emboss {
+            regions: std::slice::from_ref(&letter),
+            plane: frame([x, 15.0, 10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            face,
+            at: p(20.0, 15.0, 10.0),
+            depth: -1.0,
+        };
+        emboss(body, &e, &mut cx).map(|out| volume(body) - volume(out.body.body()))
+    };
+    for off in [false, true] {
+        near(run(&twin, twin_top, 30.0, off).unwrap(), 24.0, 1e-6);
+        near(run(&body, top, 37.0, off).unwrap(), 16.0 + PI, 1e-6);
+    }
+    near(run(&twin, twin_top, 37.0, false).unwrap(), 16.0 + PI, 1e-6);
+    assert_eq!(
+        cause(run(&twin, twin_top, 37.0, true)),
+        EmbossCause::FlatUnread { profile: 1 }
+    );
 }
 
 /// A side within the resolution of square over the letter's depth is square, and one just past it is cut

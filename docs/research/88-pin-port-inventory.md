@@ -148387,10 +148387,16 @@ As built (`scx-plastic` `emboss/slab.rs`):
 
 **Text past the wall's edge.** Raised text is cut off square there. Sunk text takes what is under its outline down to its depth, past the edge too (`emboss/under.rs`):
 - A flat wall, one held as a spline too: the slab is the outline of the wall and of the faces that go down from it, seen square to the wall, sunk. On each way out it stops at the first foot, level ledge,
-  rise or opening, or where the side turns under. A round side that turns is parted at its lowest line and where it stands square, with `split_faces`. Another layer of the body is left alone.
+  rise or opening, or where the side turns under. A round side that turns is parted at its lowest line and where it stands square, with `split_faces`.
+- What of the body is under the outline within the depth is cut where it is one piece, there, with the top or a face the text goes down over (`under::on_top`). Another layer of the body, one that
+  joins the top only outside the letter or below its depth, is left alone. A part under an overhang that joins the top by a web under the letter is cut with it, through the gap between them.
+- A flat wall held as a net is read as the plane it is recognized as, every point of it within the resolution of that plane (`scx_bodyq::face_plane_within`): the depth is measured from the plane and square
+  to it, not to the net's normal at one point. With geometry promotion off (PF6194) it is not read so: text that stays on the wall is built, text past a leaning edge is refused, `FlatUnread`, because
+  the way for a curved wall would carry a rounded edge down below the depth.
 - Any other wall: what the body loses when the wall is moved in with its neighbours carried on to it, under the profile, joined to the square slab. Chosen by the wall's surface, up front.
 - Only where a neighbour is not square to the wall within the resolution, over the stretch the letter covers and its whole depth.
-- What decides is proved: faces' heights enclosed, an edge's lowest and highest point (`Curve::ends_along`), a side convex along all of an edge (`convex_along`). Not decided is refused:
+- What decides is proved: faces' heights enclosed, an edge's lowest and highest point (`Curve::ends_along`), and that the next face goes down square to the edge it is met at, over all of the edge the
+  letter's prism reaches (`scx_bodyq::descent_along`): heights alone let through a face that rises from a sloping edge and lies under its upper end (t2's control, 1222mA). Not decided is refused:
   `EmbossCause::Turns`, with the profile, the face and a point of it. That is a cylinder that turns with its axis not in the wall's plane, a sphere or torus that is a trough, a spline side that can be level.
 
 Volume removed by a letter 6 x 4, 2 past the edge. The pin refuses every one of these ("the sketch is not fitting the selected target face").
