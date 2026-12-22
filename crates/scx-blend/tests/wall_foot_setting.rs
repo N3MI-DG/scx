@@ -700,3 +700,39 @@ fn an_oblique_end_s_cut_past_its_edge_is_not_given_back() {
         }
     }
 }
+
+/// Row `PF6714`: what a round stopped on a wall gives back under it does not depend on a second
+/// wall beside it, square to the face or leaning: with and without the wall the takes differ by
+/// the wall's width times `r t - (t sqrt(r^2 - t^2) + r^2 asin(t / r)) / 2`, `t` the round's
+/// contact past the wall's foot. solidcore cuts under the first wall where the second leans
+/// (`bug:round-cuts-under-a-square-wall-beside-a-leaning-one`).
+#[test]
+fn a_wall_is_stopped_on_whatever_stands_beside_it() {
+    let base = block([0.0; 3], [40.0, 30.0, 10.0]);
+    let wall = block([5.0, 1.5, 10.0], [10.0, 8.5, 4.0]);
+    // a wall over x 17..22 from the same line, its front's top at y = `top`
+    let second = |top: f64| {
+        let f = frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let side = polygon(&[[1.5, 10.0], [10.0, 10.0], [10.0, 14.0], [top, 14.0]]);
+        extrude_in(&f, side, vec![], 17.0, 22.0)
+    };
+    for r in [2.0_f64, 3.0] {
+        let t = r - 1.5;
+        let chord = t * (r * r - t * t).sqrt();
+        let back = 10.0 * (r * t - 0.5 * (chord + r * r * scx_num::fmath::asin(t / r)));
+        for top in [1.5, 2.5, 0.8] {
+            let what = format!("round {r} beside a wall to {top}");
+            let one = union(&base, &second(top));
+            let takes = |b: &Brep| {
+                let got = round(b, &[edge_at(b, [16.0, 0.0, 10.0])], r).expect(&what);
+                sound(&what, &got);
+                vol(b) - vol(&got)
+            };
+            let (with, without) = (takes(&union(&one, &wall)), takes(&one));
+            assert!(
+                (without - with - back).abs() < 1e-8,
+                "{what}: {without} less {with} against {back}"
+            );
+        }
+    }
+}

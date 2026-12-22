@@ -127,6 +127,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`cone-rod-ruling-union-drops-the-rod`](#cone-rod-ruling-union-drops-the-rod): a rod lying outside a cone along its ruling, past both of its ends and turned a hair about the ruling, united with the cone, gives the cone alone.
 - [`cone-rod-inside-subtract-uncut`](#cone-rod-inside-subtract-uncut): a cone less a rod lying inside it along its ruling, turned 4.714e-6 about the ruling, comes back uncut.
 - [`cone-rod-inside-subtract-negative`](#cone-rod-inside-subtract-negative): a cone less a rod lying inside it along its ruling, turned a hair about the ruling, gives an invalid body of minus the rod's volume.
+- [`round-cuts-under-a-square-wall-beside-a-leaning-one`](#round-cuts-under-a-square-wall-beside-a-leaning-one): a round that stops on a wall cuts under it once a second wall on the same face leans, even 13 mm away.
 
 **Wrong intersections, projections and sections**
 
@@ -1488,6 +1489,17 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - solidcore (pin 3be001b3ab, fixes on): -1.6400, -4.2149 and -34.0984, `check` invalid: minus the rod's volume (the rod's faces alone, reversed).
 - scx: builds the truth on each, no Full finding (cone 1/0.3/5 and cone 4/-0.5/6 since row `PF3990`, refused `NonManifold` before).
 - Row: none (scx right). Evidence: as [`cone-rod-ruling-union-drops-the-rod`](#cone-rod-ruling-union-drops-the-rod). Seen: pin 3be001b3ab.
+
+### `round-cuts-under-a-square-wall-beside-a-leaning-one`
+
+**A round that stops on a wall standing square on its face cuts under that wall's foot as soon as another wall on the face leans, though the two do not touch.**
+
+- Input: the block 40 x 30 x 10 with a wall A over x 5..15, y 1.5..10, 4 high, and a wall B over x 17..22 (or 28..33), y 1.5..10, 4 high, its front leaning from y 1.5 at the foot to 2.5 (or 0.8) at the top; the edge y 0, z 10 rounded 3 (or 2).
+- Truth: solidcore's own rule is to stop a round on the walls carried on through the face. What A gives back is then `10 (r t - (t sqrt(r^2 - t^2) + r^2 asin(t / r)) / 2)`, `t = r - 1.5`: 1.952483 at 3, 0.105166 at 2, whatever B is. B carried on along its slope gives back 1.094954 at 3, so the round takes `360 (1 - pi / 4) - 1.952483 - 1.094954` = 74.209224.
+- solidcore (784a872481, fixes on, release probe): 76.161708 at 3 and 34.281014 at 2, the same as with B alone; 76.344720 at 3 with B's front leaning out; all pass its check. Of the 15 mm^3 of the block under A's front, x 5..15, y 1.5..3, z 9..10, it keeps 13.047516. With A alone it keeps 15 and takes 75.304178, the truth, and with B square 74.327936, also the truth. With B at 28..33 the round of 2 is refused (`TooLarge`, 1.499).
+- Mechanism (source read): `plan` puts the feet of every wall square to the face, B's two sides and its back with A's four, in one list and asks `loops` to close it. B's three stay open, its front being a leaning foot, so `loops` gives up on all of them and A's closed loop goes with them; as an open run A has no leaning wall, so it is left out there too.
+- scx: A gives back 1.952483 and 0.105166 beside B square or leaning either way. The whole take beside a leaning B is 74.327936 at 3: B is carried on straight down, not along its slope, which is row `PF6627`'s difference and not A's.
+- Row: none for A (scx right). Evidence: scx-blend `tests/wall_foot_setting.rs` `a_wall_is_stopped_on_whatever_stands_beside_it`. Seen: pin 784a872481.
 
 ## Wrong intersections, projections and sections
 
