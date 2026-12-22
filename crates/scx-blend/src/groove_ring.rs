@@ -321,7 +321,7 @@ pub(crate) fn merging(
     cx: &Cx<'_>,
 ) -> Result<Option<Merging>, InsertError> {
     let tol = cx.doc.resolution().approx().mm();
-    let one = one_point(cx.doc);
+    let one = one_point(*cx.doc);
     let round = |c: &crate::Planned| match asks.get(c.ask()) {
         Some(BlendAsk {
             size: crate::size::Size::Radius(r),
@@ -393,7 +393,7 @@ pub(crate) fn merging(
 /// How near two points of a round's rails are one, here as where a round is written into its
 /// faces in the usual way ([`crate::insert::vertex_reach`]): past it that way keeps the wall
 /// between two contacts, within it it does not.
-fn one_point(doc: &scx_brep::Document) -> f64 {
+fn one_point(doc: scx_brep::Document) -> f64 {
     crate::insert::vertex_reach(doc.resolution().approx().mm(), 0.0)
 }
 
@@ -411,7 +411,7 @@ pub(crate) fn meets(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<bool, InsertError> {
-    let (tol, one) = (cx.doc.resolution().approx().mm(), one_point(cx.doc));
+    let (tol, one) = (cx.doc.resolution().approx().mm(), one_point(*cx.doc));
     if !crate::groove_rim::takes(body, plan, tol) {
         return Ok(false);
     }
@@ -514,7 +514,7 @@ fn write_chains(
 ) -> Result<Creased, InsertError> {
     let doc = *cx.doc;
     let tol = doc.resolution().approx().mm();
-    let one = one_point(&doc);
+    let one = one_point(doc);
     let bad = match plan.overflows().first() {
         Some(o) => InsertError::Unrolled {
             overflow: Box::new(*o),
