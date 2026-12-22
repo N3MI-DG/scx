@@ -260,16 +260,19 @@ fn a_short_segment_is_whole_whatever_its_knots() {
                             continue;
                         }
                     };
-                    let mut ends: Vec<[f64; 2]> = Vec::new();
+                    let mut ends: Vec<[[f64; 3]; 2]> = Vec::new();
                     for br in &t.branches {
                         let k = br.curve.knots();
                         let mut x = [k[0], k[k.len() - 1]]
-                            .map(|t| br.curve.point(t, Approach::Above).unwrap()[0]);
-                        x.sort_by(f64::total_cmp);
+                            .map(|t| br.curve.point(t, Approach::Above).unwrap());
+                        x.sort_by(|a, b| a[0].total_cmp(&b[0]));
                         ends.push(x);
                     }
-                    // each end on its edge, to the corrector's quarter coincidence
-                    let whole = matches!(ends[..], [[x, y]] if x.abs() < 2.5e-6 && (y - long).abs() < 2.5e-6);
+                    // each end on its edge and on the line, to the corrector's quarter coincidence
+                    let at = |q: [f64; 3], x: f64| {
+                        [q[0] - x, q[1], q[2]].iter().all(|d| d.abs() < 2.5e-6)
+                    };
+                    let whole = matches!(ends[..], [[a, b]] if at(a, 0.0) && at(b, long));
                     if !(whole && t.touches.is_empty() && t.nodes.is_empty()) {
                         let (n, m) = (t.touches.len(), t.nodes.len());
                         wrong.push(format!("{case}: arcs {ends:?}, touches {n}, nodes {m}"));
