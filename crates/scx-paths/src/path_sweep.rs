@@ -1088,7 +1088,9 @@ fn lofted(
             .collect::<Result<Vec<_>, PathSweepCause>>()?;
         Ok(cx
             .metered(budget, |cx| {
-                loft(&sections, &Loft::new().with_corners(creases.to_vec()), cx)
+                // The sweep judges its folds itself, and a marked one keeps them (PF3287).
+                let how = Loft::new().with_corners(creases.to_vec()).with_folds();
+                loft(&sections, &how, cx)
             })?
             .body)
     };

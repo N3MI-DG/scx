@@ -339,6 +339,93 @@ fn a_loft_between_circles_touching_the_hinge_is_cut_at_the_touch() {
     }
 }
 
+/// A 20 x 10 rectangle on XY and one like it on XY turned 45 degrees about the line `y = g`
+/// (PF3287). At `g = 0` they share a side and the loft is the wedge `20 * 1/2 * 100 sin 45`.
+/// With the second's side inside the first the ruled wall between the two sides lies on the
+/// bottom cap: refused by name, where the pin builds a body its own check fails
+/// (`bug:loft-folds-back-on-its-cap`). Before the
+/// near side the wall runs on from the cap outside it, and the loft is a solid. The second
+/// section's corners are `(y, z) = (g, 0)` and `(g + 5 sqrt 2, 5 sqrt 2)`, the first's `(0, 0)`
+/// and `(10, 0)`, so the section across x is the triangle `(g, 0)`, `(10, 0)`, `(g + 5 sqrt 2, 5 sqrt 2)`.
+#[test]
+fn a_loft_whose_wall_lies_back_on_its_cap_is_refused() {
+    let side = || super::rect([0.0, 0.0], [20.0, 10.0]);
+    let pair = |g: f64| {
+        let (s, c) = (PI / 4.0).sin_cos();
+        let turned = frame([0.0, g, 0.0], [0.0, -s, c], [1.0, 0.0, 0.0]);
+        let sections = [
+            Section::new(super::xy(), side()),
+            Section::new(turned, side()),
+        ];
+        with_cx(|cx| loft(&sections, &Loft::new(), cx))
+    };
+    let r = 50.0_f64.sqrt();
+    for g in [0.0, -1.0, -5.0] {
+        let b = pair(g).unwrap().body;
+        clean(&b, "wedge");
+        let ring = [[g, 0.0], [10.0, 0.0], [g + r, r]];
+        let twice: f64 = (0..3)
+            .map(|i| {
+                let ([a, b], [c, d]) = (ring[i], ring[(i + 1) % 3]);
+                a * d - b * c
+            })
+            .sum();
+        let want = 10.0 * twice;
+        assert!(
+            rel(volume(&b), want) < 1e-9,
+            "{g}: {} vs {want}",
+            volume(&b)
+        );
+    }
+    for g in [2e-5, 1.0, 5.0] {
+        let e = pair(g).err();
+        assert!(
+            matches!(
+                e,
+                Some(scx_make::MakeError::Loft(
+                    scx_make::loft::LoftError::Refused(scx_make::loft::LoftRefusal::BackOnCap {
+                        section: 1,
+                        end: 0
+                    })
+                ))
+            ),
+            "{g}: {e:?}"
+        );
+    }
+}
+
+/// Three 20 x 10 rectangles, the first two sharing a side (0 and 45 degrees about it), the
+/// third's off it by `z` (PF3287): the skin through them leaves the shared side and comes back
+/// to it before it goes on to the third, so its wall there lies on itself. Refused by name; the
+/// pin builds it (`bug:loft-folds-back-on-its-cap`).
+#[test]
+fn a_loft_of_three_sections_of_which_two_share_a_side_is_refused() {
+    for z in [1.0, 20.0] {
+        for third in [PI / 3.0, PI / 2.0] {
+            let side = || super::rect([0.0, 0.0], [20.0, 10.0]);
+            let (s, c) = third.sin_cos();
+            let off = frame([0.0, -z, 0.0], [0.0, -s, c], [1.0, 0.0, 0.0]);
+            let sections = [
+                Section::new(super::xy(), side()),
+                Section::new(tilted(PI / 4.0), side()),
+                Section::new(off, side()),
+            ];
+            let e = with_cx(|cx| loft(&sections, &Loft::new(), cx)).err();
+            assert!(
+                matches!(
+                    e,
+                    Some(scx_make::MakeError::Loft(
+                        scx_make::loft::LoftError::Refused(
+                            scx_make::loft::LoftRefusal::SectionsMeet { .. }
+                        )
+                    ))
+                ),
+                "{z}, {third}: {e:?}"
+            );
+        }
+    }
+}
+
 /// Whether `e` is an edge of both caps of `m` (PF3059: a collapsed wall's pick carries there).
 fn on_both_caps(m: &scx_make::Made<scx_make::loft::LoftFaces>, e: scx_brep::EdgeId) -> bool {
     [m.faces.start, m.faces.end].iter().all(|cap| {

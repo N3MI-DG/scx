@@ -464,7 +464,7 @@ fn cross(
 
 /// Whether `p`, a point of the plane of normal `n` that holds the closed curve `c`, is proved to
 /// be inside `c` and farther than `zone` from it. `false` is no answer.
-fn inside(c: &NurbsCurve<3>, p: Point3, n: Vec3, zone: f64) -> bool {
+pub(super) fn inside(c: &NurbsCurve<3>, p: Point3, n: Vec3, zone: f64) -> bool {
     p.is_finite()
         && winding(c, p, n, zone, HALVINGS).is_some_and(|w| w.abs() > core::f64::consts::PI)
 }

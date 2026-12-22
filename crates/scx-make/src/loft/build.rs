@@ -85,6 +85,7 @@ use super::grid::{
     Cap, Cells, Flat, Grid, Points, cap_face, finish_solid, met_columns, snapped_met,
 };
 use super::leave::{self, Leave, LimitedSwell, Swell};
+use super::lies_back::lies_back;
 use super::nurbs;
 use super::rails::Crossing;
 use super::section::{Holds, Matched, Placed, Section, Way, matched};
@@ -197,6 +198,8 @@ pub struct Loft {
     pub connectors: Vec<Vec<SectionPoint>>,
     /// The sections the walls turn a corner at ([`Loft::with_corners`]).
     pub corners: Vec<usize>,
+    /// Whether its walls may fold through themselves ([`Loft::with_folds`]).
+    pub folds: bool,
 }
 
 impl Loft {
@@ -208,6 +211,7 @@ impl Loft {
             swell: Swell::AsAsked,
             connectors: Vec::new(),
             corners: Vec::new(),
+            folds: false,
         }
     }
 
@@ -260,6 +264,17 @@ impl Loft {
     #[must_use]
     pub fn with_corners(self, corners: Vec<usize>) -> Self {
         Self { corners, ..self }
+    }
+
+    /// With walls that may fold through themselves or lie on a cap: for a sweep that is asked
+    /// for with its folds, or has judged them itself. Any other solid loft whose sections show
+    /// such a wall is refused ([`LoftRefusal::BackOnCap`], [`LoftRefusal::SectionsMeet`]).
+    #[must_use]
+    pub fn with_folds(self) -> Self {
+        Self {
+            folds: true,
+            ..self
+        }
     }
 }
 
@@ -523,6 +538,9 @@ fn loft_within(
         Ok(plan)
     };
     let plan = planned(Way::Step, cx, budget)?;
+    if !(plan.uncapped || how.folds) {
+        lies_back(&plan, doc.resolution().zone().mm())?;
+    }
     if let Some(made) = super::flat::flat(&plan, cx)? {
         return Ok(made);
     }
