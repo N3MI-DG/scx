@@ -3564,3 +3564,70 @@ fn a_closed_polyline_that_turns_the_profile_is_skinned() {
     let length = 30.0 + 10.0 * scx_num::vector3d::sqrt(3.0);
     near(volume(&b), length, 1e-3, "polyline tube");
 }
+
+/// PF6916: round a smooth closed path the pin's stations (Sample) are as uneven as along an open
+/// one, a few long chords on a straight beside many short ones on a bend, and one skin through
+/// them strayed from the sweep by 3.0e-3 (1.1e-5 of the volume). It is cut where the pin's
+/// straight and curved runs meet, a wall a side for each, as the pin cuts it. A stadium of
+/// cubics, two straights of 3 between half turns of radius 5: 16 walls whether it starts where a
+/// straight does or in its middle, where nothing is cut. One skin all round in Prove. Square to
+/// the path, so each body is its area times the path's length, a bore's taken off.
+#[test]
+fn a_skin_round_a_smooth_closed_path_is_cut_where_its_runs_meet() {
+    let rho = 5.0_f64;
+    let h = 4.0 / 3.0 * fmath::tan(PI / 8.0) * rho;
+    let cubic = |c: [Point3; 4]| SpaceBezier::cubic(c).unwrap();
+    let line = |a: Point3, b: Point3| {
+        let d = (b - a) * (1.0 / 3.0);
+        cubic([a, a + d, a + d * 2.0, b])
+    };
+    let quarter = |c: Point3, a: Vec3, b: Vec3| {
+        let (from, to) = (c + a * rho, c + b * rho);
+        cubic([from, from + b * h, to + a * h, to])
+    };
+    let (x, y) = (Vec3::X, Vec3::Y);
+    let (c0, c1) = (p3(0.0, rho, 0.0), p3(3.0, rho, 0.0));
+    let bends = [
+        quarter(c1, -y, x),
+        quarter(c1, x, y),
+        line(p3(3.0, 2.0 * rho, 0.0), p3(0.0, 2.0 * rho, 0.0)),
+        quarter(c0, y, -x),
+        quarter(c0, -x, -y),
+    ];
+    let (a, m, b) = (p3(0.0, 0.0, 0.0), p3(1.5, 0.0, 0.0), p3(3.0, 0.0, 0.0));
+    let whole: Vec<_> = core::iter::once(line(a, b)).chain(bends).collect();
+    let halved: Vec<_> = core::iter::once(line(m, b))
+        .chain(bends)
+        .chain([line(a, m)])
+        .collect();
+    let bore = Segment::circle(Point2::new(0.0, 0.0), 0.5, Sense::Reversed);
+    let bored = Region::new(square(1.2), vec![vec![bore]], doc().resolution()).unwrap();
+    let plain = Region::new(square(1.2), Vec::new(), doc().resolution()).unwrap();
+    for (spans, start, what) in [(whole, a, "from a joint"), (halved, m, "from a middle")] {
+        let path = segs(spans);
+        let plane = Frame::new(start, x, y).unwrap();
+        let length = polyline_length(&path);
+        for (region, area, curves) in [(&plain, 5.76, 4), (&bored, 5.76 - 0.25 * PI, 5)] {
+            for (proofs, runs) in [(Proofs::Prove, 1), (Proofs::Sample, 4)] {
+                let what = format!("{what}, {curves} curves, {proofs:?}");
+                let d = doc();
+                let settings = Settings::new().with_proofs(proofs);
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+                let body = sweep_point_path(
+                    region,
+                    &plane,
+                    &path,
+                    &PathFrame::Shaped(Shape::PLAIN),
+                    &mut cx,
+                    &mut Budget::unlimited(),
+                )
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                .body;
+                assert_eq!(body.faces().count(), curves * runs, "{what}");
+                full(&body, &what);
+                near(volume(&body), area * length, 1e-6, &what);
+            }
+        }
+    }
+}
