@@ -148074,5 +148074,5 @@ was a net: a void's edge lying in the skin from the shared corner was found on p
 Not covered (PF6988): a rim's contact from a shared vertex on curved nets.
 
 Tests: `shells_touch.rs` (an edge on the skin and one leaving it from a shared corner, planes and nets; bowed faces). Sampled: none. Retries: none.
-Cost of one Full check (instructions, release): the void from a shared corner on planes 17.5 M before both rows, 11.8 M after; with every face a net
-990 M before, 1077 M after.
+Cost of one Full check (instructions, release, before and after both rows): the void from a shared corner on planes 17.9 M and 13.5 M; with every
+face a net 689 M and 800 M (+16%); a block and a cavity of nets, no change.
