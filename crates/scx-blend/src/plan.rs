@@ -1458,6 +1458,9 @@ fn end_cut(body: &Brep, run: &Run, v: VertexId, rims: &crate::closed::Rims<'_>) 
 /// through `f`'s own corner, [`end_face_corner`]), and the kept rail must meet `f` on the
 /// traced interval ([`crate::runout::cut_on_trace`]).
 ///
+/// A piece whose kept rail left its face there too is whole by that: it is a free end's (row
+/// `PF953`), which the march ends only once both rails are off, and is not judged here.
+///
 /// # Errors
 ///
 /// [`TraceError::RollOn`] where it is not: at the seam the rail left across where that is
@@ -1475,6 +1478,11 @@ fn cut_short(
     stop: &Stop,
 ) -> Result<(), TraceError> {
     let (v, end) = (s.at.vertex, s.at.end);
+    let kept = 1 - s.at.rail;
+    let kept_end = piece.ends().get(kept).and_then(|e| e.get(end)).copied();
+    if matches!(kept_end, Some(TraceEnd::Boundary { .. })) {
+        return Ok(());
+    }
     let refused = |boundary, face| TraceError::RollOn {
         edge: piece.edge(),
         boundary,
@@ -1493,7 +1501,7 @@ fn cut_short(
             refused(s.boundary, s.at.onto)
         });
     }
-    if crate::runout::cut_on_trace(body, piece, 1 - s.at.rail, (f, v, end), tol, budget, stop)? {
+    if crate::runout::cut_on_trace(body, piece, kept, (f, v, end), tol, budget, stop)? {
         Ok(())
     } else {
         Err(refused(s.boundary, s.at.onto))

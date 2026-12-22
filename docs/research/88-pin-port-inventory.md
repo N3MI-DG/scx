@@ -141822,6 +141822,8 @@ The pin tests of #28689, #31095, #31628, #31102 and #30923 run on scx.
   face on the traced interval (`runout::cut_on_trace`). Otherwise the plan refuses `RollOn`: at a
   second smooth seam crossed before the end, else at the first. The pin refuses the tests' cases
   too (a faceted foot at r 1.2, 1.5 and 2; a post on the corner at r 1.4 and 2).
+  A piece both of whose rails left their faces at that end is a free end's (row PF953), whole by the
+  march, and is not judged (the slanted strips of `tangent_rollover.rs`).
 - Open from #31095: `seam_pieces::off_short_pieces` (a closed B-spline's own seam) compares a
   piece with the round's radius only, without the pin's corner factor `cot(a / 2)`
   (`within_corner_reach`). A cylinder's seam has no vertex in scx, so its cases do not need it.
