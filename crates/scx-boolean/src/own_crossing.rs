@@ -558,8 +558,8 @@ struct Walls<'a> {
 
 impl<'a> Walls<'a> {
     /// The walls of the faces `f`, where their axes are parallel to rounding, and a seam of one
-    /// stands within `widest` of the other or their lens, measured square to the walls or to a
-    /// chamfer past one's rim, is no thicker than it.
+    /// stands within `widest` of the other or their lens is no thicker than it, both measured
+    /// square to the walls or to a chamfer past either's rim, the nearer.
     fn of(
         ops: Operands<'a>,
         walls: [&'a Cylinder; 2],
@@ -585,26 +585,26 @@ impl<'a> Walls<'a> {
             return Ok(None);
         }
         let thin = thickness(ca, cb);
-        let near = |f: &Face<'_>, across: &Cylinder| {
+        // A point `d` inside a cone's rim, in the rim's plane, is `d` times the cosine of the cone's
+        // half angle from it; a round starts along the wall, no nearer than it. So the lens, and
+        // the corner a seam ends in, are measured to the steepest chamfer past either wall's rim.
+        let lean_of = |body: &Brep, f: &Face<'_>| {
             f.uses()
-                .any(|u| seam_gap(u.edge(), across).is_some_and(|g| g <= widest + slack))
-        };
-        // A point of the rim's plane `thin` inside a cone's rim is that times the cosine of the
-        // cone's half angle from it; a round starts along the wall, no nearer than it.
-        let sloped = |body: &Brep, f: &Face<'_>| {
-            f.uses().map(scx_brep::Use::edge).any(|e| {
-                past(body, e, f.id()).iter().any(|g| {
-                    matches!(g.surface(), Surface::Cone(c)
-                        if thin * fmath::cos(c.half_angle()).abs() <= widest + slack)
+                .map(scx_brep::Use::edge)
+                .flat_map(|e| past(body, e, f.id()))
+                .filter_map(|g| match g.surface() {
+                    Surface::Cone(c) => Some(fmath::cos(c.half_angle()).abs()),
+                    _ => None,
                 })
-            })
+                .fold(1.0, f64::min)
         };
-        if thin > widest + slack
-            && !near(&f[0], cb)
-            && !near(&f[1], ca)
-            && !sloped(ops.a, &f[0])
-            && !sloped(ops.b, &f[1])
-        {
+        let lean = lean_of(ops.a, &f[0]).min(lean_of(ops.b, &f[1]));
+        let near = |gap: f64| gap * lean <= widest + slack;
+        let seam_near = |f: &Face<'_>, across: &Cylinder| {
+            f.uses()
+                .any(|u| seam_gap(u.edge(), across).is_some_and(near))
+        };
+        if !near(thin) && !seam_near(&f[0], cb) && !seam_near(&f[1], ca) {
             return Ok(None);
         }
         budget.charge(scan(ops))?;

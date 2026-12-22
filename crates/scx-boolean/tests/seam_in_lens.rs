@@ -434,15 +434,26 @@ fn a_cap_s_frame_changes_nothing() {
 /// A rod ending in a cone from its rim up, sunk into a plain one that ends flat at that rim: a
 /// chamfer of 45 degrees, and a flat one. The cone comes nearer the other rod's rim than the wall does
 /// (`depth / sqrt 2`, and a tenth of the depth), and meets it only where the two rims cross: every
-/// operation keeps the lens of the walls, whichever rod is first and wherever the seams stand.
+/// operation keeps the lens of the walls, whichever rod is first, wherever the seams stand and
+/// wherever the other ends lie. Sunk 2e-5 with the plain rod's seam in the lens, that rod's corner is past
+/// the resolution from the wall and within it of the 45 degree cone.
 #[test]
 fn a_chamfered_rod_shares_the_same_lens() {
     let doc = Document::default();
     let mut bad = Vec::new();
     for (top, rise) in [(4.0, 1.0), (2.0, 0.3)] {
         for depth in [1e-5, 1.2e-5, 1.4e-5, 2e-5] {
-            for turns in [[1.0, 1.0], [0.0, 1.0], [1.0, 1e-3], [1e-3, -5e-4]] {
-                let (p, q) = rods(depth, [5.0; 2], turns, [-30.0; 2], [60.0; 2]);
+            for (turns, (z, h)) in [
+                [1.0, 1.0],
+                [0.0, 1.0],
+                [1.0, 1e-3],
+                [1e-3, -5e-4],
+                [6e-4, -1.2e-3],
+            ]
+            .into_iter()
+            .flat_map(|t| [(-30.0, 60.0), (-10.0, 20.0), (-50.0, 80.0)].map(|span| (t, span)))
+            {
+                let (p, q) = rods(depth, [5.0; 2], turns, [-30.0, z], [60.0, h]);
                 let frame = Frame::new(
                     Point3::new(p.x, 0.0, p.z + p.h),
                     Vec3::new(0.0, 0.0, 1.0),
@@ -462,13 +473,13 @@ fn a_chamfered_rod_shares_the_same_lens() {
                 // the frustum: pi h (R^2 + R r + r^2) / 3
                 let frustum =
                     core::f64::consts::PI * rise * (p.r * p.r + p.r * top + top * top) / 3.0;
-                let lens = shared_area(p, q) * p.h;
+                let lens = shared_area(p, q) * p.h.min(h);
                 let (a, b) = ((&a, p.volume() + frustum), (&b, q.volume()));
                 for op in [BooleanOp::Union, BooleanOp::Intersect, BooleanOp::Subtract] {
                     for (order, two) in [("ab", [a, b]), ("ba", [b, a])] {
                         if let Some(why) = off_by(two, lens, op) {
                             bad.push(format!(
-                                "cone to {top} {depth:e} {turns:?} {op:?} {order}: {why}"
+                                "cone to {top} {depth:e} {turns:?} {h} {op:?} {order}: {why}"
                             ));
                         }
                     }
