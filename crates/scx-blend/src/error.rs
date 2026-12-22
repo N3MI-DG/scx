@@ -216,15 +216,17 @@ pub enum TraceError {
         /// The largest size that fits, millimetres.
         fits: f64,
     },
-    /// The chord of a chamfer held from the edge crosses the section of `face` at `t` short of its
-    /// foot there: the face falls away from the edge and rises again, and the chord to a foot
-    /// past the valley leaves the body and comes back into it (row `PF6641`,
-    /// [`scx_surface::blend::Blend::chord_crosses`]). No chamfer of that size is there.
+    /// The chord of a chamfer held from the edge is not clear of the section of `face` at `t`
+    /// short of its foot: as a rule the face falls away from the edge and rises again, and the
+    /// chord to a foot past the valley leaves the body and comes back into it (row `PF6641`,
+    /// [`scx_surface::blend::Blend::chord_crosses`]). Read at samples of the section: a chord that
+    /// only touches it, or runs too near it to be told apart, is refused too.
     ChordCrosses {
         /// The edge.
         edge: EdgeId,
-        /// The face crossed.
-        face: FaceId,
+        /// The face not cleared: the one rolled off where the chord meets the section before its
+        /// seam. `None` where that face is not known.
+        face: Option<FaceId>,
         /// The spine parameter.
         t: f64,
     },
@@ -739,9 +741,9 @@ impl fmt::Display for TraceError {
             ),
             Self::ChordCrosses { t, .. } => write!(
                 f,
-                "at t = {t} along the edge the chamfer's flat would come out through one of its \
-                 own faces before it reaches its far side on it: the face falls away and rises \
-                 again within the size asked"
+                "at t = {t} along the edge the chamfer's flat is not clear of one of its own \
+                 faces before it reaches its far side: read at samples, it crosses that face, \
+                 touches it, or runs too near it to be told apart"
             ),
             Self::Stalled { t, step, .. } => write!(
                 f,
@@ -1061,11 +1063,13 @@ impl scx_brep::Located for TraceError {
             Self::NoFoot { edge, face }
             | Self::StartsOutside { edge, face }
             | Self::TooTight { edge, face, .. }
-            | Self::ChordCrosses { edge, face, .. }
             | Self::OffsetCollapses { edge, face, .. }
             | Self::StandsStill { edge, face }
             | Self::AtSeam { edge, face }
             | Self::NoCrossing { edge, face } => [edge.loci(), face.loci()].concat(),
+            Self::ChordCrosses { edge, face, .. } => {
+                [edge.loci(), face.map_or_else(Vec::new, |f| f.loci())].concat()
+            }
             Self::RegionUnproved { face }
             | Self::Procedural { face }
             | Self::Extended { face, .. }

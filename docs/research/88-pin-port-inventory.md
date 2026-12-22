@@ -143404,6 +143404,11 @@ A chamfer held from the edge whose chord crosses one of its own faces' sections 
   between each two; at the foot the slope decides. Over a seam the two legs are read in turn. Asked at every knot of a
   run beside its own edge (`trace::chord_clear`); past the edge's end the next link's run is asked.
 - `section_arc`'s walk (`walk_section`) and `led_arc`'s seam point (`seam_point`) are shared, their arithmetic as before.
+- The caller's budget and stop go through the walk and through the inversion of a seam's point: a spent budget or a
+  stop comes out as itself (`ChordError`), not as a section with no answer. The length's own inversion (`led_arc`)
+  still runs on a budget of its own: the station solver above it takes neither.
+- The leg not cleared is named (`ChordCrossing`): before the seam it is on the face rolled off, not the one the foot is
+  on. The text says the read is sampled, and that a chord touching the face or too near it to tell is refused too.
 - Control: the quartic top of `tests/rim_curved_away.rs`. By sections traced apart from the kernel the chord leaves the
   foot along the top's tangent at 8.2663: 8.2 builds at its sections' volume, 8.3 is refused.
 - sampled: `Owed::ChamferAlong` (pending), as the length: a crossing between two knots, or between two nodes where the

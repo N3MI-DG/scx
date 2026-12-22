@@ -119,7 +119,7 @@ fn causes() -> Vec<(TraceError, ErrorKind)> {
         (
             TraceError::ChordCrosses {
                 edge: e,
-                face: f,
+                face: Some(f),
                 t: 0.5,
             },
             ErrorKind::Refused,

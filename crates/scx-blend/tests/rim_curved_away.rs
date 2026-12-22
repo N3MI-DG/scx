@@ -178,7 +178,10 @@ fn a_chamfer_whose_chord_comes_out_of_its_own_top_is_refused() {
             let Err(InsertError::Plan(PlanError::Trace { cause, .. })) = &got else {
                 panic!("{d} {proofs:?}: {got:?}");
             };
-            let TraceError::ChordCrosses { face, .. } = cause else {
+            let TraceError::ChordCrosses {
+                face: Some(face), ..
+            } = cause
+            else {
                 panic!("{d} {proofs:?}: {cause:?}");
             };
             let top = body.face(*face).unwrap().surface();
