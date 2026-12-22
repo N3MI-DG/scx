@@ -147216,3 +147216,21 @@ is without the sampled knots' change, the fourth with it:
 - Open (PF7040): a taper is refused (`Seam`) at a closing corner next to an ellipse arc held as one, since only a circle's arc has rows to be
   cut there (`arc_rows`). The pin builds these, leaning in and out, with tangent and with round corners. An arc given as conics is cut.
   solidcore bugs: none.
+## PF6889 as built (2026-12-22): a seam or a pole in the lens of two balls
+
+Two balls of radius 5 sunk 1e-5 into each other cross in one circle of radius 7.1e-3. Inside it each is within 1e-5 of the other, so a
+seam there was read as touching the other ball at the middle and lying on it to both sides: a lens with an edge of four fins, or a
+refusal. A pole there was read as a corner on the other ball.
+- **First wrong decision.** The surface against curve reader gave the seam's dip into the other ball as one tangent hit. Everything after
+  it followed from that.
+- **The rule** (`scx_boolean::ball_ring`). A ball is smooth across its seam and at its poles, so either is on the other ball only where the two
+  balls' circle is. A seam that dips is given its two crossings with the other ball, where that circle crosses the seam's plane by
+  more than the reach and the two circles' centres stand on opposite sides of their chord; between them the arc is inside the ball, by the
+  form of the two circles. A pole farther than the reach from the circle is not on the other ball, and two balls' poles facing
+  each other in the lens are two corners.
+- Asked only of two spheres whose lens, or crescent, is no thinner than the reach. A thinner one is a touch, as before.
+- **Exactly at the resolution** two poles that face each other are two corners 1e-5 apart. The common part's volume and contract are right,
+  and the Full check names the two (`VerticesWithinCoincidence`), where it leaves edges at the same distance undecided.
+- **Tests.** `crates/scx-boolean/tests/close_balls.rs`: `a_seam_or_a_pole_in_the_lens_of_two_balls_lies_on_neither` (five placings of each ball,
+  three depths, volume by the closed form, contract, Full).
+- sampled: none. retries: none. No pin function was ported.
