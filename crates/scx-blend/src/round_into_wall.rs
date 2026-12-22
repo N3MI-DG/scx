@@ -154,6 +154,8 @@ pub(crate) struct WallColumn {
     /// judged contact ([`Reached`]) is matched against.
     face: FaceId,
     feet: Vec<EdgeId>,
+    /// The walls of the run whose feet end a picked edge.
+    ends: Vec<EndWall>,
     /// A wall not ruled along the face's normal, carried on as its own solid: the column
     /// is then the box below and above together (`outer`, over `[-above, below]`)
     /// intersected with that solid (row PF5612, coordinator ruling 12-19, t2's 1218zzCB).
@@ -172,6 +174,64 @@ struct Leaning {
     /// Whether the walls' material is their half-spaces' common part, not their union (the
     /// pin's `convex`).
     convex: bool,
+}
+
+/// A wall whose foot ends a picked edge. It ends the blend in either wall-foot setting: past the
+/// edge's end, what lies on its material's side is given back, as far as the box reaches (the
+/// blend runs on there with the wall gone, along an edge that was not picked). Beside the edge it
+/// is given back within the run's own walls alone, for past them the wall is not there (rows
+/// PF6714, PF6516, PF6587).
+#[derive(Debug, Clone)]
+struct EndWall {
+    /// The region of the face within which the wall's material lies.
+    outline: Vec<Segment>,
+    /// The wall's plane where it leans, as [`Leaning::walls`].
+    plane: Option<(Point3, Vec3)>,
+    /// The picked edge, its end on the wall, and its unit direction out of it there.
+    pick: EdgeId,
+    beyond: (Point3, Vec3),
+}
+
+impl EndWall {
+    /// The wall across the foot `g`, that ends the edge `pick`; `None` where the two share no
+    /// vertex.
+    fn new(
+        body: &Brep,
+        g: EdgeId,
+        pick: EdgeId,
+        outline: Vec<Segment>,
+        plane: Option<(Point3, Vec3)>,
+    ) -> Option<Self> {
+        let of_foot = ends(body, g)?;
+        let v = ends(body, pick)?
+            .into_iter()
+            .find(|v| of_foot.contains(v))?;
+        Some(Self {
+            outline,
+            plane,
+            pick,
+            beyond: (body.vertex(v)?.point(), -leaving(body, pick, v)?),
+        })
+    }
+
+    /// The wall's material within `column`, all of it or `past` the edge's end alone.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop.
+    fn solid(
+        &self,
+        column: &WallColumn,
+        past: bool,
+        cx: &mut Cx<'_>,
+    ) -> Result<Option<Brep>, InsertError> {
+        let beyond = past.then_some(self.beyond);
+        let walls = Leaning {
+            walls: self.plane.into_iter().chain(beyond).collect(),
+            convex: true,
+        };
+        leaning_solid(column, &self.outline, &walls, cx)
+    }
 }
 
 /// A wall whose foot a column carries on as the wall's own solid (row PF5612): a cone, over
@@ -1037,7 +1097,7 @@ fn leaning_walls(
     ))
 }
 
-/// The column above the face of a run of leaning walls: the box `outer` from the face to
+/// The column above the face of a run of leaning walls: the region `outline` from the face to
 /// `above` in, cut to the walls' material. `None` where a prism or a Boolean gives nothing.
 ///
 /// # Errors
@@ -1045,12 +1105,13 @@ fn leaning_walls(
 /// A spent budget or a stop.
 fn leaning_solid(
     column: &WallColumn,
+    outline: &[Segment],
     leaning: &Leaning,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Brep>, InsertError> {
     let Some(slab) = prism(
         &column.frame,
-        column.outer.clone(),
+        outline.to_vec(),
         Vec::new(),
         [-column.above, 0.0],
         cx,
@@ -1384,6 +1445,7 @@ fn plan(
                     tolerance,
                     face: f,
                     feet: vec![g],
+                    ends: Vec::new(),
                     carried: Some(c),
                     leaning: None,
                 });
@@ -1444,6 +1506,17 @@ fn plan(
                     }
                     Some(_) => continue,
                 };
+                let mut ends = Vec::new();
+                for (&g, &wall) in feet.iter().zip(&walls.walls) {
+                    for &q in &on_face {
+                        if [false, true]
+                            .map(|ahead| beside(&uses, q, ahead))
+                            .contains(&Some(g))
+                        {
+                            ends.extend(EndWall::new(body, g, q, rect.clone(), Some(wall)));
+                        }
+                    }
+                }
                 leant.extend(&feet);
                 let column = WallColumn {
                     frame,
@@ -1455,6 +1528,7 @@ fn plan(
                     tolerance,
                     face: f,
                     feet,
+                    ends,
                     carried: None,
                     leaning: Some(walls),
                 };
@@ -1660,6 +1734,7 @@ fn plan(
                         tolerance,
                         face: f,
                         feet: run,
+                        ends: Vec::new(),
                         carried: None,
                         leaning: None,
                     },
@@ -2831,7 +2906,7 @@ pub(crate) fn blend_into_walls(
         cuts = Some(then(cuts, cut.changes, &cut.body));
         without = cut.body;
         let above = match &column.leaning {
-            Some(leaning) => leaning_solid(column, leaning, cx)?,
+            Some(leaning) => leaning_solid(column, &column.outer, leaning, cx)?,
             None => prism(
                 &column.frame,
                 column.outer.clone(),
@@ -2845,15 +2920,56 @@ pub(crate) fn blend_into_walls(
         };
         // under [`WallFoot::CutUnder`] the part's material within the column below the face
         // is not given back: the blend cuts under the wall's foot, the wall standing whole
-        // over it (row PF5612, Brett D69; PF5590's prototype)
+        // over it (row PF5612, Brett D69; PF5590's prototype), but that of a wall that ends a
+        // picked edge ([`EndWall`]), given back in either setting. Each with its region and the
+        // one pick it is for, where that is not every pick the column protects
+        let mut returns: Vec<(&[Segment], Brep, Option<EdgeId>)> = Vec::new();
+        let alone = column.feet.len() == 1;
         if opts.wall_foot == WallFoot::Stop {
-            let Some(at) = Boxed::of_outline(&column.frame, &column.outer, [-column.above, 0.0])
-            else {
+            returns.push((&column.outer, above.clone(), None));
+        }
+        for end in &column.ends {
+            if opts.wall_foot == WallFoot::CutUnder {
+                let Some(wall) = end.solid(column, false, cx)? else {
+                    return Ok(None);
+                };
+                let within = if alone {
+                    wall
+                } else {
+                    match op(&wall, &above, BooleanOp::Intersect, cx)? {
+                        Some(done) => done.body,
+                        None => return Ok(None),
+                    }
+                };
+                returns.push((&end.outline, within, None));
+            }
+            if !alone {
+                let Some(past) = end.solid(column, true, cx)? else {
+                    return Ok(None);
+                };
+                returns.push((&end.outline, past, Some(end.pick)));
+            }
+        }
+        for (outline, solid, own) in returns {
+            if solid.faces().len() == 0 {
+                continue;
+            }
+            let Some(at) = Boxed::of_outline(&column.frame, outline, [-column.above, 0.0]) else {
                 return Ok(None);
             };
-            let Some(returned) =
-                less_others(above.clone(), &at, &others, &protected, tolerance, cx)?
-            else {
+            let split = own.map(|own| {
+                let of = |want: bool| -> Vec<Boxed> {
+                    let mine = cut_bands.iter().zip(&picked);
+                    mine.filter(|&(_, &e)| (e == own) == want)
+                        .map(|(b, _)| *b)
+                        .collect()
+                };
+                (of(true), of(false))
+            });
+            let (protected, others) = split
+                .as_ref()
+                .map_or((&protected, &others), |(p, o)| (p, o));
+            let Some(returned) = less_others(solid, &at, others, protected, tolerance, cx)? else {
                 return Ok(None);
             };
             // the other bands may take the whole column: nothing of it is given back
