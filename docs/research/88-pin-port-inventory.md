@@ -141816,3 +141816,21 @@ SolidCraft's `cad_geom::{path, chord_step, lean_geom}` at the pin 784a872481 ont
 - sampled: `next_station` probes the path eight times a step and `runs_square_to` reads it at the
   caller's places, both as the pin does; plain readings, recorded on no entity, so nothing is owed.
   retries: none. slow-downs: none.
+
+
+## PF5070 as built (second part, 12-22): cad-geom slice S4, `arc_fit` (research 107)
+
+SolidCraft's `cad_geom::arc_fit` at the pin 784a872481, whole, as `scx_paths::arc_fit`:
+`arc_leaving`, `biarc`, `corner_setback` and `fit_arcs`, over `PathSeg` and `UnitVec3`.
+
+- The fit's bound is the pin's: Bernstein coefficients of the span in each arc's frame, over the
+  whole stretch, in doubles with the pin's rounding allowance (2^-40 of the terms). It is a bound,
+  not a sampling, so nothing is owed; it is not outward rounded as `scx_planar::fit` is.
+- `leaving` keeps the pin's 1e-9 mm for the first control point that is another point; scx's
+  `Vec3::normalized` alone would read a direction from a rounding of 1e-12.
+- Shared: `split_at` and the homogeneous point of `space_path`, `scx_nurbs::bezier::binomial`.
+- Ledger: the 24 `cad_geom::arc_fit::*` keys flipped from APP.
+- tests: scx-paths `arc_fit.rs` and the module's own `the_proof_refuses_an_arc_that_is_off`: every
+  pin test of the module.
+- sampled: none. retries: none (a stretch no pieces follow is halved, the pin's subdivision).
+  slow-downs: none.

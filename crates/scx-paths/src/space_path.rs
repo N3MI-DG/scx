@@ -67,7 +67,7 @@ impl ArcTable {
 }
 
 /// A homogeneous point `(x w, y w, z w, w)`.
-type H = [f64; 4];
+pub(crate) type H = [f64; 4];
 
 fn h_zip(a: H, b: H, f: impl Fn(f64, f64) -> f64) -> H {
     let mut out = [0.0; 4];
@@ -489,7 +489,7 @@ pub const MAX_SPAN_CHORDS: usize = 512;
 
 /// The homogeneous control points `c` split at `x`: the part before and the part after
 /// (de Casteljau).
-fn split_at(c: &[H], x: f64) -> (Vec<H>, Vec<H>) {
+pub(crate) fn split_at(c: &[H], x: f64) -> (Vec<H>, Vec<H>) {
     let mut w = c.to_vec();
     let n = w.len();
     let (mut before, mut after) = (Vec::with_capacity(n), Vec::with_capacity(n));

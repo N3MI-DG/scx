@@ -12,6 +12,7 @@
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+mod arc_fit;
 mod bend;
 mod chord_step;
 mod error;
@@ -25,6 +26,7 @@ mod point_path;
 mod project;
 mod space_path;
 
+pub use arc_fit::{MIN_ARC_TURN, arc_leaving, biarc, corner_setback, fit_arcs};
 pub use chord_step::{
     BISECTIONS, ChordCopy, ChordRun, ChordStepError, MAX_REACH_STEPS, PROBES_PER_STEP,
     chord_copies, next_station,
