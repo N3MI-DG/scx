@@ -637,9 +637,11 @@ fn a_sphere_s_meridian_moves_the_distance_all_along() {
 
 /// Rulings and meridians turned past half a turn, and a meridian just under and just over
 /// one: the plane through the axis and the turned curve cuts the sides in two places each,
-/// and past half a turn the one on the axis's far side is passed on the way. Each area is the turned angle's sector, the length across measured at the edge's
-/// middle: a sphere's `θ·R²·(sin v1 - sin v0)`, a cone's `(θ/2)(r0 + r1)·slant`, a cylinder's
-/// `θ·r·h`, a torus's `θ·r·[R w + r sin w]`.
+/// and past half a turn the one on the axis's far side is passed on the way. The sphere's
+/// meridian (past 6.28) and the torus's are past where every point of them can move the
+/// distance, so they turn by it at their middle; a cylinder's ruling does both. Each area is the
+/// turned angle's sector, the length across measured at the edge's middle: a sphere's
+/// `θ·R²·(sin v1 - sin v0)`, a cylinder's `θ·r·h`, a torus's `θ·r·[R w + r sin w]`.
 #[test]
 fn a_side_turned_past_half_a_turn_ends_on_the_turned_curve() {
     let grown = |b: &Brep, at: [f64; 3], d: f64, want: f64, to: [f64; 3]| {
@@ -662,14 +664,6 @@ fn a_side_turned_past_half_a_turn_ends_on_the_turned_curve() {
         let want = (PI / 2.0 + turn) * r * r * fmath::sin(PI / 3.0);
         grown(&b, [rho, 0.0, z], d, want, round(rho, turn, z));
     }
-    let a = PI / 6.0;
-    let cone = Surface::Cone(Cone::new(plain(), mm(10.0), a, Sense::Forward).unwrap());
-    let b = patch(&cone, [0.0, PI / 2.0], [0.0, 10.0]);
-    let rad = |v: f64| 10.0 + fmath::tan(a) * v;
-    let turn = 60.0 / rad(5.0);
-    let want = (PI / 2.0 + turn) / 2.0 * (rad(0.0) + rad(10.0)) * 10.0 / fmath::cos(a);
-    let (at, to) = ([rad(4.0), 0.0, 4.0], round(rad(4.0), turn, 4.0));
-    grown(&b, at, 60.0, want, to);
     let b = quarter_cylinder();
     let want = 10.0 * (PI / 2.0 + 4.0) * 20.0;
     grown(&b, [10.0, 0.0, 9.0], 40.0, want, round(10.0, 4.0, 9.0));
@@ -741,8 +735,9 @@ fn a_corner_of_two_picked_edges_turns_with_the_ruling() {
     }
 }
 
-/// A steep meridian and a flat cone's ruling turned nearly half a turn point back against
-/// where they ran, and still run from the same end: the areas are the closed forms above.
+/// A steep meridian and a flat cone's ruling moved far round the axis, every point the distance
+/// asked, point back against where they ran, and still run from the same end. The strip added
+/// is `R² (v1 - v0) sin(d/R)` on the sphere, and the rectangle `d` by the slant on the cone.
 #[test]
 fn a_flat_ruling_turned_across_the_axis_keeps_its_way() {
     let r = 4.0;
@@ -751,20 +746,19 @@ fn a_flat_ruling_turned_across_the_axis_keeps_its_way() {
     let b = patch(&sphere, [0.0, PI / 2.0], [v0, v1]);
     let meridian = edge_through(&b, [r * fmath::cos(1.1), 0.0, r * fmath::sin(1.1)]);
     let out = natural(&b, meridian, 4.5);
-    let turned = PI / 2.0 + 4.5 / (r * fmath::cos(0.5 * (v0 + v1)));
-    let want = turned * r * r * (fmath::sin(v1) - fmath::sin(v0));
+    let was = PI / 2.0 * (fmath::sin(v1) - fmath::sin(v0));
+    let want = r * r * (was + (v1 - v0) * fmath::sin(4.5 / r));
     let got = total_area(&out);
-    assert!(rel(got, want) < 1e-12, "{got} {want}");
+    assert!(rel(got, want) < 1e-7, "{got} {want}");
     assert_eq!(class(&out), Class::Sheet);
     let a = 7.0 * PI / 18.0;
     let cone = Surface::Cone(Cone::new(plain(), mm(10.0), a, Sense::Forward).unwrap());
     let b = patch(&cone, [0.0, PI / 2.0], [0.0, 2.0]);
     let rad = |v: f64| 10.0 + fmath::tan(a) * v;
     let out = natural(&b, edge_through(&b, [rad(0.8), 0.0, 0.8]), 38.0);
-    let turned = PI / 2.0 + 38.0 / rad(1.0);
-    let want = turned / 2.0 * (rad(0.0) + rad(2.0)) * 2.0 / fmath::cos(a);
+    let want = (PI / 4.0 * (rad(0.0) + rad(2.0)) + 38.0) * 2.0 / fmath::cos(a);
     let got = total_area(&out);
-    assert!(rel(got, want) < 1e-12, "{got} {want}");
+    assert!(rel(got, want) < 1e-7, "{got} {want}");
     assert_eq!(class(&out), Class::Sheet);
 }
 

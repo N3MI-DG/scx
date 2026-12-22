@@ -1009,19 +1009,18 @@ fn a_slanted_trimmed_top_extended_past_its_fold_is_refused() {
 }
 
 /// PF4939 (the pin's `trim_extend::curved::trimmed`, on its probe): the slanted top extended
-/// 1250, as an up-to search's first try reaches (50 times the body's size). The pin grows the
-/// half cylinder by three times the distance across each side, round its axis no more than a
-/// quarter of the half turn it leaves open (so to the angles -pi/4 and 5 pi/4); the geodesics
-/// from the top's middle run up the cylinder at a slant and out of that box long before 1250,
-/// so the extension is refused as too far (SolidCraft's "leaves the surface", which an up-to
-/// search halves), not as an offset that cannot be built.
+/// 1250, as an up-to search's first try reaches (50 times the body's size). The geodesics from
+/// the top's middle run up the cylinder at a slant and round it into the face's other side long
+/// before 1250, so the extension is refused for the face lapping itself, not as an offset that
+/// cannot be built. The pin stops at a quarter of the half turn left open and says "leaves the
+/// surface".
 #[test]
-fn a_slanted_trimmed_top_extended_far_past_its_cylinders_turn_is_too_far() {
+fn a_slanted_trimmed_top_extended_far_past_its_cylinders_turn_laps_itself() {
     let cut = slanted_half_cylinder();
     let e = edge_through(&cut, [0.0, 10.0, 10.0]);
     let err = run(&cut, &[e], 1250.0).unwrap_err();
     assert!(
-        matches!(refusal(err.clone()), ExtendRefusal::TooFar(x) if x == e),
+        matches!(refusal(err.clone()), ExtendRefusal::Laps(_)),
         "{err:?}"
     );
 }
