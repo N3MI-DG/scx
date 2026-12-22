@@ -14,6 +14,7 @@ use crate::space::start_and_sweep;
 use crate::tokens::{Group, Value};
 
 /// The result of reading one entity record.
+#[allow(clippy::large_enum_variant)] // one value a record, moved once into the drawing
 pub(crate) enum Outcome {
     /// Geometry, with the plane's height and thickness (world, see [`crate::Entity`]) and the
     /// normal.
