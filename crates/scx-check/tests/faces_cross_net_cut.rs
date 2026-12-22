@@ -43,7 +43,18 @@ fn line(d: &mut Draft, a: VertexId, b: VertexId) -> EdgeId {
     edge(d, along, [0.0, 1.0], [a, b])
 }
 
-/// The floor `z = 0` and over it two slopes of a triangular tube along y, from `y = -1` to 1,
+/// The tube's section, its ridge first. The far corners set the tolerance a stated period closes
+/// to, `1e-8 (1 + 100)`; the slopes beside the ridge stay a unit long.
+const SECTION: [[f64; 2]; N] = [
+    [0.0, 0.0],
+    [1.0, 1.0],
+    [100.0, 100.0],
+    [-100.0, 100.0],
+    [-1.0, 1.0],
+];
+const N: usize = 5;
+
+/// The floor `z = 0` and over it two slopes of a tube along y, from `y = -1` to 1,
 /// meeting in a ridge at `x = 0`: its first row at `z = first`, the row a turn on at `last` where
 /// the net is cut along the ridge, `first` alone where it is cut at the next corner (`moved`).
 /// `swap` turns the net's directions over.
@@ -68,17 +79,18 @@ fn ridge([first, last]: [f64; 2], moved: bool, swap: bool) -> Brep {
 
     let cut = usize::from(moved);
     let section = |i: usize| {
-        let [x, z] = [[0.0, first], [1.0, 1.0], [-1.0, 1.0]][(i + cut) % 3];
-        [x, if i == 3 && !moved { last } else { z }]
+        let [x, z] = SECTION[(i + cut) % N];
+        let z = if x == 0.0 { first } else { z };
+        [x, if i == N && !moved { last } else { z }]
     };
     // `turns` of the section as a net, straight between its corners.
     let net = |turns: usize| {
-        let rows: Vec<[f64; 2]> = (0..=3 * turns)
-            .map(|i| section(if i <= 3 { i } else { i - 3 }))
+        let rows: Vec<[f64; 2]> = (0..=N * turns)
+            .map(|i| section(if i <= N { i } else { i - N }))
             .collect();
         let mut knots = vec![0.0];
-        knots.extend((0..=3 * turns).map(|i| i as f64));
-        knots.push(3.0 * turns as f64);
+        knots.extend((0..=N * turns).map(|i| i as f64));
+        knots.push((N * turns) as f64);
         let round = KnotVector::new(1, knots).unwrap();
         let along = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
         let n = rows.len();
@@ -102,7 +114,7 @@ fn ridge([first, last]: [f64; 2], moved: bool, swap: bool) -> Brep {
         (ParamAxis::U, ParamAxis::V)
     };
     // The face: half a slope either side of the ridge, over the cut where it is there.
-    let at = 3.0 - cut as f64;
+    let at = (N - cut) as f64;
     let (t0, t1) = (at - 0.5, at + 0.5);
     let two = net(2);
     let [c0, c1] = [0.0, 1.0].map(|y| Curve::Nurbs(Arc::new(two.iso(along, y).unwrap())));
@@ -159,26 +171,39 @@ fn crossings(b: &Brep) -> usize {
     f.list.len()
 }
 
-#[test]
-fn a_ridge_through_a_floor_crosses_it_wherever_its_net_is_cut() {
-    for rows in [[-1e-9, 1e-8], [-4e-9, 4e-9], [-1e-9, -1e-9], [-1e-3, -1e-3]] {
+/// The rows whose count of crossings is not `want`, over either cut and either way round.
+fn others(rows: &[[f64; 2]], want: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    for &at in rows {
         for swap in [false, true] {
             for moved in [true, false] {
-                let got = crossings(&ridge(rows, moved, swap));
-                assert_eq!(got, 1, "{rows:?}, moved {moved}, swap {swap}");
+                let got = crossings(&ridge(at, moved, swap));
+                if got != want {
+                    out.push(format!("{at:?} moved {moved} swap {swap}: {got}"));
+                }
             }
         }
     }
+    out
+}
+
+#[test]
+fn a_ridge_through_a_floor_crosses_it_wherever_its_net_is_cut() {
+    let rows = [
+        [-1e-13, 1e-6],
+        [-1e-12, 1e-6],
+        [-3e-12, 1e-6],
+        [-1e-9, 1e-6],
+        [-1e-9, -1e-9],
+        [-1e-3, -1e-3],
+    ];
+    let wrong = others(&rows, 1);
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]
 fn a_ridge_above_the_floor_is_clean_wherever_its_net_is_cut() {
-    for rows in [[1e-9, 1e-8], [1e-8, 1e-9], [1e-3, 1e-3]] {
-        for swap in [false, true] {
-            for moved in [true, false] {
-                let got = crossings(&ridge(rows, moved, swap));
-                assert_eq!(got, 0, "{rows:?}, moved {moved}, swap {swap}");
-            }
-        }
-    }
+    let rows = [[1e-12, 1e-6], [1e-6, 1e-12], [1e-3, 1e-3]];
+    let wrong = others(&rows, 0);
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
