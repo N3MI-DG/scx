@@ -6671,6 +6671,31 @@ fn pairs<'o>(
                 }
                 _ => crate::tangent_along::Contact::TANGENT,
             };
+            // a cone's round (row PF6586): proved from its definition, not its net's rows
+            if let (Surface::Cone(cone), crate::Fact::TangentAlong { order: 1, .. }) = (plane, fact)
+            {
+                let round = match side {
+                    Side::A => face_a,
+                    Side::B => face_b,
+                };
+                let refused =
+                    || BooleanError::Unsupported(BooleanUnsupported::TangentFact { fact });
+                match crate::tangent_ball::meets_along(cone, round.surface(), reach, proofs) {
+                    crate::tangent_ball::Contact::Proved => {}
+                    // the net's own debt, as its face records it: none recorded, none taken
+                    crate::tangent_ball::Contact::Estimated => {
+                        match round.accuracy().map(|r| r.basis) {
+                            Some(Basis::Sampled { owed }) => out.sampled.push(([fa, fb], owed)),
+                            Some(b) if b.decided().is_some() || b.deferred().is_some() => {
+                                out.decided.push(([fa, fb], b));
+                            }
+                            _ => return Err(refused()),
+                        }
+                    }
+                    crate::tangent_ball::Contact::NoProof => return Err(refused()),
+                }
+                continue;
+            }
             match crate::tangent_along::meets_along(plane, net, uv, reach, contact) {
                 crate::tangent_along::Tangent::Proved { .. } => continue,
                 // No outcome of the check refutes the fact (PF2753): unsupported, not false.

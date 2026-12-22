@@ -91,6 +91,7 @@ mod split_faces;
 pub mod stop;
 mod strip_crossing;
 mod tangent_along;
+mod tangent_ball;
 mod trim;
 mod trim_dropped;
 mod twin_faces;

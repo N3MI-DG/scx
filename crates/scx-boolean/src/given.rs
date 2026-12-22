@@ -170,10 +170,13 @@ impl Fact {
     /// uv box, at the least reach the Boolean can read for the pair (the resolution's, with
     /// no accuracy). Proved here, it is proved there, whose reach is at least that. Lets a
     /// caller state a contact only where it holds, so that a contact whose proof fails is
-    /// traced as with no fact instead of refused (row PF5204). False for any other fact, or
-    /// faces that are not a plane and a NURBS net.
+    /// traced as with no fact instead of refused (row PF5204). A round's
+    /// contact with its cone (row PF6586) holds under `proofs`: from a net's sampled distance
+    /// but under [`Proofs::Prove`](scx_num::Proofs::Prove), the Boolean's result then owing the
+    /// proof. False for any other fact, or faces that are neither a plane and a NURBS net nor
+    /// a cone and a round.
     #[must_use]
-    pub fn proved_alone(&self, own: &Brep, other: &Brep) -> bool {
+    pub fn proved_alone(&self, own: &Brep, other: &Brep, proofs: scx_num::Proofs) -> bool {
         let (own_face, face, contact) = match *self {
             Self::TangentAlong {
                 own: o,
@@ -189,11 +192,7 @@ impl Fact {
         let (Some(net), Some(plane)) = (own.face(own_face), other.face(face)) else {
             return false;
         };
-        let Some(uv) = net.uv_box() else {
-            return false;
-        };
         let res = own.resolution();
-        let (read, _) = read_as(net.surface(), &uv, res.zone().mm());
         let reach = scx_num::tol::coincidence_reach_3d(
             res,
             scx_num::units::Accuracy::ZERO,
@@ -201,6 +200,24 @@ impl Fact {
             0.0,
         )
         .mm();
+        if let (scx_surface::Surface::Cone(cone), Self::TangentAlong { order: 1, .. }) =
+            (plane.surface(), self)
+        {
+            return match crate::tangent_ball::meets_along(cone, net.surface(), reach, proofs) {
+                crate::tangent_ball::Contact::Proved => true,
+                // the Boolean owes what the face records of its net, so it must record it
+                crate::tangent_ball::Contact::Estimated => net.accuracy().is_some_and(|r| {
+                    r.basis.owed().is_some()
+                        || r.basis.decided().is_some()
+                        || r.basis.deferred().is_some()
+                }),
+                crate::tangent_ball::Contact::NoProof => false,
+            };
+        }
+        let Some(uv) = net.uv_box() else {
+            return false;
+        };
+        let (read, _) = read_as(net.surface(), &uv, res.zone().mm());
         matches!(
             crate::tangent_along::meets_along(plane.surface(), &read, &uv, reach, contact),
             crate::tangent_along::Tangent::Proved { .. }

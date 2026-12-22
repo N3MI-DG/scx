@@ -174,6 +174,7 @@ use scx_brep::{
 use scx_curve::{Circle, Curve, Line};
 use scx_local::LocalError;
 use scx_make::{MakeError, Span, Turn, extrude, polyhedron, revolve};
+use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -1879,7 +1880,14 @@ fn united(
 /// does not prove is traced as before, never refused. A chord crosses its supports, and a
 /// conic's net is not known to keep its third row off: neither is stated, and their pairs
 /// are traced as before.
-fn tangent_facts(body: &Brep, r: &Round, w: &Brep, round: FaceId, at: &Brep) -> Incidences {
+fn tangent_facts(
+    body: &Brep,
+    r: &Round,
+    w: &Brep,
+    round: FaceId,
+    at: &Brep,
+    proofs: Proofs,
+) -> Incidences {
     let Some(face) = w.face(round) else {
         return Incidences::NONE;
     };
@@ -1915,7 +1923,7 @@ fn tangent_facts(body: &Brep, r: &Round, w: &Brep, round: FaceId, at: &Brep) -> 
         // a chord crosses its supports; a conic's third row is not known off them
         _ => return Incidences::NONE,
     };
-    let stated = |fact: Fact| !checked || fact.proved_alone(w, at);
+    let stated = |fact: Fact| !checked || fact.proved_alone(w, at, proofs);
     let zone = at.resolution().zone().mm();
     let mut facts = Vec::new();
     for support in r.faces {
@@ -2055,11 +2063,16 @@ fn take(
         // 2, 4, 9, 11; quadratic 2, 6, 11 1.41x) with the crossing facts; the rest is the
         // region's net (`to_nurbs`, about 27%), the block's edges against the round (about
         // 20%), the balls' fold proofs (about 17%) and the transverse pairs.
+        let proofs = cx.settings.proofs;
         let facts: Incidences = tool
             .rounds()
             .filter_map(|(round, k)| {
                 let r = rounds.get(k)?;
-                Some(tangent_facts(body, r, w, round, &at).facts().to_vec())
+                Some(
+                    tangent_facts(body, r, w, round, &at, proofs)
+                        .facts()
+                        .to_vec(),
+                )
             })
             .flatten()
             .collect();

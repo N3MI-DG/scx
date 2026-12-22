@@ -73,6 +73,7 @@ mod closing_on_a_seam;
 mod concave_rim_cliff;
 mod cone_chamfer;
 mod cone_rim_beside_seam;
+mod cone_touch_look;
 mod cone_wall;
 mod conic_root_round;
 mod consumed;
