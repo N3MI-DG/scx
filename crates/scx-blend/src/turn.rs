@@ -6407,14 +6407,14 @@ mod held_tests {
     use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2};
     use std::sync::Arc;
 
-    use scx_curve::{Circle, Curve, Curve2};
+    use scx_curve::{Circle, Curve, Curve2, Line};
     use scx_num::budget::{Budget, Stop};
     use scx_num::extent1d::Extent1d;
     use scx_num::fmath;
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::{Length, Resolution};
     use scx_num::vector3d::{Point3, Vec3};
-    use scx_nurbs::KnotVector;
+    use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_nurbs_surface::{Net, NurbsSurface};
     use scx_surface::Surface;
 
@@ -6451,71 +6451,118 @@ mod held_tests {
         )
     }
 
-    fn held(net: &Surface, curve: &Curve, over: Extent1d) -> (Curve2, Option<Length>) {
+    /// How far the closed form of `curve` on `net` says it stands, in mm; nothing is zero.
+    fn held(net: &Surface, curve: &Curve, over: Extent1d) -> (Curve2, f64) {
         let (res, stop) = (Resolution::DEFAULT, Stop::new());
-        super::held_on_net(net, curve, over, res, &mut Budget::unlimited(), &stop).unwrap()
+        let (pc, off) =
+            super::held_on_net(net, curve, over, res, &mut Budget::unlimited(), &stop).unwrap();
+        (pc, off.map_or(0.0, Length::mm))
+    }
+
+    /// Where the fixtures stand along x: the lifts are along z, so none of them changes with it.
+    const PLACES: [f64; 6] = [0.0, 40.0, 1e3, 1e6, 1e8, 1e9];
+
+    /// The most a coordinate near `x` is rounded by where a net stores it, three times over for
+    /// a point's.
+    fn stored(x: f64) -> f64 {
+        3.0 * f64::EPSILON * x
     }
 
     /// The row's arc turned about the chord of the edge's shares its feet and stands off it
-    /// between them, `r (1 - 1/sqrt 2) sin a` up at the middle. The angle line is still its
-    /// pcurve, and comes with a bound of all of that; with no turn it comes with none.
+    /// between them, `r (1 - 1/sqrt 2) sin a` up at the middle, wherever the two lie. The angle
+    /// line is still its pcurve, and comes with a bound of all of that; with no turn the bound
+    /// is rounding.
     #[test]
     fn a_row_turned_about_its_feet_says_how_far_it_stands() {
-        for (x, r) in [(0.0, 1.0), (40.0, 2.0), (1000.0, 3.0)] {
+        for (x, r) in PLACES.iter().flat_map(|&x| [1.0, 2.0, 3.0].map(|r| (x, r))) {
             let (curve, over) = quarter(x, r);
             let (pc, off) = held(&turned(x, r, 0.0), &curve, over);
             assert!(matches!(pc, Curve2::AngleLine(_)), "{pc:?}");
-            assert_eq!(off, None, "the circle itself at {x}");
+            let rounding = 1e-12 * r + 4.0 * stored(x);
+            assert!(off <= rounding, "the circle itself at {x}: {off}");
             for a in [5e-6 / r, 5e-8, 5e-10] {
                 let net = turned(x, r, a);
                 let (pc, off) = held(&net, &curve, over);
                 assert!(matches!(pc, Curve2::AngleLine(_)), "{pc:?}");
-                let off = off.expect("the row is not the circle").mm();
                 let up = r * (1.0 - FRAC_1_SQRT_2) * fmath::sin(a);
+                assert!(up <= off, "{x} {r} {a}: {off} under {up}");
+                // the bound is of the control points' differences, over the least weights
+                assert!(off <= 4.0 * up + rounding, "{x} {r} {a}: {off} for {up}");
                 let seen = (0..=256)
                     .map(|k| {
                         let t = over.max() * f64::from(k) / 256.0;
-                        (net.point(pc.point(t)) - curve.point(t)).length()
+                        let d = net.point(pc.point(t)) - curve.point(t);
+                        // across x alone, where the place rounds nothing
+                        (d.y * d.y + d.z * d.z).sqrt()
                     })
                     .fold(0.0, f64::max);
-                // the evaluation's rounding at x
-                let eps = 1e-15 * (1.0 + x);
-                assert!((seen - up).abs() <= 4.0 * eps, "{x} {a}: {seen} not {up}");
                 assert!(
-                    up <= off && seen <= off + 4.0 * eps,
-                    "{x} {a}: {off} under {up}"
+                    (seen - up).abs() <= 1e-14 * r,
+                    "{x} {r} {a}: {seen} not {up}"
                 );
-                // the bound is of the control points' differences, over the least weights
-                assert!(
-                    off <= 4.0 * up + 1e-13 * (1.0 + x),
-                    "{x} {a}: {off} for {up}"
-                );
+            }
+        }
+    }
+
+    /// A line's and a spline's closed forms on a net say it too: the row is the parabola through
+    /// the edge's ends that rises `h / 2` between them.
+    #[test]
+    fn a_row_bent_between_a_straight_edge_s_ends_says_how_far_it_stands() {
+        let quadratic = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        for x in PLACES {
+            let row = |h: f64| [[x, 0.0, 0.0], [x, 0.5, h], [x, 1.0, 0.0]];
+            let from = Point3::new(x, 0.0, 0.0);
+            let edges = [
+                Curve::Line(Line::new(from, Vec3::new(0.0, 1.0, 0.0)).unwrap()),
+                Curve::Nurbs(Arc::new(
+                    NurbsCurve::new(quadratic(), row(0.0).to_vec(), None).unwrap(),
+                )),
+            ];
+            let over = Extent1d::new(0.0, 1.0).unwrap();
+            for (curve, h) in edges
+                .iter()
+                .flat_map(|c| [2e-6, 2e-8, 2e-10].map(|h| (c, h)))
+            {
+                let points = [0.0, 1.0].map(|z| row(h).map(|p| [p[0], p[1], p[2] + z]));
+                let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+                let points = Net::new(2, 3, points.concat()).unwrap();
+                let net = NurbsSurface::new(u, quadratic(), points, None).unwrap();
+                let (pc, off) = held(&Surface::Nurbs(Arc::new(net)), curve, over);
+                assert!(matches!(pc, Curve2::Line(_)), "{pc:?}");
+                let up = 0.5 * h;
+                assert!(up <= off, "{x} {h}: {off} under {up}");
+                // the search ends within this much of the distance
+                let width = scx_surface::NEAR * Resolution::DEFAULT.approx().mm();
+                assert!(off <= up + width + 1e-12, "{x} {h}: {off} for {up}");
             }
         }
     }
 
     /// The edge two such faces share records the larger of their distances whichever comes
-    /// first, though their feet are the same and both pcurves are closed forms.
+    /// first, though their feet are the same and both pcurves are closed forms, and wherever
+    /// they lie.
     #[test]
     fn two_rows_on_one_pair_of_feet_record_the_larger_distance_in_either_order() {
-        let (curve, over) = quarter(0.0, 1.0);
-        let far = |a: f64| {
-            held(&turned(0.0, 1.0, a), &curve, over)
-                .1
-                .map_or(0.0, Length::mm)
-        };
-        let [small, large] = [far(1e-6), far(5e-6)];
-        assert!(0.0 < small && small < large, "{small} {large}");
-        let id = scx_brep::EdgeId::from_raw(0);
-        for pair in [[small, large], [large, small]] {
-            let mut stood = Vec::new();
-            for off in pair {
-                crate::insert::stand(&mut stood, id, off);
+        for (x, turns) in PLACES
+            .iter()
+            .flat_map(|&x| [[1e-6, 5e-6], [1e-10, 5e-10]].map(|t| (x, t)))
+        {
+            let (curve, over) = quarter(x, 1.0);
+            let [small, large] = turns.map(|a| {
+                let off = held(&turned(x, 1.0, a), &curve, over).1;
+                let up = (1.0 - FRAC_1_SQRT_2) * fmath::sin(a);
+                assert!(up <= off, "{x} {a}: {off} under {up}");
+                off
+            });
+            let id = scx_brep::EdgeId::from_raw(0);
+            for pair in [[small, large], [large, small]] {
+                let mut stood = Vec::new();
+                for off in pair {
+                    crate::insert::stand(&mut stood, id, off);
+                }
+                assert_eq!(stood, [(id, small.max(large))]);
             }
-            assert_eq!(stood, [(id, large)]);
         }
-        let truth = (1.0 - FRAC_1_SQRT_2) * fmath::sin(5e-6);
-        assert!(large >= truth, "{large} under {truth}");
     }
 }
 
