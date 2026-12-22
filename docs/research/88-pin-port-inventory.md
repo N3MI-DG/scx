@@ -144282,3 +144282,44 @@ The whole check of the hull of two circles ended in 17 s in place and not in 30 
 - Pin: none to compare; its check asks no pair of faces.
 - Test: `faces_cross_resting_corner.rs`, two mirrored ruled panels given by their control points.
 - sampled: none. retries: none. slow-downs: none found.
+
+
+## PF6216 as built (12-22, area-hole-rim-d-3 to e-1): a held chamfer round a rim past the break-out
+
+- Case: `hole_rim_over_round`, R 10, chamfer 10 pi / 3 and wider. The foot on the round reaches the round's
+  lower end and the hole breaks out through the block's bottom-left edge. scx refused (`blend_unrolled`), as the
+  pin does (`NoRoom`). Brett's ruling: the chamfer is built and leaves the edge open there.
+- Round a closed chain the plan continues every face of the links, not only the one along the chain
+  (`plan_body`), so the round's rail runs on on its cylinder as the wall's runs on below the bottom. The crease
+  trim then cuts the sheet at the bottom and the round, by row `PF5366`'s route (`insert::leaves_closed_not_line`) as
+  it stood: the rails run off the wall, a face of every link.
+- `Tracer::in_wedge` asks that the tangent lines at the feet keep crossing on one side. That belongs to setbacks,
+  which are measured from where those lines meet. A chamfer held from the edge (`Size::Chords`) measures each foot
+  from the edge along its own face, so its feet may turn through parallel, as they do here at the round's end.
+- What it does need is that the wedge at the edge never turns over. `wedge::keeps_side` proves that along the edge
+  once per run. A crease that closes at a vertex passes by its slope (`Sides::closing`): the product is proved
+  monotone on the end's piece and nonzero at its inner end, so a turn can only lie toward the vertex. Every point of
+  the stretch it could turn over must be proved nearer than the body's zone to the vertex itself, the curve's end's
+  distance from it included. A longer one, or one as long, is refused.
+- Past an end of the edge, `wedge::PastEnd` proves it outward from the end, on the faces the sections start on
+  there: the next link's where the run rolled off it, else the edge's own carried on, whose surface the spine may
+  leave. A start is the root of the section's own equations: the point of the face in the station's plane at `tau = 0`
+  of the graph its length is read on (`section_arc`), `(S - c) . D = 0` and `(S - c) . (F - c) = 0`, `F` the run's foot.
+  On a face rolled off, which holds the spine, it is the foot along the normal, `(S - c) . S_i = 0`. The equations are
+  the same in every piece; only the box and the preconditioner change. Each root starts from the face's own use at the
+  vertex and is followed in overlapping Krawczyk boxes (`Foot::follow`), each holding the piece before's root, so a
+  face that passes the edge twice is read on the right sheet. What is not proved is refused (`LeavesWedge`).
+- The face a section starts on is the first lead that holds, as the station reads it. It must be one lead over the
+  whole stretch (`trace::one_lead`); a switch is refused.
+- Neither proof looks at the chord: row PF6641 does (`Blend::chord_crosses`), on this row's runs as on any.
+- The 3e-6 to 4e-6 mm3 left against the truths is the fit's. At a document resolution of 1e-5, 1e-6 and 1e-7 the
+  10.5 chamfer stands 3.1e-6, 3e-7 and 2e-9 off, the 12 one 4.4e-6, 4.6e-7 and 2.1e-7 (the integrator's own last
+  change there is 3e-8), and the built net 1.2e-6 and 1.2e-7 mm at most off the exact chords. The volume's asked
+  accuracy, 1e-6 to 1e-13, moves no digit.
+- Cost (op only, instructions, against main): Sample 0.5 % more at 0.5 and 8, 1 % at 9.8, 3 % at 10.4, 10 % on
+  the R 8 round at 9; Prove 2 to 5.5 % more. Past the break-out, refused before: 10.5 5.0 G to 10.9 G Sample.
+- Truths: a second section integrator, given with the pin's refusals in docs/12
+  `rim-chamfer-past-the-wall-foot-refused`.
+- Not built: d 10 exactly (PF5548), the NURBS twin past the break-out, and R 8 where the foot crosses the round's
+  smooth seam onto the left face.
+- sampled: none new. retries: none.

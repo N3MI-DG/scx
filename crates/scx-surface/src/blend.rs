@@ -595,6 +595,15 @@ impl Blend {
         &self.supports
     }
 
+    /// The two supports before any cut at a knot line ([`Blend::turned_back`]); the supports
+    /// themselves where none is cut.
+    #[must_use]
+    pub fn whole_supports(&self) -> &[Support; 2] {
+        self.uncut
+            .as_deref()
+            .map_or(&self.supports, |u| &u.supports)
+    }
+
     /// The spine: the link's own curve, run on past a joint along the next link's where the
     /// chain's spines are joined ([`Spine`], row `PF2406`).
     #[must_use]
