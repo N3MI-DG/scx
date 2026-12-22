@@ -382,15 +382,17 @@ fn owned(
 
 /// Whether `body` has a rib or flange the inward wall `t > 0` closes and no thin feature's loop
 /// bounds: a crest between two closed plane walls facing away from each other, no wider than
-/// two walls, at least one standing on a shoulder that faces as the crest does, one end of the
-/// crest on a side that shoulder ends on too. The walls' offsets pass each other there, so the crest and both walls
-/// go from the cavity and the end's face loses a step: an offset that keeps every face its
-/// loops cannot say so. (A boss whose own walls close it all round has a loop on its base: its
+/// two walls, at least one standing on a shoulder below the crest that faces as it does, one end of the
+/// crest on a side round that shoulder's outer loop too. The walls' offsets pass each other
+/// there, so the crest and both walls go from the cavity and the end's face loses a step: an
+/// offset that keeps every face its loops cannot say so. (A boss whose own walls close it all round has a loop on its base: its
 /// inset turns inside out whole and is dropped as one.) Closed forms, from the faces' planes.
 pub(crate) fn rib_closes(body: &Brep, opened: &BTreeSet<FaceId>, t: f64) -> bool {
-    let wide = 2.0 * t + body.resolution().zone().mm();
+    let tol = body.resolution().zone().mm();
+    let wide = 2.0 * t + tol;
     let closed = |f: Face<'_>| (!opened.contains(&f.id())).then(|| outward_plane(f))?;
-    // The faces across the straight edges of `f`.
+    // The faces across the straight edges of `f`, and those across its outer loop's: a boss that
+    // stands clear of every side bounds a hole of its base, and its own walls are no end of it.
     let beside = |f: Face<'_>| -> Vec<FaceId> {
         f.uses()
             .map(Use::edge)
@@ -398,8 +400,16 @@ pub(crate) fn rib_closes(body: &Brep, opened: &BTreeSet<FaceId>, t: f64) -> bool
             .filter_map(|e| across(body, e, f.id()).map(Face::id))
             .collect()
     };
+    let round = |f: Face<'_>| -> Vec<FaceId> {
+        f.loops()
+            .filter(|l| l.record().is_outer(f.surface()) == Some(true))
+            .flat_map(|l| l.uses().map(Use::edge).collect::<Vec<_>>())
+            .filter(|&e| line(e).is_some())
+            .filter_map(|e| across(body, e, f.id()).map(Face::id))
+            .collect()
+    };
     body.faces().any(|crest| {
-        let Some((_, up)) = closed(crest) else {
+        let Some((top, up)) = closed(crest) else {
             return false;
         };
         let around = beside(crest);
@@ -415,10 +425,12 @@ pub(crate) fn rib_closes(body: &Brep, opened: &BTreeSet<FaceId>, t: f64) -> bool
                     .filter(|&s| s != crest.id())
                     .filter_map(|s| body.face(s))
                     .find(|&s| {
-                        outward_plane(s).is_some_and(|(_, n)| parallel(n, up) && n.dot(up) > 0.0)
+                        outward_plane(s).is_some_and(|(q, n)| {
+                            parallel(n, up) && n.dot(up) > 0.0 && up.dot(top - q) > tol
+                        })
                     });
                 let shares = shoulder.is_some_and(|s| {
-                    let ends = beside(s);
+                    let ends = round(s);
                     around.iter().any(|e| *e != w && ends.contains(e))
                 });
                 Some((on, shares))
