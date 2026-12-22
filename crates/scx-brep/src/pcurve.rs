@@ -75,7 +75,7 @@ use scx_surface::{
     PcurveFitError, Pole, Short, Standing, Surface, SurfaceKind, curve_surface_gap,
     flat_projection, is_chart_image, pcurve_edge_gap, pcurve_edge_gap_then, pcurve_gap_route,
     pcurve_gap_under, pcurve_of_projection, pcurve_seen_gap, pcurve_standing, ruling_past_apex,
-    spline_off_plane, spline_pcurve, standing_of, standing_rounding,
+    samples_bound_a_turn, spline_off_plane, spline_pcurve, standing_of, standing_rounding,
 };
 
 use crate::check::{dog_legs, jumps};
@@ -3017,30 +3017,49 @@ fn exact_gap(image: Image<'_>, standing: Standing, off: Length, zone: f64) -> Op
 /// samples' rounding is itself past a gap ([`EXACT_SHARE`]; coordinates of a kilometre and
 /// more), under which a true gap could hide.
 ///
-/// A line's ruling and a circle's or an ellipse's own conic, parallel or tube circle run as
-/// their curve does, so the miss between them is `P + A t`, or `P + A cos t + B sin t`: over
-/// the nine samples of at most a turn it is nowhere twice its largest there. The samples are
-/// read to [`standing_rounding`] and hold the miss to as much again.
+/// `pc` is the form [`pcurve_standing`] gives `curve` on `surface`. A line's ruling is affine in
+/// `t` as the line is, so the miss between them is `P + A t`, longest at an end, and the ends are
+/// samples. A conic's own conic on a plane is at the angle `t` or `-t` in its frame, and a
+/// circle's parallel or tube circle at `start + t` or `start - t` round the surface, through the
+/// arc parameter and back, which undo each other; the other coordinate is fixed. Both go round as
+/// fast as the circle, so the miss is `P + A cos t + B sin t`, nowhere twice its longest sample
+/// where [`samples_bound_a_turn`] says so. Elsewhere (more than a turn and a third, or parameters
+/// so far out that the samples fall together) the form is searched.
+///
+/// The samples are read to [`standing_rounding`] and hold the miss to as much again, so twice
+/// their longest is four roundings. The angle `start + t` adds its own: the sum, the arc's middle
+/// and its parameter are rounded to that angle's size, under 8 units of rounding of it in all, an
+/// eighth of one [`standing_rounding`] (`gamma_64` of at least the radius) a radian. It is counted
+/// apart, and a form whose angle passes 16 is searched: the bound is at most [`ROUNDINGS`].
 fn exact_throughout(image: Image<'_>, standing: Standing, zone: f64) -> Option<f64> {
     let (surface, pc, curve, over) = image;
-    let alike = match (curve, pc, surface) {
-        (Curve::Line(_), Curve2::Line(l), Surface::Cylinder(_) | Surface::Cone(_)) => {
-            l.direction().x == 0.0
+    // The largest angle the form is read at with a phase of its own.
+    let angle = match (curve, pc, surface) {
+        (Curve::Line(_), Curve2::Line(l), Surface::Cylinder(_) | Surface::Cone(_))
+            if l.direction().x == 0.0 =>
+        {
+            0.0
         }
         (Curve::Circle(_), Curve2::Circle(_), Surface::Plane(_))
-        | (Curve::Ellipse(_), Curve2::Ellipse(_), Surface::Plane(_)) => true,
+        | (Curve::Ellipse(_), Curve2::Ellipse(_), Surface::Plane(_))
+            if samples_bound_a_turn(over) =>
+        {
+            0.0
+        }
         (
             Curve::Circle(_),
             Curve2::AngleLine(l),
             Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_),
-        ) => l.rate() == 0.0,
-        _ => false,
+        ) if l.rate() == 0.0 && samples_bound_a_turn(over) => {
+            l.angle(over.min()).abs().max(l.angle(over.max()).abs())
+        }
+        _ => return None,
     };
-    if !alike || !matches!(standing, Standing::Exact) {
+    if !matches!(standing, Standing::Exact) || angle > 16.0 {
         return None;
     }
     let rounding = standing_rounding(curve, surface, over);
-    (rounding <= zone * EXACT_SHARE).then(|| round_up(4.0 * rounding))
+    (rounding <= zone * EXACT_SHARE).then(|| round_up((4.0 + angle / 4.0) * rounding))
 }
 
 /// The certified largest distance of a pcurve's image from its edge's curve over the whole

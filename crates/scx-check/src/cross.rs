@@ -9329,6 +9329,63 @@ mod tests {
         }
     }
 
+    /// A smooth joint reads a net alike whether its face states no accuracy or one far inside the
+    /// zone: the flat sheet's face `b` with its net lifted half the zone is on `a`'s plane both
+    /// ways, and lifted one and a half it is on it neither way, but is where its face records two.
+    #[test]
+    fn a_record_inside_the_zone_does_not_narrow_a_smooth_joints_reading() {
+        let (body, [a, b]) = flat_sheet();
+        let zone = body.resolution().zone().mm();
+        let doc = Document::with_resolution(body.resolution());
+        let reach = [Accuracy::new(Length::from_mm(2.0 * zone)).unwrap(); 2];
+        let uv = body.face(b).unwrap().uv_box().unwrap();
+        for (lift, record, read) in [
+            (0.5, None, true),
+            (0.5, Some(1e-9), true),
+            (1.5, None, false),
+            (1.5, Some(1e-9), false),
+            (1.5, Some(2.0 * zone), true),
+        ] {
+            let at = Frame::new(Point3::new(0.0, 0.0, lift * zone), Vec3::Z, Vec3::X).unwrap();
+            let plane = Surface::Plane(scx_surface::Plane::new(at));
+            let mut d = body.clone().into_draft();
+            let face = d.face_mut(b).unwrap();
+            face.surface = Surface::Nurbs(Arc::new(plane.to_nurbs(&uv).unwrap()));
+            // A face's accuracy is its uses' widest.
+            face.loops[0].uses[0].bound = record.map(|r| {
+                Arc::new(scx_num::cert::Recorded {
+                    acc: Accuracy::new(Length::from_mm(r)).unwrap(),
+                    basis: scx_num::cert::Basis::Measured,
+                })
+            });
+            let body = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+            let (fa, fb) = (body.face(a).unwrap(), body.face(b).unwrap());
+            let (stop, mut budget) = (Stop::new(), Budget::new(1 << 20));
+            let got = flat_coincident(
+                [(fa, fa.uv_box().unwrap()), (fb, fb.uv_box().unwrap())],
+                zone,
+                reach,
+                body.resolution(),
+                &mut BTreeMap::new(),
+                &stop,
+                &mut budget,
+            );
+            // The pair is one plane only where each net is on the other's: `a`, which records
+            // nothing, is on `b`'s within the zone.
+            let partner = flat(fa, zone, &stop, &mut budget).unwrap();
+            assert_eq!(
+                on_partner(fb, &partner, zone, &stop, &mut budget),
+                read,
+                "lift {lift}, recorded {record:?}"
+            );
+            assert_eq!(
+                got.is_some(),
+                lift < 1.0,
+                "lift {lift}, recorded {record:?}"
+            );
+        }
+    }
+
     /// Row PF2832 (continuing boundaries): on the flat sheet, face `a`'s bottom edge runs on
     /// past the shared corner `(5, 0, 0)` along face `b`'s bottom edge. Scored against `b`,
     /// a piece of it just past the allowance from the corner ties there: its `sd` on `b` is

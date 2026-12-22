@@ -3118,9 +3118,20 @@ fn there_and_back(
     recorded: Option<Recorded>,
     proved: bool,
 ) -> scx_brep::Written {
+    there_and_back_over(s, c, span(0.0, 1.0), recorded, proved)
+}
+
+/// [`there_and_back`] over the parameters `over`.
+fn there_and_back_over(
+    s: &Surface,
+    c: &Curve,
+    over: Extent1d,
+    recorded: Option<Recorded>,
+    proved: bool,
+) -> scx_brep::Written {
     let mut d = Draft::new();
-    let ends = [0.0, 1.0].map(|t| vertex(&mut d, c.point(t)));
-    let e = edge(&mut d, c.clone(), span(0.0, 1.0), ends);
+    let ends = [over.min(), over.max()].map(|t| vertex(&mut d, c.point(t)));
+    let e = edge(&mut d, c.clone(), over, ends);
     if let Some(r) = recorded {
         d.edge_mut(e).unwrap().accuracy = Some(Arc::new(r));
     }
@@ -3130,7 +3141,7 @@ fn there_and_back(
             width: 5e-6,
         };
         let budget = &mut Budget::new(1_000_000);
-        OnSurface::prove(e, c, &span(0.0, 1.0), s, aim, budget, &Stop::new())
+        OnSurface::prove(e, c, &over, s, aim, budget, &Stop::new())
             .unwrap()
             .1
             .unwrap()
@@ -3264,6 +3275,89 @@ fn a_true_zero_states_no_distance() {
             .find_map(|p| p.cert_for(&s, &c, &span(0.0, 1.0), pc))
             .unwrap();
         assert!(cert.bound.mm() < 1e-12, "{cert:?}");
+    }
+}
+
+/// A radius-10 circle on the plane `z = 0`, tilted by `tilt` about its x axis and lifted by `lift`:
+/// its height is `lift + 10 sin(tilt) sin t`, and its exact form on the plane a circle that lies flat.
+fn tilted(tilt: f64, lift: f64) -> (Surface, Curve) {
+    let plane = Plane::new(Frame::WORLD);
+    let z = Vec3::new(0.0, -fmath::sin(tilt), fmath::cos(tilt));
+    let at = Frame::new(Point3::new(0.0, 0.0, lift), z, Vec3::X).unwrap();
+    let circle = Circle::new(at, mm(10.0), Sense::Forward).unwrap();
+    (Surface::Plane(plane), Curve::Circle(circle))
+}
+
+/// Every use's record covers `gap`, certified, whatever the basis its edge states no distance on.
+fn assert_covered(s: &Surface, c: &Curve, over: Extent1d, gap: f64) {
+    for edge in at_no_distance() {
+        let w = there_and_back_over(s, c, over, Some(edge), false);
+        let uses: Vec<_> = w.records.iter().flat_map(|l| &l.uses).collect();
+        assert_eq!(uses.len(), 2);
+        for u in uses {
+            let r = u.bound.as_ref().unwrap();
+            let got = r.acc.length().mm();
+            assert!(got >= gap * (1.0 - 1e-6), "recorded {got:e}, off {gap:e}");
+        }
+    }
+}
+
+/// Four turns of a tilted circle: the nine samples are `pi` apart, where it crosses its plane, and
+/// each reads it as on it. The use records how far it leaves the plane between them.
+#[test]
+fn a_tilt_that_every_sample_misses_is_recorded() {
+    let tilt = 1e-7;
+    let (s, c) = tilted(tilt, 0.0);
+    let over = span(0.0, 8.0 * core::f64::consts::PI);
+    for k in 0..=8 {
+        let t = over.max() * f64::from(k) / 8.0;
+        assert!(c.point(t).z.abs() < 1e-20, "sample {k}");
+    }
+    assert_covered(&s, &c, over, 10.0 * tilt);
+}
+
+/// A tilted circle at parameters so far out that nine samples fall on two: it crosses its plane at
+/// both, and the use records how far off it is between them.
+#[test]
+fn a_tilt_between_samples_that_fall_together_is_recorded() {
+    let tilt = 1e-7;
+    let lo = 2.0_f64.powi(52);
+    let over = span(lo, lo + 1.0);
+    // The height is `lift + 1e-6 sin t`. Turned so that it peaks halfway, by moving the x axis.
+    let mid = fmath::atan2(
+        fmath::sin(lo) + fmath::sin(lo + 1.0),
+        fmath::cos(lo) + fmath::cos(lo + 1.0),
+    );
+    let (sin, cos) = (fmath::sin(tilt), fmath::cos(tilt));
+    let turn = FRAC_PI_2 - mid;
+    let (ct, st) = (fmath::cos(turn), fmath::sin(turn));
+    let x = Vec3::new(ct, st * cos, st * sin);
+    let at = Point3::new(0.0, 0.0, -10.0 * sin * fmath::cos(0.5));
+    let frame = Frame::new(at, Vec3::new(0.0, -sin, cos), x).unwrap();
+    let c = Curve::Circle(Circle::new(frame, mm(10.0), Sense::Forward).unwrap());
+    let s = Surface::Plane(Plane::new(Frame::WORLD));
+    for t in [over.min(), over.max()] {
+        assert!(c.point(t).z.abs() < 1e-14, "{:e}", c.point(t).z);
+    }
+    assert_covered(&s, &c, over, 10.0 * sin * (1.0 - fmath::cos(0.5)));
+}
+
+/// A whole turn of a circle on its cylinder and of one on its plane, from several starts: exact by
+/// construction, so the use keeps its edge's record of no distance.
+#[test]
+fn a_full_turn_exact_by_construction_keeps_its_edges_record() {
+    for (s, c) in [parallel(10.0), tilted(0.0, 0.0)] {
+        for lo in [0.0, -1.0, 3.0] {
+            let over = span(lo, lo + 2.0 * core::f64::consts::PI);
+            for edge in at_no_distance() {
+                let w = there_and_back_over(&s, &c, over, Some(edge), false);
+                for u in w.records.iter().flat_map(|l| &l.uses) {
+                    let r = u.bound.as_ref().unwrap();
+                    assert_eq!(r.acc, edge.acc, "from {lo}: {edge:?}");
+                    assert_eq!(r.basis.owed(), edge.basis.owed());
+                }
+            }
+        }
     }
 }
 
