@@ -146596,14 +146596,13 @@ help. Open: fewer rounds a witness, or a cheaper side of a trim.
 - Fix: the proof takes a flat net where it takes a plane. The normal is the cross of the net's diagonals; the flat net's height is an interval
   over all its control points, so its own departure from a plane is counted. The other face is read over its whole box as before: each cell is
   off the flat face's range, outside its trim, at an end of the edge, or beside the edge.
-- Where it is tried, told from the control points before anything is asked: first where the shared edge runs across the box; at the first ask
-  the bands leave where one net is flat and the other curved. Two flat nets with the edge along a side stay with the bands: with both a
-  block's twin took 2,120 units for 140.
+- Where it is tried, told from the edge's pcurves before anything is asked: two nets, only where the shared edge runs across a box. Along a
+  side the bands decide the pair for less. Also trying it at the first ask the bands leave cost a block's twin 2,120 units for 140 and an
+  arch 422 for 130, and won nothing on any case measured.
 - Work: the proofs of one check have half of its budget between them, and a pair's at most half of the pair's. A proof that does not decide
   leaves the pair to the search with the rest; none is made after a search.
-- Two curved faces have no such proof.
-- Not cured, hidden here (PF6943): the search names a false crossing on a curved wall off a flat net, turned, wall first. The proof now answers
-  that pair.
+- Two curved faces have no such proof. The costly pairs of the thickened lofts (PF6873) are of that kind, each edge along a side: unchanged.
+- The proof now answers the pair PF6943 was found on, so the clear wall of `faces_cross_flat_net.rs` no longer reaches that row's fix.
 - pin: none, its check asks no pair. sampled: none. retries: none.
 - slow-downs: a pair the proof does not decide pays for its cells and then the search, 131 to 346 units on the controls.
 - Tests: scx-check `faces_cross_flat_net.rs`; scx-blend `wing_cap.rs` `a_round_s_slanting_ends_are_searched_in_bounded_work`.
