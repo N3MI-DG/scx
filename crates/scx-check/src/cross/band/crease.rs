@@ -60,7 +60,7 @@
 //! a bounded `s`), so such a pair falls through to the search as before.
 //!
 //! The work is charged to the pair's budget whether the pair is decided or not, so the search
-//! that follows has what is left, and a charge that fails here leaves the pair out of budget.
+//! that follows has what is left, and a charge that fails here is lost to the pair's grant.
 
 use std::collections::BTreeMap;
 

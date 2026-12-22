@@ -1887,7 +1887,9 @@ fn a_framed_chain_s_walls_round_the_quarter_turn_are_banded_on_their_definitions
 /// within more than half the allowance, so that nothing read on the nets settles their crease)
 /// are decided by the band along it alone. Where the check's budget ends while that band is being
 /// proved the pair is out of budget, not refused by the intersector as a pair with no band is:
-/// with the band's work paid for there is nothing to report.
+/// with the band's work paid for there is nothing to report. Where the check's own limit on one
+/// pair ends it instead, the caller's share being that or more, the pair is at a ceiling of the
+/// search, and only what it was granted is charged.
 #[test]
 fn a_band_lost_to_the_budget_leaves_the_pair_out_of_budget_not_refused() {
     use scx_check::{Undecided, Why};
@@ -1929,30 +1931,39 @@ fn a_band_lost_to_the_budget_leaves_the_pair_out_of_budget_not_refused() {
     // The allowance is 1e-5, and a net is read a pad off at each end.
     assert!(bounds.iter().all(|&p| 2.0 * p >= 1e-5), "{bounds:?}");
     let pair = BTreeSet::from([(a.min(b), a.max(b))]);
-    let crossed = |limit| {
+    let capped = |cap, limit| {
         let doc = doc();
-        scx_check::faces_cross_of(&body, &pair, &mut PlainCx::with_budget(limit).cx(&doc)).unwrap()
+        let mut cx = PlainCx::with_budget(limit);
+        scx_check::faces_cross_of_capped(&body, &pair, cap, &mut cx.cx(&doc)).unwrap()
     };
-    let whole = crossed(1 << 32);
+    let whole = {
+        let doc = doc();
+        scx_check::faces_cross_of(&body, &pair, &mut PlainCx::with_budget(1 << 32).cx(&doc))
+            .unwrap()
+    };
     assert!(
         whole.list.is_empty() && whole.undecided.is_empty(),
         "{whole:?}"
     );
     let work = whole.spent.work;
-    for limit in [0, work / 4, work / 2, work - 1] {
-        let cut = crossed(limit);
-        assert!(cut.list.is_empty(), "{limit} of {work}: {cut:?}");
-        assert!(
-            matches!(
-                cut.undecided[..],
-                [Undecided::FacesCross {
-                    why: Why::Exhausted,
-                    ..
-                }]
-            ),
-            "{limit} of {work}: {:?}",
-            cut.undecided
-        );
+    assert_eq!(capped(work, work), whole);
+    for least in [0, work / 4, work / 2, work - 1] {
+        for (cap, limit, limited_by) in [
+            (work, least, Why::Exhausted),
+            (least + 1, least, Why::Exhausted),
+            (least, least, Why::Ceiling),
+            (least, least + 1, Why::Ceiling),
+            (least, u64::MAX, Why::Ceiling),
+        ] {
+            let cut = capped(cap, limit);
+            let what = format!("cap {cap}, budget {limit} of {work}: {cut:?}");
+            assert!(cut.list.is_empty(), "{what}");
+            assert!(cut.spent.work <= least, "{what}");
+            let [Undecided::FacesCross { why, .. }] = cut.undecided[..] else {
+                panic!("{what}")
+            };
+            assert_eq!(why, limited_by, "{what}");
+        }
     }
 }
 

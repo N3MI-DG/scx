@@ -144278,7 +144278,7 @@ The whole check of the hull of two circles ended in 17 s in place and not in 30 
 - **Now:** at a corner whose control point both nets hold twice (`corner::rests_at`, exact, so the same wherever the body
   lies) the finest band is kept, as at a collapsed side, and its short run is left to the asks.
 - **A stop:** one pair of faces spends at most `PAIR_WORK` (2^24) units, whatever the check's budget. Past it the pair is
-  `Why::Exhausted`, its faces named, and the other pairs are checked.
+  `Why::Ceiling` (row PF6377; `Why::Exhausted` before it), its faces named, and the other pairs are checked.
 - Pin: none to compare; its check asks no pair of faces.
 - Test: `faces_cross_resting_corner.rs`, two mirrored ruled panels given by their control points.
 - sampled: none. retries: none. slow-downs: none found.
@@ -144299,10 +144299,8 @@ The whole check of the hull of two circles ended in 17 s in place and not in 30 
   `loft_seams_round_the_four_corner_seams_only` now holds the truth, not the pin's volume (scx-lab).
 - sampled: none new. retries: none. slow-downs: the extent's search, only on a pcurve whose enclosure is unbounded
   (its face was not meshed before).
-## PF6377 as built (12-22, area-offset-recess-5a): a move that breaks through a face behind it
 
-## PF6377 as built (12-22, area-offset-recess-6a): a move that breaks through a face behind it
-## PF6377 as built (12-22, area-offset-recess-7a): a move that breaks through a face behind it
+## PF6377 as built (12-22, area-lab-offset-recess-8a): a move that breaks through a face behind it
 
 - Case: a block 21 x 23.5 x 20 less a ball that opens through a side wall, the edge beside it chamfered, the chamfer
   face then moved in by a direct edit. The local edit keeps the topology it is given, so from the point where the moved
@@ -144325,7 +144323,10 @@ The whole check of the hull of two circles ended in 17 s in place and not in 30 
   which limit left a pair open. `Why::Exhausted` is the caller's: a charge failed on the pair's share of the budget, or on
   the part of it a band's optional finer proof has. It then holds for every way the pair is left open, a refusal by the
   intersector for a band that was not proved and a tied fold among them. `Why::Ceiling`, new, is a search's own limit
-  (65,536 pieces, a solve's branches). More work settles the first and not the second. A refusal with no charge failed
+  (`PAIR_WORK`, the 2^24 units one pair may spend; 65,536 pieces; a solve's branches). More budget settles the first and
+  not the second. A pair's grant is its fair share of the caller's budget or `PAIR_WORK`, the less, and `cross::Grant` keeps
+  which: a charge failed on it, or on a finer proof's part of it, is named by that. So an edit with no work limit whose pair
+  reaches 2^24 owes the pair and is not refused as out of budget. A refusal with no charge failed
   stays what it was, and is owed. Every check that reads pairs of faces reports by it.
 - What a proof spends is charged to the pair whether it succeeds or not: a band's finer counts are capped by what the
   counts before them left of the pair's budget, and the plane crease's proof, whose misses were free, is charged for them
@@ -144357,7 +144358,8 @@ The whole check of the hull of two circles ended in 17 s in place and not in 30 
   (`a_plain_chamfer_moved_in_pays_for_no_gate` holds the ordinary case to the local edit's work). Budget sweeps in both
   modes: a breakthrough, a clear edit beside the ball, and a touch at the allowance, which owes `EditPairs` at any limit
   that fits its search. On the band's own path: a lifted pair that loses its band to the budget
-  (`scx-make` `a_band_lost_to_the_budget_leaves_the_pair_out_of_budget_not_refused`), a first count that leaves less than
+  (`scx-make` `a_band_lost_to_the_budget_leaves_the_pair_out_of_budget_not_refused`, with the pair's cap set below and above
+  the caller's share), a first count that leaves less than
   the finer share and a local ceiling with budget left (`scx-check` `the_finer_counts_spend_no_more_than_the_first_left`).
 - sampled: `EditPairs` (pending), a pair the gate leaves open, in either mode. retries: none. slow-downs: the table (one bore 1.85x,
   recess 1.55x, the breakthroughs 68x of main; all below the pin).

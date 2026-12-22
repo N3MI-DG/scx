@@ -630,8 +630,9 @@ pub enum TrimFault {
 pub enum Why {
     /// The item's share of the caller's budget ran out (74 R6): more budget may settle it.
     Exhausted,
-    /// A pair of faces' search reached a limit of its own (the pieces it holds, the branches a
-    /// solve takes) with budget left: more budget does not settle it.
+    /// A pair of faces' search reached a limit of its own (the work one pair may spend, the
+    /// pieces it holds, the branches a solve takes) with budget left: more budget does not
+    /// settle it.
     Ceiling,
     /// The pieces that keep the bracket open cannot be cut finer in floating point.
     Precision,
@@ -842,8 +843,8 @@ pub enum Undecided {
         b: FaceId,
         /// The intersector's refusal (never its budget or its stop: those are
         /// [`Why::Exhausted`] and [`CheckError::Cancelled`]). Nor any refusal of a pair that
-        /// lost a proof to its share of the caller's budget: that pair is
-        /// [`Undecided::FacesCross`] with [`Why::Exhausted`].
+        /// lost a proof to the work it was granted: that pair is [`Undecided::FacesCross`] with
+        /// [`Why::Exhausted`], or [`Why::Ceiling`] where the caller's share was the larger.
         cause: SsiError,
     },
     /// Two faces that share `edge` and leave it in one direction with bends that tie (the
@@ -1162,11 +1163,36 @@ pub fn faces_cross_of(
     pairs: &BTreeSet<FacePair>,
     cx: &mut Cx<'_>,
 ) -> Result<Findings, CheckError> {
+    faces_cross_of_capped(body, pairs, cross::PAIR_WORK, cx)
+}
+
+/// [`faces_cross_of`] with the most work one pair may spend given: for the tests, which reach
+/// that limit on bodies whose pairs take far less than the check's own.
+///
+/// # Errors
+///
+/// As [`faces_cross_of`].
+#[doc(hidden)]
+pub fn faces_cross_of_capped(
+    body: &Brep,
+    pairs: &BTreeSet<FacePair>,
+    cap: u64,
+    cx: &mut Cx<'_>,
+) -> Result<Findings, CheckError> {
     cx.stop.check().map_err(|_| CheckError::Cancelled)?;
     charged(cx, |cx, budget| {
         let (class, _) = classify(body);
         let pairs: Vec<FacePair> = pairs.iter().copied().collect();
-        let crossed = cross::run_pairs(body, &pairs, false, budget, cx.stop)?;
+        let crossed = cross::run_pairs_capped(
+            body,
+            &pairs,
+            false,
+            March::PROVED,
+            gaps::Lifts::SEARCHED,
+            cap,
+            budget,
+            cx.stop,
+        )?;
         let mut list = crossed.list;
         let mut undecided = crossed.undecided;
         list.sort_by_key(gaps::finding_key);

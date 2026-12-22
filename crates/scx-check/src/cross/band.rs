@@ -1255,8 +1255,9 @@ pub(super) struct Banded {
     /// edges"), a certified bound on its pcurve's image's distance from the edge over its
     /// whole span (row PF2541).
     pub(super) trims: Trims,
-    /// An edge's optional finer proof ran out of its share of the caller's budget
-    /// ([`Finer`]), so a larger budget may prove more.
+    /// An edge's optional finer proof ran out of its share of the pair's budget ([`Finer`]),
+    /// so a larger one may prove more. The share is a part of the pair's grant, so what limited
+    /// it is what limited the grant (`super::Grant::limit`).
     pub(super) short: bool,
 }
 

@@ -533,10 +533,11 @@
 //! **Verdict** (74 R2): a lower bound past `allowed` is [`Finding::FacesCross`] with its
 //! witness; an upper bound within it is clean; a bracket that closes to within
 //! [`NEAR`]` allowed` still holding it is [`Why::AtAllowance`]; a piece that cannot be cut
-//! finer is [`Why::Precision`]; a proof lost to the pair's share of the budget is
-//! [`Why::Exhausted`], whatever the pair was then left open or refused for; [`PIECES`]
+//! finer is [`Why::Precision`]; a proof lost to the pair's grant is named by what set the
+//! grant, whatever the pair was then left open or refused for: [`Why::Exhausted`] for its
+//! share of the caller's budget, [`Why::Ceiling`] for [`PAIR_WORK`] ([`Grant`]); [`PIECES`]
 //! pieces held, or another limit of a search's own reached with budget left, is
-//! [`Why::Ceiling`] ([`name_the_limit`], row `PF6377`).
+//! [`Why::Ceiling`] too ([`name_the_limit`], row `PF6377`).
 //!
 //! **Shells touching** (row `PF1120`, under [`Scope::Full`](crate::Scope) from
 //! [`check`](crate::check) only). Two shells of one body meet only on topology they share: a
@@ -561,8 +562,9 @@
 //!
 //! **Budget** (74 R6): each pair in order gets an equal share of what is left; each piece
 //! scored costs one unit and the foot and edge searches inside it charge their own.
-//! No pair's share is over [`PAIR_WORK`], however large the check's budget (row `PF6737`): a pair
-//! that would go on past it is [`Why::Exhausted`], its two faces named, and the rest are checked.
+//! No pair is granted over [`PAIR_WORK`] of its share, however large the check's budget (row
+//! `PF6737`): a pair that would go on past it is [`Why::Ceiling`], its two faces named, and the
+//! rest are checked.
 
 use core::cell::OnceCell;
 use core::cmp::Ordering;
@@ -643,10 +645,38 @@ fn asked_box(f: Face<'_>) -> Option<Extent2d> {
 }
 
 /// The most work units one pair of faces may spend, whatever the check's budget (whose default
-/// is no limit): a pair that spends them is left undecided ([`Why::Exhausted`]) with its faces
-/// named, so a check always ends (row `PF6737`). A stop for a search that does not converge,
+/// is no limit): a pair that would spend more is left undecided with its faces named, so a check
+/// always ends (row `PF6737`). A larger budget grants it no more, so the limit is the search's
+/// own ([`Why::Ceiling`], row `PF6377`). A stop for a search that does not converge,
 /// some minutes of work, not a tolerance: it only leaves a pair undecided.
-const PAIR_WORK: u64 = 1 << 24;
+pub(crate) const PAIR_WORK: u64 = 1 << 24;
+
+/// What one pair of faces may spend, and whose limit that is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Grant {
+    units: u64,
+    /// The cause of a proof lost to it, or to a part of it (an edge's share, `band`):
+    /// [`Why::Exhausted`] where the caller's budget set it, and a larger one grants more;
+    /// [`Why::Ceiling`] where the cap did.
+    limit: Why,
+}
+
+impl Grant {
+    /// The pair's fair share of what is left of the caller's budget, no more than `cap`.
+    const fn of(fair: u64, cap: u64) -> Self {
+        if fair < cap {
+            Self {
+                units: fair,
+                limit: Why::Exhausted,
+            }
+        } else {
+            Self {
+                units: cap,
+                limit: Why::Ceiling,
+            }
+        }
+    }
+}
 
 /// The most pieces one pair's search holds: past it the pair is undecided
 /// ([`Why::Ceiling`]), whatever budget is left. A curve that runs along another
@@ -726,6 +756,21 @@ pub(crate) fn run_pairs_lifted(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Found, CheckError> {
+    run_pairs_capped(body, pairs, touch, march, lifts, PAIR_WORK, budget, stop)
+}
+
+/// [`run_pairs_lifted`] with no pair granted over `cap` units ([`PAIR_WORK`] there).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_pairs_capped(
+    body: &Brep,
+    pairs: &[(FaceId, FaceId)],
+    touch: bool,
+    march: March,
+    lifts: Lifts,
+    cap: u64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Found, CheckError> {
     let mut out = Found::default();
     let n = pairs.len();
     // Each face's surface as the general intersector is asked it ([`as_asked`]), made at its
@@ -768,8 +813,8 @@ pub(crate) fn run_pairs_lifted(
         let (Some(fa), Some(fb)) = (body.face(a), body.face(b)) else {
             continue;
         };
-        let share = (budget.remaining() / (n - i) as u64).min(PAIR_WORK);
-        let mut sub = Budget::new(share);
+        let grant = Grant::of(budget.remaining() / (n - i) as u64, cap);
+        let mut sub = Budget::new(grant.units);
         let before = out.undecided.len();
         out.asked = crate::gaps::PairAsked::default();
         let result = pair(
@@ -792,10 +837,10 @@ pub(crate) fn run_pairs_lifted(
             &mut out,
         );
         // Also settle work done before a cancellation in this pair.
-        budget.record(sub.used().min(share));
+        budget.record(sub.used().min(grant.units));
         result?;
-        // A charge that fails is recorded, so it leaves more used than the share holds.
-        let lost = out.asked.short || sub.used() > share;
+        // A charge that fails is recorded, so it leaves more used than the grant holds.
+        let lost = (out.asked.short || sub.used() > grant.units).then_some(grant.limit);
         let allowed = out.asked.allowed;
         for u in out.undecided.iter_mut().skip(before) {
             name_the_limit(u, lost, allowed);
@@ -804,27 +849,30 @@ pub(crate) fn run_pairs_lifted(
     Ok(out)
 }
 
-/// Names whose limit left a pair of faces open. A pair that lost any proof to its share of the
-/// caller's budget (`lost`: a charge failed, on the share or on a part of it) is open for want
-/// of budget, whatever its last question said: more budget may prove what was lost, a band
-/// whose absence refuses the pair among it. With no charge failed, an [`Why::Exhausted`] is a
-/// search's own limit, [`Why::Ceiling`], and every other cause stands.
-fn name_the_limit(open: &mut Undecided, lost: bool, allowed: f64) {
-    match open {
-        Undecided::FacesCross { why, .. } | Undecided::ShellsTouch { why, .. } => {
-            if lost {
-                *why = Why::Exhausted;
+/// Names whose limit left a pair of faces open. A pair that lost any proof to its grant
+/// (`lost`: a charge failed, on the grant or on a part of it, whose limit is
+/// [`Grant::limit`]) is open for that limit, whatever its last question said: more work may
+/// prove what was lost, a band whose absence refuses the pair among it. With no charge failed,
+/// an [`Why::Exhausted`] is a search's own limit, [`Why::Ceiling`], and every other cause stands.
+fn name_the_limit(open: &mut Undecided, lost: Option<Why>, allowed: f64) {
+    match (&mut *open, lost) {
+        (Undecided::FacesCross { why, .. } | Undecided::ShellsTouch { why, .. }, _) => {
+            if let Some(limit) = lost {
+                *why = limit;
             } else if *why == Why::Exhausted {
                 *why = Why::Ceiling;
             }
         }
-        Undecided::SsiRefused { a, b, .. } | Undecided::FacesTangent { a, b, .. } if lost => {
+        (
+            &mut (Undecided::SsiRefused { a, b, .. } | Undecided::FacesTangent { a, b, .. }),
+            Some(why),
+        ) => {
             *open = Undecided::FacesCross {
-                a: *a,
-                b: *b,
+                a,
+                b,
                 depth: whole(),
                 allowed: Length::from_mm(allowed),
-                why: Why::Exhausted,
+                why,
             };
         }
         _ => {}
@@ -1867,7 +1915,7 @@ fn pair<'n, 'b: 'n>(
     // height over the plane (`band` module doc, "Creases on a plane"; row PF2576): before the
     // strips and bands where a shared edge's pcurve runs across the net's box (no side band
     // is proved there), else at the first ask they leave. Where a cell is left undecided the
-    // pair is asked as before, with its whole share.
+    // pair is asked as before, with what the proof left of its grant.
     // perf: SD250 (PF2576): the cells' proof once on each plane x NURBS pair sharing an edge
     // that runs across the box or reaches an ask, in place of the crease's trace where it
     // decides.
@@ -8286,7 +8334,17 @@ mod tests {
         assert_eq!(bound(&inside), None);
     }
 
-    /// Row PF6377: a pair left open is out of budget wherever a charge failed on its share or a
+    /// Row PF6377: a pair is granted its share of the caller's budget or the cap, the less, and
+    /// the grant keeps which: at the cap itself a larger budget grants no more.
+    #[test]
+    fn a_grant_keeps_whose_limit_it_is() {
+        let grant = |units, limit| Grant { units, limit };
+        assert_eq!(Grant::of(99, 100), grant(99, Why::Exhausted));
+        assert_eq!(Grant::of(100, 100), grant(100, Why::Ceiling));
+        assert_eq!(Grant::of(u64::MAX, 100), grant(100, Why::Ceiling));
+    }
+
+    /// Row PF6377: a pair left open names its grant's limit wherever a charge failed on it or a
     /// part of it, a refusal and a tie too; with none failed a search's own limit is named as
     /// that, and every other cause is kept.
     #[test]
@@ -8315,19 +8373,21 @@ mod tests {
             name_the_limit(&mut open, lost, 1e-5);
             open
         };
-        for open in [
-            cross(Why::Exhausted),
-            cross(Why::AtAllowance),
-            refused,
-            tied,
-        ] {
-            assert_eq!(named(open, true), cross(Why::Exhausted));
+        for limit in [Why::Exhausted, Why::Ceiling] {
+            for open in [
+                cross(Why::Exhausted),
+                cross(Why::AtAllowance),
+                refused,
+                tied,
+            ] {
+                assert_eq!(named(open, Some(limit)), cross(limit));
+            }
+            assert_eq!(named(touch(Why::Tangent), Some(limit)), touch(limit));
         }
-        assert_eq!(named(touch(Why::Tangent), true), touch(Why::Exhausted));
-        assert_eq!(named(cross(Why::Exhausted), false), cross(Why::Ceiling));
-        assert_eq!(named(touch(Why::Exhausted), false), touch(Why::Ceiling));
+        assert_eq!(named(cross(Why::Exhausted), None), cross(Why::Ceiling));
+        assert_eq!(named(touch(Why::Exhausted), None), touch(Why::Ceiling));
         for open in [cross(Why::AtAllowance), refused, tied] {
-            assert_eq!(named(open, false), open);
+            assert_eq!(named(open, None), open);
         }
     }
 

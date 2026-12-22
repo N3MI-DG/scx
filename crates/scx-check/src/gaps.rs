@@ -94,8 +94,8 @@ const DIAMETER_SAMPLES: usize = 9;
 pub(crate) struct PairAsked {
     /// Its allowance, in mm.
     pub(crate) allowed: f64,
-    /// It lost an optional proof to a part of its share of the caller's budget
-    /// (`cross::band::Banded::short`): left open, it is open for want of budget.
+    /// It lost an optional proof to a part of its grant (`cross::band::Banded::short`): left
+    /// open, it is open for the grant's limit (`cross::Grant::limit`).
     pub(crate) short: bool,
 }
 
