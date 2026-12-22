@@ -1,5 +1,5 @@
 points 1
-pin 64e7045992
+pin 784a872481
 
 point unblended
   note The cube and the sphere in common, no blend: 6 planes and 8 sphere triangles (closed form in tests/ext.rs).
@@ -9,7 +9,24 @@ point unblended
   param edges arcs
   param nurbs off
   param s 1.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
   pin {"area":2301.894935702376,"edges":36,"faces":14,"outcome":"valid","rank":4,"vertices":24,"volume":7900.721557356079}
+  expect match
+
+point unblended_nurbs
+  note NURBS twin of unblended: The cube and the sphere in common, no blend: 6 planes and 8 sphere triangles (closed form in tests/ext.rs).
+  mode sample
+  param R 15.0
+  param blend none
+  param edges arcs
+  param nurbs on
+  param s 1.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":2301.8947474507004,"edges":36,"faces":14,"outcome":"valid","rank":4,"vertices":24,"volume":7900.721557356091}
   expect match
 
 point arcs_round
@@ -20,7 +37,24 @@ point arcs_round
   param edges arcs
   param nurbs off
   param s 1.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
   pin {"area":2290.511554296246,"edges":84,"faces":38,"outcome":"valid","rank":4,"vertices":48,"volume":7895.887371888502}
+  expect match
+
+point arcs_round_nurbs
+  note NURBS twin of arcs_round: The default: the 24 corner arcs rounded 1; each round ends on the sharp cube edges it crosses.
+  mode sample
+  param R 15.0
+  param blend round
+  param edges arcs
+  param nurbs on
+  param s 1.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":2290.5104815275354,"edges":84,"faces":38,"outcome":"valid","rank":4,"vertices":48,"volume":7895.88737188851}
   expect match
 
 point arcs_chamfer
@@ -31,8 +65,28 @@ point arcs_chamfer
   param edges arcs
   param nurbs off
   param s 1.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
   pin {"area":2245.8745923479,"edges":84,"faces":38,"outcome":"valid","rank":4,"vertices":48,"volume":7838.932004104233}
   expect match
+
+point arcs_chamfer_nurbs
+  note NURBS twin of arcs_chamfer: The arcs chamfered 1: both build 38 faces and match at the points' tolerance. scx at the D59 truth 7838.941131 (PF5987, each foot 1 along the sphere); the pin 0.009 below, its feet the chord 1 from the edge (docs/12 chamfer-section-chord-setback).
+  mode sample
+  param R 15.0
+  param blend chamfer
+  param edges arcs
+  param nurbs on
+  param s 1.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":2238.9470840537624,"edges":84,"faces":38,"outcome":"valid","rank":4,"vertices":48,"volume":7828.352120555288}
+  expect match
+  twin scx PF6008 volume,shape right=analytic
+  twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=analytic
+  equivalence required the images are the same faces, so the chamfer is one solid: nurbs off is at the derived volume (each foot s along its face), nurbs on is another solid on both kernels
 
 point small_ball
   note The sphere smaller (R 14.5): the corner triangles larger, rounded 1.
@@ -42,29 +96,88 @@ point small_ball
   param edges arcs
   param nurbs off
   param s 1.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
   pin {"area":2231.1599096663335,"edges":84,"faces":38,"outcome":"valid","rank":4,"vertices":48,"volume":7807.12943292662}
   expect match
 
+point small_ball_nurbs
+  note NURBS twin of small_ball: The sphere smaller (R 14.5): the corner triangles larger, rounded 1.
+  row PF6450
+  mode sample
+  param R 14.5
+  param blend round
+  param edges arcs
+  param nurbs on
+  param s 1.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":2231.1594864593567,"edges":84,"faces":38,"outcome":"valid","rank":4,"vertices":48,"volume":7807.129432926693}
+  expect known
+  scx {"area":2231.15993186472,"edges":84,"faces":38,"outcome":"invalid","rank":1,"vertices":48,"volume":7807.129385996961}
+  twin scx PF6450 verdict right=analytic
+  equivalence required the images are the same faces, so the round is one solid: the pin builds it both ways, scx builds it from the images with an edge off its face
+
 point chamfer_too_big
-  note Chamfer 2: wider than the corners allow; both kernels refuse it (scx names 1.18 mm as the largest that fits).
+  note Chamfer 2: past 1.180340 the chamfers from the two ends of each cube edge use it up, as in corners_collide; both kernels refuse. The body exists: 7652.154258649 (the body less the six rings' cuts).
+  row PF6404
   mode sample
   param R 15.0
   param blend chamfer
   param edges arcs
   param nurbs off
   param s 2.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
   pin {"area":null,"kind":"pin","name":"NoRoom","node":3,"outcome":"NoRoom","rank":0,"volume":null}
-  expect match
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":3,"outcome":"blend_corner_solve","rank":0,"volume":null}
+
+point chamfer_too_big_nurbs
+  note NURBS twin of chamfer_too_big: Chamfer 2: past 1.180340 the chamfers from the two ends of each cube edge use it up, as in corners_collide; both kernels refuse. The body exists: 7652.154258649 (the body less the six rings' cuts).
+  row PF6404
+  mode sample
+  param R 15.0
+  param blend chamfer
+  param edges arcs
+  param nurbs on
+  param s 2.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":3,"outcome":"blend_corner_solve","rank":0,"volume":null}
 
 point all_round
-  note All 36 edges (the arcs and the cube's own edges, by face name) rounded 1: the same body, 74 faces.
+  note All 36 edges (the arcs and the cube's own edges) rounded 1: the same body, 74 faces.
   mode sample
   param R 15.0
   param blend round
   param edges all
   param nurbs off
   param s 1.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
   pin {"area":2236.0013155476254,"edges":144,"faces":74,"outcome":"valid","rank":4,"vertices":72,"volume":7867.6117807664605}
+  expect match
+
+point all_round_nurbs
+  note NURBS twin of all_round: All 36 edges (the arcs and the cube's own edges) rounded 1: the same body, 74 faces.
+  mode sample
+  param R 15.0
+  param blend round
+  param edges all
+  param nurbs on
+  param s 1.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":2236.0008255976645,"edges":144,"faces":74,"outcome":"valid","rank":4,"vertices":72,"volume":7867.61178076646}
   expect match
 
 point all_chamfer
@@ -75,5 +188,955 @@ point all_chamfer
   param edges all
   param nurbs off
   param s 1.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
   pin {"area":2189.805582717026,"edges":144,"faces":50,"outcome":"valid","rank":4,"vertices":96,"volume":7784.989665133231}
   expect match
+
+point all_chamfer_nurbs
+  note NURBS twin of all_chamfer: All 36 edges chamfered 1: both build 50 faces, scx 0.008 mm3 above the pin (as for the arcs alone).
+  mode sample
+  param R 15.0
+  param blend chamfer
+  param edges all
+  param nurbs on
+  param s 1.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect ahead
+  twin scx PF6008 volume,shape right=analytic
+  twin pin pin-chamfer-volume-changes-over-nurbs verdict right=analytic
+  equivalence required the images are the same faces, so the chamfer is one solid: nurbs off is at the derived volume (each foot s along its face), nurbs on is another solid on both kernels where they build it
+
+point ball_14
+  note R 14, below a sqrt 2: the triangles merged, 6 whole circles and one sphere face (closed form 7673.863655).
+  mode sample
+  param R 14.0
+  param blend none
+  param edges arcs
+  param nurbs off
+  param s 1.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":2161.4157629029532,"edges":11,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":7673.863655168666}
+  expect match
+
+point ball_14_nurbs
+  note NURBS twin of ball_14: R 14, below a sqrt 2: the triangles merged, 6 whole circles and one sphere face (closed form 7673.863655).
+  mode sample
+  param R 14.0
+  param blend none
+  param edges arcs
+  param nurbs on
+  param s 1.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":2161.4154631592996,"edges":9,"faces":7,"outcome":"valid","rank":4,"vertices":7,"volume":7673.863655168721}
+  expect match
+
+point ball_14_round
+  note R 14, round 1: past 0.343 neighbouring rings cross; both kernels refuse. Owed: the rounds cut where they meet, a sharp line (decision D97), 7665.846738 (tests/ext.rs). A ball rolled along that line too would give 7658.471586, not what is wanted.
+  row PF6404
+  mode sample
+  param R 14.0
+  param blend round
+  param edges arcs
+  param nurbs off
+  param s 1.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"refused","name":"blend_too_large","node":3,"outcome":"blend_too_large","rank":0,"volume":null}
+
+point ball_14_round_nurbs
+  note NURBS twin of ball_14_round: R 14, round 1: past 0.343 neighbouring rings cross; both kernels refuse. Owed: the rounds cut where they meet, a sharp line (decision D97), 7665.846738 (tests/ext.rs). A ball rolled along that line too would give 7658.471586, not what is wanted.
+  row PF6404
+  mode sample
+  param R 14.0
+  param blend round
+  param edges arcs
+  param nurbs on
+  param s 1.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":3,"outcome":"blend_unrolled","rank":0,"volume":null}
+
+point ball_14_round_0_25
+  note R 14, round 0.25: 6 whole rings, not touching (closed form 7673.377660).
+  mode sample
+  param R 14.0
+  param blend round
+  param edges arcs
+  param nurbs off
+  param s 0.25
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":2157.528549485788,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":7673.377659908234}
+  expect match
+
+point ball_14_round_0_25_nurbs
+  note NURBS twin of ball_14_round_0_25: R 14, round 0.25: 6 whole rings, not touching (closed form 7673.377660).
+  mode sample
+  param R 14.0
+  param blend round
+  param edges arcs
+  param nurbs on
+  param s 0.25
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":2157.5282978637165,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":7673.377659908232}
+  expect match
+  twin scx PF6041 patches right=both
+  equivalence required the bodies match face for face; the patch count differs only because the comparison's recognition reads a procedural round or chamfer as itself (PF6041), not because either body differs
+
+point ball_14_chamfer
+  note R 14, chamfer 1: past 0.143 neighbouring chamfers cross; both kernels refuse. Owed: the chamfers cut where they meet, 7559.811157 (tests/ext.rs).
+  row PF6404
+  mode sample
+  param R 14.0
+  param blend chamfer
+  param edges arcs
+  param nurbs off
+  param s 1.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"refused","name":"blend_too_large","node":3,"outcome":"blend_too_large","rank":0,"volume":null}
+
+point ball_14_chamfer_nurbs
+  note NURBS twin of ball_14_chamfer: R 14, chamfer 1: past 0.143 neighbouring chamfers cross; both kernels refuse. Owed: the chamfers cut where they meet, 7559.811157 (tests/ext.rs).
+  row PF6404
+  mode sample
+  param R 14.0
+  param blend chamfer
+  param edges arcs
+  param nurbs on
+  param s 1.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":3,"outcome":"blend_unrolled","rank":0,"volume":null}
+
+point ball_14_chamfer_0_1
+  note R 14, chamfer 0.1: 6 whole rings, not touching.
+  mode sample
+  param R 14.0
+  param blend chamfer
+  param edges arcs
+  param nurbs off
+  param s 0.1
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":2155.840080001065,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":7672.565476367831}
+  expect match
+
+point ball_14_chamfer_0_1_nurbs
+  note NURBS twin of ball_14_chamfer_0_1: R 14, chamfer 0.1: 6 whole rings, not touching.
+  mode sample
+  param R 14.0
+  param blend chamfer
+  param edges arcs
+  param nurbs on
+  param s 0.1
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":2155.7827438025593,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":7672.540287589098}
+  expect match
+  twin scx PF6008 patches,shape right=analytic
+  twin pin pin-chamfer-volume-changes-over-nurbs undecided-shape right=analytic
+  equivalence required the images are the same faces, so the chamfer is one solid: nurbs off is at the derived volume (each foot s along its face), nurbs on is another solid on both kernels
+
+point touch
+  note R = a sqrt 2: the circles touch at the middles of the cube's edges, 14 faces and 12 vertices (closed form in tests/ext.rs).
+  mode sample
+  param R 14.142135623730951
+  param blend none
+  param edges arcs
+  param nurbs off
+  param s 1.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":2189.866874929407,"edges":24,"faces":14,"outcome":"valid","rank":4,"vertices":12,"volume":7720.55086571998}
+  expect match
+
+point touch_nurbs
+  note NURBS twin of touch: R = a sqrt 2: the circles touch at the middles of the cube's edges, 14 faces and 12 vertices (closed form in tests/ext.rs).
+  mode sample
+  param R 14.142135623730951
+  param blend none
+  param edges arcs
+  param nurbs on
+  param s 1.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":2189.8666103668347,"edges":24,"faces":14,"outcome":"valid","rank":4,"vertices":12,"volume":7720.550865720028}
+  expect match
+
+point touch_round
+  note R = a sqrt 2, round 1: a known wrong body, which both kernels build alike: they roll the ball over each touch (74 faces, 7700.942482). Owed: the rounds cut where they meet, a sharp line, as at the sizes below (decision D97), 7712.815612 (tests/ext.rs); a body that differs from the pin's here is judged by that, not by the pin.
+  row PF6404
+  mode sample
+  param R 14.142135623730951
+  param blend round
+  param edges arcs
+  param nurbs off
+  param s 1.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":2153.8631684366715,"edges":144,"faces":74,"outcome":"valid","rank":4,"vertices":72,"volume":7700.9424815082275}
+  expect known
+  scx {"area":2153.8627272475014,"edges":168,"faces":74,"outcome":"warned","rank":3,"vertices":72,"volume":7700.942481508235}
+
+point touch_round_nurbs
+  note NURBS twin of touch_round: R = a sqrt 2, round 1: a known wrong body, which both kernels build alike: they roll the ball over each touch (74 faces, 7700.942482). Owed: the rounds cut where they meet, a sharp line, as at the sizes below (decision D97), 7712.815612 (tests/ext.rs); a body that differs from the pin's here is judged by that, not by the pin.
+  row PF6451
+  mode sample
+  param R 14.142135623730951
+  param blend round
+  param edges arcs
+  param nurbs on
+  param s 1.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":3,"outcome":"CornerUnsupported","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_touching_faces","node":3,"outcome":"blend_touching_faces","rank":0,"volume":null}
+  twin scx PF6451 verdict right=analytic
+  twin pin PF6451 verdict right=analytic
+  equivalence required the images are the same faces, so the round is one solid. That both kernels build something from the analytic faces shows only that a body can be built there, so a refusal is no answer; the body they build is itself wrong (touch_round, PF6404)
+
+point touch_round_0_25
+  note R = a sqrt 2, round 0.25: scx builds a known wrong body, the ball rolled over each touch (74 faces, 7719.685183); the pin refuses. Owed: the rounds cut where they meet, a sharp line (decision D97), 7720.063542 (tests/ext.rs).
+  row PF6404
+  mode sample
+  param R 14.142135623730951
+  param blend round
+  param edges arcs
+  param nurbs off
+  param s 0.25
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":3,"outcome":"NotSolidBecause","rank":0,"volume":null}
+  expect known
+  scx {"area":2183.3945776244313,"edges":168,"faces":74,"outcome":"warned","rank":3,"vertices":72,"volume":7719.6851829225525}
+
+point touch_round_0_25_nurbs
+  note NURBS twin of touch_round_0_25: R = a sqrt 2, round 0.25: scx builds a known wrong body, the ball rolled over each touch (74 faces, 7719.685183); the pin refuses. Owed: the rounds cut where they meet, a sharp line (decision D97), 7720.063542 (tests/ext.rs).
+  row PF6451
+  mode sample
+  param R 14.142135623730951
+  param blend round
+  param edges arcs
+  param nurbs on
+  param s 0.25
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":3,"outcome":"CornerUnsupported","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_touching_faces","node":3,"outcome":"blend_touching_faces","rank":0,"volume":null}
+  twin scx PF6451 verdict right=analytic
+  equivalence required the images are the same faces, so the round is one solid. That scx builds something from the analytic faces shows only that a body can be built there; the body it builds is itself wrong (touch_round_0_25, PF6404)
+
+point ball_12
+  note R 12: 6 whole circles (closed form 6383.716272).
+  mode sample
+  param R 12.0
+  param blend none
+  param edges arcs
+  param nurbs off
+  param s 1.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":1734.159501161277,"edges":11,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":6383.716272094461}
+  expect match
+
+point ball_12_nurbs
+  note NURBS twin of ball_12: R 12: 6 whole circles (closed form 6383.716272).
+  mode sample
+  param R 12.0
+  param blend none
+  param edges arcs
+  param nurbs on
+  param s 1.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":1734.1590704338319,"edges":9,"faces":7,"outcome":"valid","rank":4,"vertices":7,"volume":6383.716272094507}
+  expect match
+
+point ball_12_round
+  note R 12, the 6 circles rounded 1 (closed form 6381.343798, tests/ext.rs).
+  mode sample
+  param R 12.0
+  param blend round
+  param edges arcs
+  param nurbs off
+  param s 1.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":1729.4145803107588,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":6381.343797796264}
+  expect match
+
+point ball_12_round_nurbs
+  note NURBS twin of ball_12_round: R 12, the 6 circles rounded 1 (closed form 6381.343798, tests/ext.rs).
+  mode sample
+  param R 12.0
+  param blend round
+  param edges arcs
+  param nurbs on
+  param s 1.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":1729.414473237537,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":6381.343797796265}
+  expect match
+  twin scx PF6041 patches right=both
+  equivalence required the bodies match face for face; the patch count differs only because the comparison's recognition reads a procedural round or chamfer as itself (PF6041), not because either body differs
+
+point ball_12_chamfer
+  note R 12, the 6 circles chamfered 1: scx at the closed form 6309.202696 (D59, each foot 1 along the sphere); the pin 0.025 below, its feet the chord 1 (docs/12 chamfer-section-chord-setback).
+  mode sample
+  param R 12.0
+  param blend chamfer
+  param edges arcs
+  param nurbs off
+  param s 1.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":1706.285210474712,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":6309.177985494133}
+  expect match
+
+point ball_12_chamfer_nurbs
+  note NURBS twin of ball_12_chamfer: R 12, the 6 circles chamfered 1: scx at the closed form 6309.202696 (D59, each foot 1 along the sphere); the pin 0.025 below, its feet the chord 1 (docs/12 chamfer-section-chord-setback).
+  mode sample
+  param R 12.0
+  param blend chamfer
+  param edges arcs
+  param nurbs on
+  param s 1.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":1698.8123669367474,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":6276.042159185863}
+  expect match
+  twin scx PF6008 patches,volume,shape right=analytic
+  twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=analytic
+  equivalence required the images are the same faces, so the chamfer is one solid: nurbs off is at the derived volume (each foot s along its face), nurbs on is another solid on both kernels
+
+point ball_11
+  note R 11: 6 whole circles (closed form 5374.217833).
+  mode sample
+  param R 11.0
+  param blend none
+  param edges arcs
+  param nurbs off
+  param s 1.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":1501.6814619504448,"edges":11,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":5374.217832740939}
+  expect match
+
+point ball_11_nurbs
+  note NURBS twin of ball_11: R 11: 6 whole circles (closed form 5374.217833).
+  mode sample
+  param R 11.0
+  param blend none
+  param edges arcs
+  param nurbs on
+  param s 1.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":1501.6812564414622,"edges":9,"faces":7,"outcome":"valid","rank":4,"vertices":7,"volume":5374.217832741157}
+  expect match
+
+point ball_11_round
+  note R 11, the 6 circles rounded 1 (closed form 5373.576576, tests/ext.rs).
+  mode sample
+  param R 11.0
+  param blend round
+  param edges arcs
+  param nurbs off
+  param s 1.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":1500.3991170753866,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":5373.576576379835}
+  expect match
+
+point ball_11_round_nurbs
+  note NURBS twin of ball_11_round: R 11, the 6 circles rounded 1 (closed form 5373.576576, tests/ext.rs).
+  mode sample
+  param R 11.0
+  param blend round
+  param edges arcs
+  param nurbs on
+  param s 1.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":1500.3990662156061,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":5373.576576379833}
+  expect match
+  twin scx PF6041 patches right=both
+  equivalence required the bodies match face for face; the patch count differs only because the comparison's recognition reads a procedural round or chamfer as itself (PF6041), not because either body differs
+
+point ball_11_chamfer
+  note R 11, the 6 circles chamfered 1: scx at the closed form 5333.598392 (D59); the pin 0.017 below (docs/12 chamfer-section-chord-setback).
+  mode sample
+  param R 11.0
+  param blend chamfer
+  param edges arcs
+  param nurbs off
+  param s 1.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":1489.8086410856645,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":5333.581314498937}
+  expect match
+
+point ball_11_chamfer_nurbs
+  note NURBS twin of ball_11_chamfer: R 11, the 6 circles chamfered 1: scx at the closed form 5333.598392 (D59); the pin 0.017 below (docs/12 chamfer-section-chord-setback).
+  mode sample
+  param R 11.0
+  param blend chamfer
+  param edges arcs
+  param nurbs on
+  param s 1.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":1483.0451290707806,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":5297.853589670959}
+  expect match
+  twin scx PF6008 patches,volume,shape right=analytic
+  twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=analytic
+  equivalence required the images are the same faces, so the chamfer is one solid: nurbs off is at the derived volume (each foot s along its face), nurbs on is another solid on both kernels
+
+point offset_x
+  note The ball moved 2 along x: the edges of the face -x are cut away, +x keeps its four triangles; 11 faces (volume 7778.618169 by section areas, tests/ext.rs).
+  mode sample
+  param R 15.0
+  param blend none
+  param edges arcs
+  param nurbs off
+  param s 1.0
+  param x 2.0
+  param y 0.0
+  param z 0.0
+  pin {"area":2245.9673052897806,"edges":25,"faces":11,"outcome":"valid","rank":4,"vertices":17,"volume":7778.618168895962}
+  expect match
+
+point offset_x_nurbs
+  note NURBS twin of offset_x: The ball moved 2 along x: the edges of the face -x are cut away, +x keeps its four triangles; 11 faces (volume 7778.618169 by section areas, tests/ext.rs).
+  mode sample
+  param R 15.0
+  param blend none
+  param edges arcs
+  param nurbs on
+  param s 1.0
+  param x 2.0
+  param y 0.0
+  param z 0.0
+  pin {"area":2245.9670864221107,"edges":25,"faces":11,"outcome":"valid","rank":4,"vertices":17,"volume":7778.618168895996}
+  expect match
+
+point offset_x_round
+  note The ball moved 2 along x, round 1.
+  mode sample
+  param R 15.0
+  param blend round
+  param edges arcs
+  param nurbs off
+  param s 1.0
+  param x 2.0
+  param y 0.0
+  param z 0.0
+  pin {"area":2234.9204969504462,"edges":67,"faces":28,"outcome":"valid","rank":4,"vertices":42,"volume":7773.658708353037}
+  expect match
+
+point offset_x_round_nurbs
+  note NURBS twin of offset_x_round: The ball moved 2 along x, round 1.
+  mode sample
+  param R 15.0
+  param blend round
+  param edges arcs
+  param nurbs on
+  param s 1.0
+  param x 2.0
+  param y 0.0
+  param z 0.0
+  pin {"area":2234.9204597321454,"edges":67,"faces":28,"outcome":"valid","rank":4,"vertices":42,"volume":7773.6587083530385}
+  expect match
+
+point offset_x_far
+  note The ball moved 6 along x: it does not reach the face -x and holds the corners of +x, which stay sharp; 6 faces (6581.978355).
+  mode sample
+  param R 15.0
+  param blend none
+  param edges arcs
+  param nurbs off
+  param s 1.0
+  param x 6.0
+  param y 0.0
+  param z 0.0
+  pin {"area":1967.5871266938293,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":6581.978355414106}
+  expect match
+
+point offset_x_far_nurbs
+  note NURBS twin of offset_x_far: The ball moved 6 along x: it does not reach the face -x and holds the corners of +x, which stay sharp; 6 faces (6581.978355).
+  mode sample
+  param R 15.0
+  param blend none
+  param edges arcs
+  param nurbs on
+  param s 1.0
+  param x 6.0
+  param y 0.0
+  param z 0.0
+  pin {"area":1967.5870444945542,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":6581.978355414109}
+  expect match
+
+point offset_x_far_round
+  note The ball moved 6 along x, round 1.
+  mode sample
+  param R 15.0
+  param blend round
+  param edges arcs
+  param nurbs off
+  param s 1.0
+  param x 6.0
+  param y 0.0
+  param z 0.0
+  pin {"area":1961.6512917165717,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":6579.153594280871}
+  expect match
+
+point offset_x_far_round_nurbs
+  note NURBS twin of offset_x_far_round: The ball moved 6 along x, round 1.
+  mode sample
+  param R 15.0
+  param blend round
+  param edges arcs
+  param nurbs on
+  param s 1.0
+  param x 6.0
+  param y 0.0
+  param z 0.0
+  pin {"area":1961.6513324124871,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":6579.153594280874}
+  expect match
+
+point offset_xy
+  note The ball moved (2, 3, 0): two corners inside, six of the cube's edges cut away; 7 faces (7483.597032).
+  mode sample
+  param R 15.0
+  param blend none
+  param edges arcs
+  param nurbs off
+  param s 1.0
+  param x 2.0
+  param y 3.0
+  param z 0.0
+  pin {"area":2150.1533920027478,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":10,"volume":7483.597031843656}
+  expect match
+
+point offset_xy_nurbs
+  note NURBS twin of offset_xy: The ball moved (2, 3, 0): two corners inside, six of the cube's edges cut away; 7 faces (7483.597032).
+  mode sample
+  param R 15.0
+  param blend none
+  param edges arcs
+  param nurbs on
+  param s 1.0
+  param x 2.0
+  param y 3.0
+  param z 0.0
+  pin {"area":2150.153124250305,"edges":13,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":7483.597031843733}
+  expect match
+
+point offset_xy_round
+  note The ball moved (2, 3, 0), round 1: past 0.75 the round on the face +y reaches the sharp corners at x = y = 10 (sqrt((R - s)^2 - (7 - s)^2) = sqrt(8^2 + 10^2)); both kernels refuse.
+  row PF6452
+  mode sample
+  param R 15.0
+  param blend round
+  param edges arcs
+  param nurbs off
+  param s 1.0
+  param x 2.0
+  param y 3.0
+  param z 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"refused","name":"blend_too_large","node":3,"outcome":"blend_too_large","rank":0,"volume":null}
+
+point offset_xy_round_nurbs
+  note NURBS twin of offset_xy_round: The ball moved (2, 3, 0), round 1: past 0.75 the round on the face +y reaches the sharp corners at x = y = 10 (sqrt((R - s)^2 - (7 - s)^2) = sqrt(8^2 + 10^2)); both kernels refuse.
+  row PF6452
+  mode sample
+  param R 15.0
+  param blend round
+  param edges arcs
+  param nurbs on
+  param s 1.0
+  param x 2.0
+  param y 3.0
+  param z 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"refused","name":"blend_too_large","node":3,"outcome":"blend_too_large","rank":0,"volume":null}
+
+point offset_xy_round_0_5
+  note The ball moved (2, 3, 0), round 0.5.
+  mode sample
+  param R 15.0
+  param blend round
+  param edges arcs
+  param nurbs off
+  param s 0.5
+  param x 2.0
+  param y 3.0
+  param z 0.0
+  pin {"area":2145.5084760108907,"edges":36,"faces":15,"outcome":"valid","rank":4,"vertices":24,"volume":7482.463991148181}
+  expect match
+
+point offset_xy_round_0_5_nurbs
+  note NURBS twin of offset_xy_round_0_5: The ball moved (2, 3, 0), round 0.5.
+  mode sample
+  param R 15.0
+  param blend round
+  param edges arcs
+  param nurbs on
+  param s 0.5
+  param x 2.0
+  param y 3.0
+  param z 0.0
+  pin {"area":2145.508427169405,"edges":36,"faces":15,"outcome":"valid","rank":4,"vertices":24,"volume":7482.46399114819}
+  expect match
+
+point offset_xy_far
+  note The ball moved (6, 6, 0): the faces -x and -y out of reach, the edge between +x and +y whole; 5 faces (5507.074098).
+  mode sample
+  param R 15.0
+  param blend none
+  param edges arcs
+  param nurbs off
+  param s 1.0
+  param x 6.0
+  param y 6.0
+  param z 0.0
+  pin {"area":1740.4685985190006,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":6,"volume":5507.074097718823}
+  expect match
+
+point offset_xy_far_nurbs
+  note NURBS twin of offset_xy_far: The ball moved (6, 6, 0): the faces -x and -y out of reach, the edge between +x and +y whole; 5 faces (5507.074098).
+  mode sample
+  param R 15.0
+  param blend none
+  param edges arcs
+  param nurbs on
+  param s 1.0
+  param x 6.0
+  param y 6.0
+  param z 0.0
+  pin {"area":1740.4685288728663,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":6,"volume":5507.0740977188125}
+  expect match
+
+point offset_xy_far_round
+  note The ball moved (6, 6, 0), round 1: blends of unequal height end on the same cube edges.
+  mode sample
+  param R 15.0
+  param blend round
+  param edges arcs
+  param nurbs off
+  param s 1.0
+  param x 6.0
+  param y 6.0
+  param z 0.0
+  pin {"area":1726.4766581592144,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":5500.287348601082}
+  expect match
+
+point offset_xy_far_round_nurbs
+  note NURBS twin of offset_xy_far_round: The ball moved (6, 6, 0), round 1: blends of unequal height end on the same cube edges.
+  mode sample
+  param R 15.0
+  param blend round
+  param edges arcs
+  param nurbs on
+  param s 1.0
+  param x 6.0
+  param y 6.0
+  param z 0.0
+  pin {"area":1726.4765696945865,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":5500.287348601082}
+  expect match
+
+point offset_xyz
+  note The ball moved (2, 3, 4): one corner inside, one triangle of its own; 8 faces (6960.319670).
+  mode sample
+  param R 15.0
+  param blend none
+  param edges arcs
+  param nurbs off
+  param s 1.0
+  param x 2.0
+  param y 3.0
+  param z 4.0
+  pin {"area":2030.3671716407557,"edges":20,"faces":8,"outcome":"valid","rank":4,"vertices":14,"volume":6960.319670092457}
+  expect match
+
+point offset_xyz_nurbs
+  note NURBS twin of offset_xyz: The ball moved (2, 3, 4): one corner inside, one triangle of its own; 8 faces (6960.319670).
+  mode sample
+  param R 15.0
+  param blend none
+  param edges arcs
+  param nurbs on
+  param s 1.0
+  param x 2.0
+  param y 3.0
+  param z 4.0
+  pin {"area":2030.366934099758,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":6960.31967009253}
+  expect match
+
+point offset_xyz_round
+  note The ball moved (2, 3, 4), round 1: it would use up the small triangle at the corner -++, 0.13 outside the ball; both kernels refuse (0.1 builds).
+  row PF6452
+  mode sample
+  param R 15.0
+  param blend round
+  param edges arcs
+  param nurbs off
+  param s 1.0
+  param x 2.0
+  param y 3.0
+  param z 4.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":3,"outcome":"blend_via_setback","rank":0,"volume":null}
+
+point offset_xyz_round_nurbs
+  note NURBS twin of offset_xyz_round: The ball moved (2, 3, 4), round 1: it would use up the small triangle at the corner -++, 0.13 outside the ball; both kernels refuse (0.1 builds).
+  row PF6452
+  mode sample
+  param R 15.0
+  param blend round
+  param edges arcs
+  param nurbs on
+  param s 1.0
+  param x 2.0
+  param y 3.0
+  param z 4.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":3,"outcome":"blend_via_setback","rank":0,"volume":null}
+
+point offset_xyz_round_0_1
+  note The ball moved (2, 3, 4), round 0.1.
+  mode sample
+  param R 15.0
+  param blend round
+  param edges arcs
+  param nurbs off
+  param s 0.1
+  param x 2.0
+  param y 3.0
+  param z 4.0
+  pin {"area":2029.3994404026303,"edges":55,"faces":21,"outcome":"valid","rank":4,"vertices":36,"volume":6960.27171708992}
+  expect match
+
+point offset_xyz_round_0_1_nurbs
+  note NURBS twin of offset_xyz_round_0_1: The ball moved (2, 3, 4), round 0.1.
+  mode sample
+  param R 15.0
+  param blend round
+  param edges arcs
+  param nurbs on
+  param s 0.1
+  param x 2.0
+  param y 3.0
+  param z 4.0
+  pin {"area":2029.3991462306535,"edges":55,"faces":21,"outcome":"valid","rank":4,"vertices":36,"volume":6960.271717089927}
+  expect match
+  twin scx PF6041 patches right=both
+  equivalence required the bodies match face for face; the patch count differs only because the comparison's recognition reads a procedural round or chamfer as itself (PF6041), not because either body differs
+
+point offset_xyz_far
+  note The ball moved (6, 6, 6): 3 cube faces left and one sphere face (4604.093833).
+  mode sample
+  param R 15.0
+  param blend none
+  param edges arcs
+  param nurbs off
+  param s 1.0
+  param x 6.0
+  param y 6.0
+  param z 6.0
+  pin {"area":1568.3002606398247,"edges":8,"faces":4,"outcome":"valid","rank":4,"vertices":6,"volume":4604.093833460402}
+  expect match
+
+point offset_xyz_far_nurbs
+  note NURBS twin of offset_xyz_far: The ball moved (6, 6, 6): 3 cube faces left and one sphere face (4604.093833).
+  mode sample
+  param R 15.0
+  param blend none
+  param edges arcs
+  param nurbs on
+  param s 1.0
+  param x 6.0
+  param y 6.0
+  param z 6.0
+  pin {"area":1568.3001969038169,"edges":8,"faces":4,"outcome":"valid","rank":4,"vertices":6,"volume":4604.093833460397}
+  expect match
+
+point offset_xyz_far_round
+  note The ball moved (6, 6, 6), round 1.
+  mode sample
+  param R 15.0
+  param blend round
+  param edges arcs
+  param nurbs off
+  param s 1.0
+  param x 6.0
+  param y 6.0
+  param z 6.0
+  pin {"area":1545.799682920106,"edges":16,"faces":8,"outcome":"valid","rank":4,"vertices":10,"volume":4593.092039924872}
+  expect match
+
+point offset_xyz_far_round_nurbs
+  note NURBS twin of offset_xyz_far_round: The ball moved (6, 6, 6), round 1.
+  mode sample
+  param R 15.0
+  param blend round
+  param edges arcs
+  param nurbs on
+  param s 1.0
+  param x 6.0
+  param y 6.0
+  param z 6.0
+  pin {"area":1545.799387433788,"edges":16,"faces":8,"outcome":"valid","rank":4,"vertices":10,"volume":4593.092039924872}
+  expect match
+  twin scx PF6041 patches right=both
+  equivalence required the bodies match face for face; the patch count differs only because the comparison's recognition reads a procedural round or chamfer as itself (PF6041), not because either body differs
+
+point corners_collide
+  note Brett's report 20261221T234156Z-7f462d85: the cube edges left between the triangles are 2.56 long and the rounds from their two ends use them up; scx and the pin refuse. Owed: the rounds cut where they meet, a sharp line, 7720.732413 (tests/ext.rs).
+  row PF6404
+  mode sample
+  param R 14.2
+  param blend round
+  param edges arcs
+  param nurbs off
+  param s 1.5
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":null,"kind":"pin","name":"ContinuesInto","node":3,"outcome":"ContinuesInto","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":3,"outcome":"blend_corner_solve","rank":0,"volume":null}
+
+point corners_collide_nurbs
+  note NURBS twin of corners_collide: Brett's report 20261221T234156Z-7f462d85: the cube edges left between the triangles are 2.56 long and the rounds from their two ends use them up; scx and the pin refuse. Owed: the rounds cut where they meet, a sharp line, 7720.732413 (tests/ext.rs).
+  row PF6404
+  mode sample
+  param R 14.2
+  param blend round
+  param edges arcs
+  param nurbs on
+  param s 1.5
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":null,"kind":"pin","name":"ContinuesInto","node":3,"outcome":"ContinuesInto","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":3,"outcome":"blend_corner_solve","rank":0,"volume":null}
+
+point offset_x_chamfer
+  note The ball moved 2 along x, chamfer 0.5: beside the kept edges of +x the two chamfers are of unequal height; the pin builds, its volume confirmed by integration (7761.1345).
+  row PF6449
+  mode sample
+  param R 15.0
+  param blend chamfer
+  param edges arcs
+  param nurbs off
+  param s 0.5
+  param x 2.0
+  param y 0.0
+  param z 0.0
+  pin {"area":2226.1585951859734,"edges":67,"faces":28,"outcome":"valid","rank":4,"vertices":42,"volume":7761.134434970906}
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":3,"outcome":"blend_corner_solve","rank":0,"volume":null}
+
+point offset_x_chamfer_nurbs
+  note NURBS twin of offset_x_chamfer: The ball moved 2 along x, chamfer 0.5: beside the kept edges of +x the two chamfers are of unequal height; the pin builds, its volume confirmed by integration (7761.1345).
+  mode sample
+  param R 15.0
+  param blend chamfer
+  param edges arcs
+  param nurbs on
+  param s 0.5
+  param x 2.0
+  param y 0.0
+  param z 0.0
+  pin {"area":2225.1230299739414,"edges":67,"faces":28,"outcome":"valid","rank":4,"vertices":42,"volume":7759.492659300607}
+  expect match
+  twin scx PF6449 verdict right=analytic
+  twin pin pin-chamfer-volume-changes-over-nurbs shape right=analytic
+  equivalence required the images are the same faces, so the chamfer is one solid: the volume of the pin with nurbs off is confirmed by integration; scx refuses that input and builds the images, as the pin does, to another solid (PF6008)
+
+point offset_xy_far_chamfer
+  note The ball moved (6, 6, 0), chamfer 1: chamfers of unequal height meet at the cube's edges; the pin builds, its volume confirmed by integration (5466.5484; D59 5466.5561).
+  row PF6449
+  mode sample
+  param R 15.0
+  param blend chamfer
+  param edges arcs
+  param nurbs off
+  param s 1.0
+  param x 6.0
+  param y 6.0
+  param z 0.0
+  pin {"area":1708.3434283716254,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":5466.5482226183185}
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":3,"outcome":"blend_corner_solve","rank":0,"volume":null}
+
+point offset_xy_far_chamfer_nurbs
+  note NURBS twin of offset_xy_far_chamfer: The ball moved (6, 6, 0), chamfer 1: chamfers of unequal height meet at the cube's edges; the pin builds, its volume confirmed by integration (5466.5484; D59 5466.5561).
+  mode sample
+  param R 15.0
+  param blend chamfer
+  param edges arcs
+  param nurbs on
+  param s 1.0
+  param x 6.0
+  param y 6.0
+  param z 0.0
+  pin {"area":1705.5887705173545,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":5460.055265686649}
+  expect match
+  twin scx PF6449 verdict right=analytic
+  twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=analytic
+  equivalence required the images are the same faces, so the chamfer is one solid: the volume of the pin with nurbs off is confirmed by integration; scx refuses that input and builds the images, as the pin does, to another solid (PF6008)

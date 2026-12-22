@@ -48,8 +48,8 @@ fn box_sphere_cap_rounded_arcs_agree() {
     assert!((b - 7895.887372).abs() <= 1e-5, "{b}");
 }
 
-/// G, chamfer 2: wider than the arcs' corners allow; both kernels refuse it (an expected
-/// refusal on both, not a kernel row).
+/// G, chamfer 2: past 1.18 the chamfers from the two ends of each cube edge use it up; both
+/// kernels refuse it, though its body exists (row PF6404).
 #[test]
 fn box_sphere_cap_chamfer_two_is_refused_by_both() {
     let s = case(

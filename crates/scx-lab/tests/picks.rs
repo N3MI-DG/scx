@@ -459,6 +459,71 @@ fn the_iw2_closed_form_holds_its_known_values() {
     assert!((ring - want).abs() < 1e-11 * want, "{ring} {want}");
 }
 
+/// `box_sphere_cap`'s `edges` choice (row PF6403) near the touch at R = 10 sqrt 2: `all` picks
+/// the 24 arcs and every piece of a cube edge in the body, however short. The cube edges are
+/// found here apart from the pick, by their ends: both on one line where two coordinates are 10
+/// in size. Centred there are 12 while R > 10 sqrt 2 (2 sqrt(R^2 - 200) long: 0.0075 mm at 5e-7
+/// above) and none at or below it, where the circles touch. Off centre the edges left are those
+/// nearer the ball's centre than R: moved 6 along x, 4 round +x (10.8) and 4 along x (14.1);
+/// moved 6 along x and y, +x +y (5.7) and 2 more on each of +x and +y (10.8). The unblended body
+/// is as the case expects it at each of them.
+#[test]
+fn box_sphere_cap_all_takes_every_cube_edge_left_beside_the_touch() {
+    let path = format!("{}/cases/box_sphere_cap.rhai", env!("CARGO_MANIFEST_DIR"));
+    let source = std::fs::read_to_string(path).unwrap_or_default();
+    let touch = 200.0_f64.sqrt();
+    let on_cube_edge = |a: [f64; 3], b: [f64; 3]| {
+        let same = |i: usize| (a[i].abs() - 10.0).abs() <= 1e-6 && (a[i] - b[i]).abs() <= 1e-6;
+        (0..3).filter(|&i| same(i)).count() == 2
+    };
+    for (r, x, y, cube_edges) in [
+        (15.0, 0.0, 0.0, 12),
+        (touch + 5e-6, 0.0, 0.0, 12),
+        (touch + 5e-7, 0.0, 0.0, 12),
+        (touch, 0.0, 0.0, 0),
+        (touch - 5e-7, 0.0, 0.0, 0),
+        (touch - 5e-6, 0.0, 0.0, 0),
+        (12.0, 0.0, 0.0, 0),
+        (15.0, 6.0, 0.0, 8),
+        (15.0, 6.0, 6.0, 5),
+    ] {
+        let place = [
+            ("R", Value::Num(r)),
+            ("x", Value::Num(x)),
+            ("y", Value::Num(y)),
+        ];
+        let mut plain = place.to_vec();
+        plain.push(("blend", text("none")));
+        let m = sample("box_sphere_cap", &plain);
+        assert!(m.outcome.rank >= 3 && m.unmet.is_empty(), "R {r}: {m:?}");
+        for nurbs in ["off", "on"] {
+            let took = |edges: &str| {
+                let mut point = place.to_vec();
+                point.extend([("edges", text(edges)), ("nurbs", text(nurbs))]);
+                let case = load(&source, &at(&point)).unwrap_or_else(|e| panic!("{e}"));
+                let node = case
+                    .nodes
+                    .iter()
+                    .position(|n| matches!(n, scx_lab::case::Node::Blend { .. }))
+                    .unwrap_or_else(|| panic!("no blend"));
+                blend_targets(&case, node, Mode::Sample).unwrap_or_else(|x| panic!("{x:?}"))
+            };
+            let (body, all) = took("all");
+            let (_, arcs) = took("arcs");
+            let left: Vec<_> = body
+                .edges()
+                .filter(|e| on_cube_edge(e.start().point().to_array(), e.end().point().to_array()))
+                .map(scx_brep::Edge::id)
+                .collect();
+            let at = format!("R {r} at ({x}, {y}), nurbs {nurbs}");
+            assert_eq!(left.len(), cube_edges, "{at}");
+            assert!(left.iter().all(|e| !arcs.contains(e)), "{at}");
+            assert!(left.iter().chain(&arcs).all(|e| all.contains(e)), "{at}");
+            assert_eq!(all.len(), left.len() + arcs.len(), "{at}");
+        }
+    }
+}
+
 /// `torus_groove_rim`'s sphere (PF6361): the profile's integrals over arcs in the (rho, z)
 /// half plane by Green's theorem, an arc of the circle about `(cr, cz)` of radius `r` from
 /// angle `a0` to `a1`: (the area's line integral, the moment rho's), each with the sign of
