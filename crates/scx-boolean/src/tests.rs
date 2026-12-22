@@ -38,6 +38,7 @@ mod nary;
 mod nonmanifold;
 mod own_crossing;
 mod own_edge;
+mod runs_beside;
 mod sampled_span;
 pub(crate) mod seam_on_rim;
 mod seams;

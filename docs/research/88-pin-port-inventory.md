@@ -147878,3 +147878,34 @@ alone, and a round end meets the notch's walls tangent.
   a slot's wall of 8 uses, cleared, the same as when rows were left out (5.3 to 7.1), against 0.015 ms for the sampled
   reading; 0.02 to 0.56 ms for the controls that are wraps, refused.
 - sampled: no new site; the overturning is proved, the first reading sampled as before. retries: none. splits: none.
+## PF5098 as built: a wrapped wall read through its net, and a rail beside its rim (12-22)
+
+- **The rail's pcurve ends on its support's net** (`scx_blend::geom::held_to_net`). A rail that runs to the side of a
+  procedural support's net was traced there to rounding, up to 6e-15 past it, and the face it bounds then had no net under
+  its last strip, so the Boolean refused the wall (`Unsupported Nurbs`). Its control points past the side are put on the
+  side, and what that moves the rail by, lifted to model space over the box it moves in (`scx_surface::blend::move_lifted`),
+  is part of its recorded bound. Only where the rail is not proved inside the side: it ends there, or touches it
+  between its ends, as #29753's does at the rim's lowest point (read at stations: 7e-15 mm over the side in the middle,
+  7e-4 mm inside it at the ends). A rail with a weight other than 1 is left as
+  traced (its stored points are its numerators over its weights only to rounding). A rail whose control points alone pass it is left as traced, and so is one used past its own knots, whose points there are no mean of its control points.
+  A rail that runs on past the side by more than the zone is left as traced and refused by
+  the reader as before; `read_as` takes no allowance.
+- **A NURBS pcurve's ends are read in its control points' box** (`scx_brep::boundary::control_box`). The interval
+  evaluation of an end was up to 5e-15 wider, and joined into the face's box as a gap piece. A use past the curve's knots
+  keeps the interval enclosure, and so does one with a weight other than 1.
+- **A run beside a neighbour edge is the neighbour's** (`scx_boolean::contact::runs_beside_an_edge`), the pin's
+  `merge_runs_read_on_neighbour_edges` (#29445, #29753). A full-depth chamfer's rail rises to the pocket's rim at a vertex;
+  near it both lie on the band's cylinder. The rail's span there cut the rim where the rail leaves the cylinder and left two
+  edges lying along each other. The span is dropped where a run of the rim that itself stays covers it from the vertex through
+  the split, by the certified gap both ways within the distance it was read at, and nothing else that stage 2 finds is at the
+  split (the pin's `other_event_at_point`), nor any contact whose midpoint stage 3 would join to the split's. Two runs that cover each other both stay. The pin samples 17 points of the section curve.
+- Built, under Prove and under Sample: #29753 in a band wider than the pocket, and #29445 with its round end drawn as one arc or two.
+  Under Sample the round pocket's sleeve has 8 faces, 10 under Prove: `touch_edges_across` asks the rail's meetings with the
+  rim within a reach made from the runs' bounds (2.5e-5, 9.5e-4 under Prove), is given an overlap round the touch instead of
+  a point, and leaves the wall whole (PF5043). The cut has 8 faces in both.
+- **A zero that owes states no accuracy** (`scx_num::cert::Recorded::stated`). `owing` gives an entity with no record one of
+  accuracy 0 to carry its mark. It means what no record means, within the resolution: Sample's rails stand 5.5e-7 mm from the
+  exact ones with it. Three readers took it as exact: a map that stretches left it 0, where no record becomes the resolution
+  stretched; the check's lean of an edge at a joint (`gaps::stated`); and the lens' `near_bound`. They read it as no record.
+- Not yet: #28779
+  (PF5043, `LoopSense`) and #29753 with the band's ends touching the pocket, chamfers 0.2 and 0.1 (`EdgeSurface`).
