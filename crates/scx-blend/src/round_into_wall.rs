@@ -177,14 +177,16 @@ struct Leaning {
 }
 
 /// A wall whose foot ends a picked edge. It ends the blend in either wall-foot setting: past the
-/// edge's end, what lies on its material's side is given back, as far as the box reaches (the
-/// blend runs on there with the wall gone, along an edge that was not picked). Beside the edge it
+/// edge's end, what lies on its material's side is given back, to past the part (the blend runs on
+/// there with the wall gone, along an edge that was not picked). Beside the edge it
 /// is given back within the run's own walls alone, for past them the wall is not there (rows
 /// PF6714, PF6516, PF6587).
 #[derive(Debug, Clone)]
 struct EndWall {
     /// The region of the face within which the wall's material lies.
     outline: Vec<Segment>,
+    /// That region with all the blend can run on over past the edge's end ([`run_on`]).
+    past: Vec<Segment>,
     /// The wall's plane where it leans, as [`Leaning::walls`].
     plane: Option<(Point3, Vec3)>,
     /// The picked edge, its end on the wall, and its unit direction out of it there.
@@ -193,24 +195,40 @@ struct EndWall {
 }
 
 impl EndWall {
-    /// The wall across the foot `g`, that ends the edge `pick`; `None` where the two share no
-    /// vertex.
+    /// The wall across the foot `g`, that ends the edge `pick`, its material in the box `near` of
+    /// `frame`; `None` where the two share no vertex.
     fn new(
         body: &Brep,
-        g: EdgeId,
-        pick: EdgeId,
-        outline: Vec<Segment>,
+        [g, pick]: [EdgeId; 2],
+        near: &[Point2; 4],
         plane: Option<(Point3, Vec3)>,
+        frame: &Frame,
     ) -> Option<Self> {
         let of_foot = ends(body, g)?;
         let v = ends(body, pick)?
             .into_iter()
             .find(|v| of_foot.contains(v))?;
+        let beyond = (body.vertex(v)?.point(), -leaving(body, pick, v)?);
+        let straight = matches!(
+            body.edge(pick)?.shape(),
+            EdgeShape::Curve {
+                curve: Curve::Line(_),
+                ..
+            }
+        );
+        let past = run_on(
+            near,
+            body.bounding_box()?.corners(),
+            beyond,
+            straight,
+            frame,
+        );
         Some(Self {
-            outline,
+            outline: outline_of(near),
+            past: outline_of(&past),
             plane,
             pick,
-            beyond: (body.vertex(v)?.point(), -leaving(body, pick, v)?),
+            beyond,
         })
     }
 
@@ -230,7 +248,8 @@ impl EndWall {
             walls: self.plane.into_iter().chain(beyond).collect(),
             convex: true,
         };
-        leaning_solid(column, &self.outline, &walls, cx)
+        let outline = if past { &self.past } else { &self.outline };
+        leaning_solid(column, outline, &walls, cx)
     }
 }
 
@@ -1010,6 +1029,55 @@ fn box_around(pieces: &[Segment], grow: f64) -> Option<[Point2; 4]> {
     ])
 }
 
+/// The rectangle of `corners`, corner to corner, as an outline.
+fn outline_of(&[c0, c1, c2, c3]: &[Point2; 4]) -> Vec<Segment> {
+    vec![
+        Segment::line(c0, c1),
+        Segment::line(c1, c2),
+        Segment::line(c2, c3),
+        Segment::line(c3, c0),
+    ]
+}
+
+/// The box `near` of `frame` (counter-clockwise from its least corner) carried on along a picked
+/// edge's own line past its end `beyond` (the end and the unit direction out of it), by all that
+/// the part, whose box has the corners `part`, extends that way; for an edge that is not
+/// `straight`, which may run on anywhere in the part, grown to hold all of it (row PF6714: a box
+/// of a few sizes past the wall's own feet left the edge beyond it blended).
+fn run_on(
+    near: &[Point2; 4],
+    part: [Point3; 8],
+    (from, out): (Point3, Vec3),
+    straight: bool,
+    frame: &Frame,
+) -> [Point2; 4] {
+    let [lo, _, hi, _] = *near;
+    let (mut lx, mut ly, mut hx, mut hy) = (lo.x, lo.y, hi.x, hi.y);
+    let mut take = |p: Point2| {
+        (lx, ly) = (lx.min(p.x), ly.min(p.y));
+        (hx, hy) = (hx.max(p.x), hy.max(p.y));
+    };
+    if straight {
+        let far = part
+            .iter()
+            .map(|&c| (c - from).dot(out))
+            .fold(0.0, f64::max);
+        let way = seen(frame, from + out * far) - seen(frame, from);
+        take(lo + way);
+        take(hi + way);
+    } else {
+        for c in part {
+            take(seen(frame, c));
+        }
+    }
+    [
+        Point2::new(lx, ly),
+        Point2::new(hx, ly),
+        Point2::new(hx, hy),
+        Point2::new(lx, hy),
+    ]
+}
+
 /// A wall's foot on the face and the planar wall standing on it.
 type Foot = (EdgeId, FaceId);
 
@@ -1480,15 +1548,11 @@ fn plan(
                 let Some((walls, outline)) = leaning_walls(body, &run, up, &frame, size) else {
                     continue;
                 };
-                let Some([c0, c1, c2, c3]) = box_around(&outline, GROW * size) else {
+                let Some(corners) = box_around(&outline, GROW * size) else {
                     continue;
                 };
-                let rect = vec![
-                    Segment::line(c0, c1),
-                    Segment::line(c1, c2),
-                    Segment::line(c2, c3),
-                    Segment::line(c3, c0),
-                ];
+                let [c0, _, c2, _] = corners;
+                let rect = outline_of(&corners);
                 // the box below holds walls only, as the loops' (below): up to two sizes short
                 // of the lowest picked edge over it, none where that leaves nothing
                 let off_face = picked.iter().filter(|q| !on_face.contains(q));
@@ -1513,7 +1577,7 @@ fn plan(
                             .map(|ahead| beside(&uses, q, ahead))
                             .contains(&Some(g))
                         {
-                            ends.extend(EndWall::new(body, g, q, rect.clone(), Some(wall)));
+                            ends.extend(EndWall::new(body, [g, q], &corners, Some(wall), &frame));
                         }
                     }
                 }
@@ -2947,7 +3011,7 @@ pub(crate) fn blend_into_walls(
                 let Some(past) = end.solid(column, true, cx)? else {
                     return Ok(None);
                 };
-                returns.push((&end.outline, past, Some(end.pick)));
+                returns.push((&end.past, past, Some(end.pick)));
             }
         }
         for (outline, solid, own) in returns {

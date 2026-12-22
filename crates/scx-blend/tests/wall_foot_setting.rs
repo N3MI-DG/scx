@@ -954,6 +954,79 @@ fn a_leaning_wall_that_ends_the_edge_ends_the_blend_in_either_setting() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Row `PF6714`: a leaning wall over x 20..30 ends the picked edge at x 20 and stops 1, 5 or 20
+/// sizes short of the part's end, with the wall A over x 5..15 beside the edge: what the blend
+/// would run on over past the wall is given back to the part's own end, however far that is (a box
+/// 4 sizes past the wall's foot left the edge beyond it blended, which was not picked). The same
+/// with the part the other way round, and at x 2000.
+#[test]
+fn a_leaning_end_wall_short_of_the_part_s_end_gives_back_all_past_it() {
+    let f = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let mut wrong = Vec::new();
+    for (sizes, lean, back, way, at) in [
+        (1.0, 1.0, 30.0, 1.0, 0.0),
+        (5.0, 1.0, 30.0, 1.0, 0.0),
+        (5.0, 1.0, 10.0, 1.0, 0.0),
+        (5.0, -1.0, 30.0, -1.0, 0.0),
+        (20.0, -1.0, 30.0, 1.0, 0.0),
+        (20.0, 1.0, 30.0, -1.0, 0.0),
+        (20.0, 1.0, 30.0, 1.0, 2000.0),
+    ] {
+        for d in [2.0_f64, 3.0] {
+            let long = 30.0 + sizes * d;
+            // a box over x `a` to `b`, the part's own way along x
+            let over = |a: f64, b: f64, y: [f64; 2], z: [f64; 2]| {
+                let x = (at + way * a).min(at + way * b);
+                block([x, y[0], z[0]], [b - a, y[1] - y[0], z[1] - z[0]])
+            };
+            let mut side = [
+                [20.0, 10.0],
+                [30.0, 10.0],
+                [30.0, 14.0],
+                [20.0 + 2.0 * lean, 14.0],
+            ]
+            .map(|[x, z]| [at + way * x, z]);
+            if way < 0.0 {
+                side.reverse();
+            }
+            let base = over(0.0, long, [0.0, 30.0], [0.0, 10.0]);
+            let b = union(&base, &extrude_in(&f, polygon(&side), vec![], -10.0, 0.0));
+            let b = union(&b, &over(5.0, 15.0, [1.5, back], [10.0, 14.0]));
+            let e = edge_at(&b, [at + way * 16.0, 0.0, 10.0]);
+            let t = d - 1.5;
+            // the volumes are read about the origin, so more coarsely far from it
+            let tol = f64::max(1e-7, 1e-9 * at);
+            // over the 20 of the edge, less the end wall's lean, less A's 10 where it stops on A
+            let flat = 10.0 * d * d - lean * d * d * d / 12.0;
+            let rolled =
+                20.0 * d * d * (1.0 - PI / 4.0) - 0.5 * lean * d * d * d * (5.0 / 6.0 - PI / 4.0);
+            let chord = t * (d * d - t * t).sqrt();
+            let on_a = 10.0 * (d * t - 0.5 * (chord + d * d * scx_num::fmath::asin(t / d)));
+            for (how, got, want) in [
+                ("chamfer under", chamfer_cut_under(&b, &[e], d), flat),
+                ("chamfer stop", chamfer(&b, &[e], d), flat - 5.0 * t * t),
+                ("round under", round_cut_under(&b, &[e], d), rolled),
+                ("round stop", round(&b, &[e], d), rolled - on_a),
+            ] {
+                let what = format!(
+                    "{how} {d}, {sizes} sizes short, leaning {lean}, A to {back}, way {way}, at {at}"
+                );
+                match got {
+                    Err(why) => wrong.push(format!("{what}: {why:?}")),
+                    Ok(got) => {
+                        sound(&what, &got);
+                        let takes = vol(&b) - vol(&got);
+                        if (takes - want).abs() >= tol {
+                            wrong.push(format!("{what}: {takes} against {want}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// Row `PF6714`: a wall 3 long and 10 deep, square or its near side leaning, stands on the edge of a
 /// block, the edge picked on both sides of it. Each blend ends on it, in either setting and pick
 /// order: neither is run on under it, nor given back by the other's.
