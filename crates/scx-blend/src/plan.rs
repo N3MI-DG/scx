@@ -366,6 +366,15 @@ pub enum Overflow {
         /// The straight edge.
         edge: EdgeId,
     },
+    /// The chain's round along a circle runs into a round along another circle at `vertex`,
+    /// where the two circles touch and no edge lies between them (row `PF6404`). Not in a
+    /// [`Plan`]: read from the arcs at the vertex when the plan is inserted.
+    Touches {
+        /// The chain's index in [`Plan::chains`].
+        chain: usize,
+        /// Where the circles touch.
+        vertex: VertexId,
+    },
 }
 
 impl fmt::Display for Overflow {
@@ -388,6 +397,9 @@ impl fmt::Display for Overflow {
             ),
             Self::UsesUp { .. } => f.write_str(
                 "the blend uses up the straight edge between its arc and the next one of the circle",
+            ),
+            Self::Touches { .. } => f.write_str(
+                "the blend runs into another circle's at the point where the two circles touch",
             ),
         }
     }
@@ -7098,6 +7110,7 @@ impl scx_brep::Located for Overflow {
             } => [vertex.loci(), face.loci(), met.loci()].concat(),
             Self::Crosses { face, at, .. } => [face.loci(), at.loci()].concat(),
             Self::UsesUp { edge, .. } => edge.loci(),
+            Self::Touches { vertex, .. } => vertex.loci(),
         }
     }
 }

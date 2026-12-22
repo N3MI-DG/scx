@@ -280,7 +280,8 @@ pub(crate) fn leaves(body: &Brep, plan: &Plan) -> Option<Overflow> {
         Overflow::Unsettled { .. }
         | Overflow::End { .. }
         | Overflow::Crosses { .. }
-        | Overflow::UsesUp { .. } => false,
+        | Overflow::UsesUp { .. }
+        | Overflow::Touches { .. } => false,
     })
 }
 
@@ -1168,7 +1169,8 @@ const fn overflow_chain(o: &Overflow) -> usize {
         | Overflow::Unsettled { chain, .. }
         | Overflow::End { chain, .. }
         | Overflow::Crosses { chain, .. }
-        | Overflow::UsesUp { chain, .. } => chain,
+        | Overflow::UsesUp { chain, .. }
+        | Overflow::Touches { chain, .. } => chain,
     }
 }
 

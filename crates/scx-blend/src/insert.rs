@@ -7278,7 +7278,8 @@ fn runs_out_first(
         Overflow::Off { .. }
         | Overflow::End { .. }
         | Overflow::Crosses { .. }
-        | Overflow::UsesUp { .. } => true,
+        | Overflow::UsesUp { .. }
+        | Overflow::Touches { .. } => true,
         Overflow::Unsettled { .. } => false,
     });
     let Some(&Overflow::Leaves { chain, run, leave }) = first else {
