@@ -602,15 +602,14 @@ fn a_sphere_s_meridian_turns_by_the_length_across_its_middle() {
     assert!(matches!(refusal(err), ExtendRefusal::Wraps(_)));
 }
 
-/// Rulings and meridians turned past half a turn: the plane through the axis and the turned
-/// curve cuts the sides in two places each, and the one on the axis's far side is passed on
-/// the way. Each area is the turned angle's sector, the length across measured at the edge's
+/// Rulings and meridians turned past half a turn, and a meridian just under and just over
+/// one: the plane through the axis and the turned curve cuts the sides in two places each,
+/// and past half a turn the one on the axis's far side is passed on the way. Each area is the turned angle's sector, the length across measured at the edge's
 /// middle: a sphere's `θ·R²·(sin v1 - sin v0)`, a cone's `(θ/2)(r0 + r1)·slant`, a cylinder's
 /// `θ·r·h`, a torus's `θ·r·[R w + r sin w]`.
 #[test]
 fn a_side_turned_past_half_a_turn_ends_on_the_turned_curve() {
     let grown = |b: &Brep, at: [f64; 3], d: f64, turn: f64, want: f64, to: [f64; 3]| {
-        assert!(turn > PI);
         let out = natural(b, edge_through(b, at), d);
         let got = total_area(&out);
         assert!(rel(got, want) < 1e-12, "{d}: {got} {want}");
@@ -623,8 +622,10 @@ fn a_side_turned_past_half_a_turn_ends_on_the_turned_curve() {
     let sphere = Surface::Sphere(Sphere::new(plain(), mm(r), Sense::Forward).unwrap());
     let b = patch(&sphere, [0.0, PI / 2.0], [0.0, PI / 3.0]);
     let (rho, z) = (r * fmath::cos(0.4), r * fmath::sin(0.4));
-    for d in [12.0, 16.0] {
+    // half a turn is 10.8828 across; the area is 21.7656 + 4 d
+    for (d, past) in [(10.8, false), (11.0, true), (12.0, true), (16.0, true)] {
         let turn = d / (r * fmath::cos(PI / 6.0));
+        assert_eq!(turn > PI, past);
         let want = (PI / 2.0 + turn) * r * r * fmath::sin(PI / 3.0);
         grown(&b, [rho, 0.0, z], d, turn, want, round(rho, turn, z));
     }
