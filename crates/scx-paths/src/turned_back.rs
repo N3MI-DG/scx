@@ -61,7 +61,7 @@ const MOST_HALVINGS: u32 = 40;
 const FINE_OUTLINE: f64 = 1.0 / 64.0;
 /// The equal parts of each path piece whose tangent and curvature are enclosed once.
 const PARTS: u32 = 16;
-/// The equal steps each side of the outline is read in for a crossing ([`Walls::meets`]).
+/// The equal steps each side of the outline is read in ([`Walls::meets`], [`Walls::along`]).
 const OUTLINE_STEPS: u32 = 128;
 /// The slack kept on every angle compared (radians), far over its rounding.
 const ANGLE_SLACK: f64 = 1e-9;
@@ -454,37 +454,47 @@ impl Walls {
     }
 
     /// Whether the outline part `c` over the stretch `s` keeps clear of the section at the
-    /// path's start, or of the one at its `end`; `outline` is the whole profile's offsets.
-    fn cap_clear(&self, c: Cell, s: [f64; 2], end: bool, outline: [Ivl; 2]) -> Option<bool> {
+    /// path's start, or of the one at its `end`; `along` is [`Self::along`].
+    fn cap_clear(&self, c: Cell, s: [f64; 2], end: bool, along: Ivl) -> Option<bool> {
         let w = self.held(c)?.w;
         let [s0, s1] = s;
         let last = self.segs.len() as f64;
         let cap = self.over(if end { last } else { 0.0 }, if end { last } else { 0.0 })?;
-        let (to_cap, way) = if end {
-            ([s0, last], -1.0)
-        } else {
-            ([0.0, s1], 1.0)
-        };
-        let [a, b] = to_cap;
+        let [a, b] = if end { [s0, last] } else { [0.0, s1] };
         if self.crosses_one_way(w, &self.over(a, b)?) {
             return Some(true);
         }
         let walls = Self::track(w, &self.over(s0, s1)?)?;
-        if apart(walls, Self::track(outline, &cap)?, self.zone) {
-            return Some(true);
-        }
-        Some(self.past(walls, Self::track(w, &cap)?, &cap, way))
+        Some(self.off_section(walls, Self::track(w, &cap)?, &cap, along))
     }
 
-    /// Whether everything in `walls` lies past (`way` 1) or short of (-1) the section `cap`
-    /// holds, `own` the same offsets at that section.
-    fn past(&self, walls: [Ivl; 2], own: [Ivl; 2], cap: &[Part], way: f64) -> bool {
-        let Some(turn) = cap.first().map(|p| sum(p.turn, self.lean)) else {
+    /// Whether everything in `walls` keeps more than the zone off the section `cap` holds: off
+    /// its plane, on either side (a ring's end comes back behind its start), or past the
+    /// profile's ends along it. `own` is the same offsets at that section: its points at one
+    /// height lie on a line square to its normal's part in the path's plane, and lie `along` it
+    /// from the path.
+    fn off_section(&self, walls: [Ivl; 2], own: [Ivl; 2], cap: &[Part], along: Ivl) -> bool {
+        let Some((turn, at)) = cap.first().map(|p| (sum(p.turn, self.lean), p.at)) else {
             return false;
         };
-        let ([c, s], [x, y], [ox, oy]) = (turned(turn), walls, own);
-        let ahead = ((x - ox) * c + (y - oy) * s) * Ivl::from(way);
-        ahead.lo > self.zone
+        let ([c, s], [x, y], [ox, oy], [px, py]) = (turned(turn), walls, own, at);
+        let off = |v: Ivl, from: Ivl| v.lo > from.hi + self.zone || v.hi < from.lo - self.zone;
+        off((x - ox) * c + (y - oy) * s, Ivl::from(0.0)) || off((y - py) * c - (x - px) * s, along)
+    }
+
+    /// How far the profile's points lie along a section's line from the path
+    /// ([`Self::off_section`]), read over its outline's steps.
+    fn along(&self) -> Option<Ivl> {
+        let [c, s] = turned(Ivl::from(self.lean));
+        let mut all: Option<Ivl> = None;
+        for side in 0..self.sides.len() {
+            for k in 0..OUTLINE_STEPS {
+                let [x, y] = self.held(self.step(side, k)?)?.w;
+                let here = y * c - x * s;
+                all = Some(all.map_or(here, |a| a.hull(here)));
+            }
+        }
+        all
     }
 
     /// Whether one of `cells` is still wider than [`FINE_OUTLINE`] of the `outline`.
@@ -515,6 +525,7 @@ impl Walls {
             outline = Some(outline.map_or([x, y], |[a, b]| [a.hull(x), b.hull(y)]));
         }
         let outline = outline?;
+        let along = self.along()?;
         let mut seen = 0_u64;
         let mut count = |budget: &mut Budget| -> Option<()> {
             seen += 1;
@@ -525,7 +536,7 @@ impl Walls {
             let mut todo: Vec<_> = cells.iter().map(|&c| (c, whole, 0)).collect();
             while let Some((c, s, depth)) = todo.pop() {
                 count(budget)?;
-                if self.cap_clear(c, s, end, outline)? {
+                if self.cap_clear(c, s, end, along)? {
                     continue;
                 }
                 if depth == MOST_HALVINGS {
@@ -538,20 +549,15 @@ impl Walls {
                 }
             }
         }
-        // and of each other: one ahead of the other all over
+        // and of each other: every point of one off the other
         let [start, stop] = whole.map(|x| self.over(x, x));
         let (start, stop) = (start?, stop?);
-        let apart_all = apart(
-            Self::track(outline, &start)?,
-            Self::track(outline, &stop)?,
-            self.zone,
-        );
         let mut todo: Vec<_> = cells.iter().map(|&c| (c, 0)).collect();
-        while let (false, Some((c, depth))) = (apart_all, todo.pop()) {
+        while let Some((c, depth)) = todo.pop() {
             count(budget)?;
             let w = self.held(c)?.w;
             let (first, last) = (Self::track(w, &start)?, Self::track(w, &stop)?);
-            if self.past(last, first, &start, 1.0) {
+            if self.off_section(last, first, &start, along) {
                 continue;
             }
             if depth == MOST_HALVINGS {
