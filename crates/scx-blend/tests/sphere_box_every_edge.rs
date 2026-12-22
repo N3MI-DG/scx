@@ -703,21 +703,60 @@ fn a_post_with_curved_sides_rounds_to_the_rolling_ball() {
         ),
         ("coaxial", 0.0, 30.0, BooleanOp::Intersect, 592_887.619_376),
     ] {
-        let analytic = post(x, r, op);
-        let net = scx_bodyq::nurbs_twin(&analytic, &[]).unwrap().body;
-        for (body, name) in [(&analytic, "analytic"), (&net, "net")] {
-            let what = format!("{what}, {name}");
-            let on_top = |v| (body.vertex(v).unwrap().point().z - 75.0).abs() < 1e-9;
-            let edges = body
-                .edges()
-                .filter(|e| {
-                    let f: Vec<_> = e.fins().map(|f| f.face).collect();
-                    f.len() == 2 && f[0] != f[1] && !e.ends().into_iter().all(on_top)
-                })
-                .map(scx_brep::Edge::id)
-                .collect();
-            let out = clean_unpromoted(body, edges, 5.0, &what);
-            near(vol(&out), truth, ANALYTIC, &what);
-        }
+        rounds_to(&post(x, r, op), 5.0, truth, what);
     }
+}
+
+/// `analytic` and its NURBS twin, promotion disabled, with every edge but the top's (at z 75)
+/// rounded `fillet`: each within [`ANALYTIC`] of `truth`.
+fn rounds_to(analytic: &Brep, fillet: f64, truth: f64, what: &str) {
+    let net = scx_bodyq::nurbs_twin(analytic, &[]).unwrap().body;
+    for (body, name) in [(analytic, "analytic"), (&net, "net")] {
+        let what = format!("{what}, {name}");
+        let on_top = |v| (body.vertex(v).unwrap().point().z - 75.0).abs() < 1e-9;
+        let edges = body
+            .edges()
+            .filter(|e| {
+                let f: Vec<_> = e.fins().map(|f| f.face).collect();
+                f.len() == 2 && f[0] != f[1] && !e.ends().into_iter().all(on_top)
+            })
+            .map(scx_brep::Edge::id)
+            .collect();
+        let out = clean_unpromoted(body, edges, fillet, &what);
+        near(vol(&out), truth, ANALYTIC, &what);
+    }
+}
+
+/// Row `PF6494`: a bar 7.2 wide and 40 long whose ends are arcs of radius 6 through its corners,
+/// standing on the sphere of radius 50, its junction and upright edges rounded 2. Along a flat
+/// side the ball of an upright round leaves the end's arc 1.13 from the corner, but touches the
+/// arc's cylinder again 8.5 on, where that cylinder lies inside the bar: at no one place is it
+/// clear of both ends' cylinders, though each round leaves some 37 of the side. The upright
+/// rounds go first there as on any post. Truth: as
+/// [`a_post_with_curved_sides_rounds_to_the_rolling_ball`]'s, agreeing to 1e-15 at 20, 32 and 48
+/// points; the same integral gives the 10 mm square box's own truth.
+#[test]
+fn a_bar_with_arc_ends_rounds_to_the_rolling_ball() {
+    let bar = with_cx(Proofs::Sample, |cx| {
+        let at =
+            |x: f64, y: f64, z: f64| Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+        let mut bar = block(&at(-15.2, -3.6, 0.0), [30.4, 7.2, 75.0].map(mm), cx)
+            .unwrap()
+            .body;
+        for x in [-15.2, 15.2] {
+            let round = cylinder(&at(x, 0.0, -10.0), mm(6.0), mm(100.0), cx)
+                .unwrap()
+                .body;
+            let slab = block(&at(x - 10.0, -3.6, 0.0), [20.0, 7.2, 75.0].map(mm), cx)
+                .unwrap()
+                .body;
+            let end = boolean(&slab, &round, BooleanOp::Intersect, cx)
+                .unwrap()
+                .body;
+            bar = boolean(&bar, &end, BooleanOp::Union, cx).unwrap().body;
+        }
+        let ball = sphere(&Frame::WORLD, mm(50.0), cx).unwrap().body;
+        boolean(&ball, &bar, BooleanOp::Union, cx).unwrap().body
+    });
+    rounds_to(&bar, 2.0, 531_584.805_774_23, "arc-ended bar");
 }
