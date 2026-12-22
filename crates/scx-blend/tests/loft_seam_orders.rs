@@ -26,10 +26,12 @@
 //! pieces and the four seam rounds' ends) rounded `r` after the seams. A ball rolling on the
 //! base keeps its centre in `z = r`, so what it takes off is an integral over the walls alone:
 //! along the centres' path, in the upright plane across it, between the wall and the ball,
-//! `(1 + kappa p) dp dz` at `p` out from the path. Worked by Gauss quadrature on the seamed
-//! body's walls (12 x 20 stations a span, the same to `1e-8` at 8 x 12) it is
-//! [`BASE_LOST`]; the pin's rounds take off the same to `8e-6`, `1.1e-4` and `1.5e-3`
-//! (5168.247446, 5166.621108 and 5159.908923 from its 5168.779839).
+//! `(1 + kappa p) dp dz` at `p` out from the path. The wall there is the body's own face: beside a
+//! seam round's narrow end the plane passes, below the contact, from the wall onto the round.
+//! (Taking the wall's own surface run on past the side edge instead is off by `1.5e-3` at `r` 1.)
+//! Worked by Gauss quadrature on the walls of the pin's seamed body, exported (16 x 32 stations a
+//! span, the same to `3e-6` at 12 x 20), it is [`BASE_LOST`]; the pin's rounds take off the same to
+//! `8e-7` at each (5168.247446, 5166.621108 and 5159.908923 from its 5168.779839).
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)] // test
 
@@ -68,12 +70,13 @@ const FIT: f64 = 2.5e-3;
 const ORDERS: f64 = 5_168.781_108;
 /// The base rim's round and what it takes off the seamed loft (module docs), mm and mm^3.
 const BASE_LOST: [(f64, f64); 3] = [
-    (0.25, 0.532_400_668),
-    (0.5, 2.158_839_310),
-    (1.0, 8.872_455_438),
+    (0.25, 0.532_393_756),
+    (0.5, 2.158_731_309),
+    (1.0, 8.870_916_448),
 ];
-/// How far a sampled round may lie off the ball's own surface, mm.
-const ROUND_FIT: f64 = 1e-5;
+/// How far a sampled round may lie off the ball's own surface on the whole, mm: a tenth of the
+/// `1e-5` its rails are traced to anywhere (the rounds here stand `2e-7` off).
+const ROUND_FIT: f64 = 1e-6;
 
 fn cx_run<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let doc = Document::default();
