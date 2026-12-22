@@ -144327,3 +144327,75 @@ The whole check of the hull of two circles ended in 17 s in place and not in 30 
 - Tests: scx-boolean `sc_b28_tess.rs` `a_thin_strips_walls_to_the_chord_do_not_carry_their_edges_cuts_across` (both
   plans, the four modes: closed, walls within the chord, no more triangles than the pin); the sphere's poles on both plans.
 - sampled: none new. retries: none. slow-downs: none known (not measured against the first slice).
+
+## PF6404 as built (12-22): a ball's rim arcs blended past the size that uses up the edge between them
+
+- Case (Brett's lab report, `box_sphere_cap` R 14.2, round 1.5, arcs picked): the cube of half side 10 and a ball in
+  common. Each face's circle is cut into four arcs by the straight cube edges, which are not picked. Past a size the
+  circle's rail on its face no longer reaches the edge: no end is left to cut the round at, and the corner solve
+  answered `blend_corner_solve`. The pin answers `ContinuesInto` or `BlendFailed`.
+- Law (t2 zzUJ, body A): every circle rounded alone, all taken from the body (PF2689). Two rounds meet in a sharp crease
+  where the edge was, as the edge was sharp and not picked.
+- Route: `crease/rings.rs` `rings`, entered from `once` before any corner is judged. It reads each picked circle from its
+  plane face's loop (arcs, and the walls between them), takes the section the crease trim reads (`section`), and compares
+  the rail's radius with the distance to each wall, circle by circle. Where an edge is used up, the body is taken
+  less one `turned_region` a run of picked arcs (the whole turn where every arc is picked, else from wall to wall) by
+  the crease trim's `take`. A plan with no used-up unpicked edge is answered as before; no Boolean's failure picks
+  the route.
+- The comparison (`reach`) is the sign of `m^2 - d^2 - zone^2 / 4`, exact on the ball, the two planes and the size: an
+  edge of which at most one zone would be left counts as used up. At a half side of 10 m the double below the touch
+  leaves 1.35e-4, 13 zones, where `m` rounds to `d`. Normals off a unit, and a wall's lean over the heights the round
+  reaches, are bounded; a sign they can change is refused by name (`RollWhy::ReachUndecided`). A chord's width, or an
+  angle measured from the ball, has its rail only to the tolerance it is read to.
+- A picked arc whose round the others take whole (R 14.2, x and y circles chamfered 4, z circles rounded 0.5:
+  6707.540470664, the four chamfers' own integral) is built and named, `NotHonoured::TakenByRound`, as any picked edge another round takes.
+- A round that would run on into an arc not picked is refused there: `Overflow::UsesUp { edge }` with
+  `RollWhy::RunsInto { edge }`, naming the arc.
+- The size at which the ball's triangles vanish is no limit (R 15 chamfer 2, past 1.713719).
+- Each picked arc has a `MadeFace`, and is an origin, of the faces of its circle's round that share its turn about the
+  axis (`arcs_beside`): the whole round's one face for all four arcs, or its own piece. A face runs beside an arc where
+  a point of one of its edges reaches the middle of the arc's turn (an edge's end there included), or lies more than one
+  zone into the turn, measured along the circle through that point. It is asked of points, so an edge cut in pieces
+  answers as it does whole; an arc no face answers for is the one named as taken, by the same question. A piece of an
+  edge is ruled out by its enclosures, the change of its distance from the axis included, else halved. The halving does
+  not always decide: an edge whose deepest point is a zone in, or whose nearest point is at the middle, only to within the
+  rounding of the coordinates stays open, and the blend is then refused by name (`RollWhy::BesideUndecided`). Rounding is
+  no evidence either way: a face is credited only at a point whose whole enclosure is in (at the middle: within 16
+  roundings of the direction itself) or between two points proved on either side of the middle, and the enclosures are of
+  the place about the axis, so a body moved along the axis answers as before. What may be
+  named as taken is a rest that goes no more than a zone into the turn and stops short of its middle.
+- CI, Sample and Prove alike, no Full findings: R 14.2 round 1, 1.5, 2, 4, 4.3 and chamfer 0.1 to 2.4; R 14.5 round 1.15
+  to 2 and chamfer 0.5, 0.6; R 15 round 2.5, 3 and chamfer 1.2, 1.7, 2. Brett's setting 7720.732413355 (chamfer
+  7512.910551862), R 15 chamfer 2 7652.154258649, each its integral. 20 faces: 6 planes, 6 rounds, 8 triangles, or 12
+  once the triangles are gone. An earlier probe's 21st face was its own tool's (the ball capped at +x alone has its
+  round in two faces); this route turns each circle once.
+- Where the edge is one point (R 15 round 2.5, R 14.5 chamfer 0.5) each circle's round is four faces (38 in all), and
+  each arc names its own alone, in the made faces and in the changes (24 pairs).
+- Still refused: R 14.2 round 0.2 to 0.75 (tested 0.2, 0.25, 0.3, 0.5, 0.75; `SsiPair` torus and torus, row PF6453; the
+  pin refuses those blends too), but for 0.3 under Sample, which builds since `PF6719` (7737.049942839); round 6 under Sample (`Nurbs` at Imprint; Prove builds 7420.859366679); and, the pin
+  building them, the sizes just below the trigger, R 14.2 round 0.15 to 0.194 and chamfer 0.08, by the corner solve
+  (`CornerError::Apart`, gap 0.044 to 0.059), not by this route.
+- The touch, R = `10 sqrt 2` (Brett's D97: a sharp line, continuous from the smaller sizes): the circles of two faces
+  touch at the middle of each cube edge, four arcs meet at the vertex and no edge is there to pick. `touch` reads that
+  vertex (two arcs of this circle, two of one other plane face's, all against the ball, the part convex there) and the
+  circles go the same way (`Overflow::Touches`): 7712.815612454 at round 1, 7689.102472068 at 2, 20 faces, 12 sharp
+  lines. `touching_faces` no longer rolls the ball there (`rims_touch`). Rounds 0.25 and 0.5 at the
+  touch build so under Sample (7720.063541951, 7718.615190696), whose search `PF6719` changed; under Prove, and 0.1 and
+  0.75 under both, the Boolean refuses them (row PF6453) where scx built the rolled body before. Before it, scx rolled the ball over each touch as the pin does (74 faces, 7700.942481508). One circle picked
+  alone there is rounded whole too. Above the touch every cube edge that is picked is rounded, as before.
+- Not taken: rounds of separate circles that run into each other below the touch (R under `10 sqrt 2`, row PF6453);
+  NURBS twins (no circle or ball to read, row PF6451); walls not square to the plane; mixed picks.
+- Cost: op cost against the pin not measured. A plan with a pick that is not a plane and ball rim leaves on the faces
+  alone; a rim plan with no edge used up reads one section a circle (slow-down, not measured).
+- Tests: scx-blend `arcs_used_up` (one ignored: the sizes just below the trigger), scx-lab-pin `ext`, the lab points
+  `corners_collide` and `chamfer_too_big`. sampled: none new. retries: none.
+- `Sector::depth` turns its angle by the most any point of the box is from the box's stored middle (`from_mid`), which is
+  the whole width, not half, where no number lies between the ends.
+
+**Beside the touch.** The sharp lines are fits of the tori's crossing: 1.739e-6 mm off both tubes at
+most, against 3.127e-6 recorded on each, so the test holds each to its own record. Below the touch, at
+it and from R 14.1422 up round 1 builds. In between some sizes are refused (`blend_crease`: the two tori
+`Unresolved` at the node where their rails meet on the ball): R 14.142136, 14.142136123730951, 14.142137 and
+14.14214, where 14.1421361 and 14.1421363 build. This is `PF6453`'s crossing, on every base tried back to
+574c1a95f2. No loss is known: main without the row refuses the four refused sizes, asked one by one
+(`blend_corner_solve`); 14.1421361 and 14.1421363, which build here, were never asked of main.

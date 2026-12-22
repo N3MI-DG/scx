@@ -7521,7 +7521,11 @@ fn runs_out_first(
             !crate::overflow::past_cap(body, plan, chain, run, &leave)
                 && !crate::overflow::past_nxn(body, plan, asks, chain, run, &leave)
         }
-        Overflow::Off { .. } | Overflow::End { .. } | Overflow::Crosses { .. } => true,
+        Overflow::Off { .. }
+        | Overflow::End { .. }
+        | Overflow::Crosses { .. }
+        | Overflow::UsesUp { .. }
+        | Overflow::Touches { .. } => true,
         Overflow::Unsettled { .. } => false,
     });
     let Some(&Overflow::Leaves { chain, run, leave }) = first else {
@@ -11831,6 +11835,13 @@ fn once(
         || crate::crease::leaves(body, plan).is_some())
         && let Some(made) = crate::rollover::concave(body, plan, asks, budget, cx)?
     {
+        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
+        return Ok(made);
+    }
+    // rounds of a ball's rim arcs that use up the unasked straight edges between them (row
+    // PF6404): each circle's region taken away, decided from the circles' reaches before any
+    // corner is judged (no corner is left where the edge was)
+    if let Some(made) = crate::crease::rings(body, plan, asks, budget, cx)? {
         crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
         return Ok(made);
     }

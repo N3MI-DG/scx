@@ -356,6 +356,25 @@ pub enum Overflow {
         /// Where they cross.
         at: Point3,
     },
+    /// The chain's round along an arc of a circle leaves nothing of `edge`, the straight edge
+    /// between that arc and the next one of the same circle, which is not asked (row
+    /// `PF6404`): no end is left to cut the round at. Not in a [`Plan`]: read from the
+    /// circle's rail and the wall `edge` lies on when the plan is inserted.
+    UsesUp {
+        /// The chain's index in [`Plan::chains`].
+        chain: usize,
+        /// The straight edge.
+        edge: EdgeId,
+    },
+    /// The chain's round along a circle runs into a round along another circle at `vertex`,
+    /// where the two circles touch and no edge lies between them (row `PF6404`). Not in a
+    /// [`Plan`]: read from the arcs at the vertex when the plan is inserted.
+    Touches {
+        /// The chain's index in [`Plan::chains`].
+        chain: usize,
+        /// Where the circles touch.
+        vertex: VertexId,
+    },
 }
 
 impl fmt::Display for Overflow {
@@ -375,6 +394,12 @@ impl fmt::Display for Overflow {
             }
             Self::Crosses { .. } => f.write_str(
                 "the rails of two rounds cross on a face they share, short of free ends of both edges",
+            ),
+            Self::UsesUp { .. } => f.write_str(
+                "the blend uses up the straight edge between its arc and the next one of the circle",
+            ),
+            Self::Touches { .. } => f.write_str(
+                "the blend runs into another circle's at the point where the two circles touch",
             ),
         }
     }
@@ -7142,6 +7167,8 @@ impl scx_brep::Located for Overflow {
                 vertex, face, met, ..
             } => [vertex.loci(), face.loci(), met.loci()].concat(),
             Self::Crosses { face, at, .. } => [face.loci(), at.loci()].concat(),
+            Self::UsesUp { edge, .. } => edge.loci(),
+            Self::Touches { vertex, .. } => vertex.loci(),
         }
     }
 }

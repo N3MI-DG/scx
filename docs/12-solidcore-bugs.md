@@ -5599,10 +5599,10 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 
 **solidcore refuses to round a cube-and-ball solid where, or almost where, the arcs of neighbouring faces touch, though a body exists; at the touch itself it builds a round of 1, but with the ball rolled over each touch where the rounds should meet in a sharp line.**
 - Input (row PF6403, case lab `box_sphere_cap`, centred): the cube `[-10, 10]^3` met with the ball of radius R about the origin. At R = 10 sqrt 2 the six faces' circles touch at the middles of the cube's edges (24 arcs, 14 faces, 12 vertices). (a) Its 24 arcs rounded 0.25. (b) The same rounded 1. (c) R 5e-7 above 10 sqrt 2, where 12 cube edges 0.0075 long are left, all 36 edges rounded 1.
-- Wanted at the touch, (a) and (b): the rounds cut where they meet, a sharp line, continuous from the smaller sizes (Brett's decision D97, 12-22): 7720.063541951 and 7712.815612454 (`crates/scx-lab/tests/ext.rs` `box_sphere_cap_rounds_that_run_into_each_other_are_owed_a_sharp_line`). Truth of (c), whose cube edges are picked and so rounded: 7700.942621552 by Steiner's formula (the cube of half side 10 - s and the ball of radius R - s in common, grown by s; `box_sphere_cap_with_every_edge_rounded_is_the_rolling_balls_body`).
+- Wanted at the touch, (a) and (b): the rounds cut where they meet, a sharp line, continuous from the smaller sizes (Brett's decision D97, 12-22): 7720.063541951 and 7712.815612454 (`crates/scx-lab/tests/ext.rs` `box_sphere_cap_rounds_that_run_into_each_other_meet_in_a_sharp_line`). Truth of (c), whose cube edges are picked and so rounded: 7700.942621552 by Steiner's formula (the cube of half side 10 - s and the ball of radius R - s in common, grown by s; `box_sphere_cap_with_every_edge_rounded_is_the_rolling_balls_body`).
 - solidcore (pin 784a872481, every upstream fix on, `scx-lab-pin run`, Sample): (a) refused, `NotSolidBecause`; (b) 7700.942481508, 74 faces, the rolling ball's body, 11.87 mm3 under the one wanted; (c) refused, `FaceClosesToPoint`. 5e-7 below the touch, round 1, `CornerUnsupported`.
-- scx: (c) at the truth to 1e-6, 74 faces. (a) and (b) are wrong today as the pin's (b) is, the rolling ball's body: 7719.685182923 and 7700.942481508 (row PF6404).
-- Row: PF6404 for scx at the touch; none for (c), scx right. Seen: pin 784a872481.
+- scx: (c) at the truth to 1e-6, 74 faces. (a) and (b) at the wanted bodies, 20 faces, the rounds meeting in 12 sharp lines (`crates/scx-blend/tests/arcs_used_up.rs` `small_rounds_at_the_touch_meet_in_a_sharp_line`, `rounds_at_the_touch_meet_in_a_sharp_line`); (a) under Sample only, Prove not crossing the two tori (row PF6453).
+- Row: PF6453 for (a) under Prove; none for the rest, scx right. Seen: pin 784a872481.
 
 ### `pin-round-area-high-on-box-sphere-cap`
 
@@ -6200,3 +6200,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 784a872481): `Geom2::Arc` from 30 to 30 in 2-D (`whole_turns`: "equal angles are not a turn"), two half circles in 3-D. An `ARC` from 360 to 0 is a circle in 2-D and nothing at all in 3-D; that one is a whole turn as written.
 - scx (PF6537, PF5077): no length in both, reported as skipped (`SkipReason::Degenerate`, `NoArc::Degenerate`), so is 0 to 1e-11; 360 to 0 is a circle in both, its angles being a turn apart as written. Two results of the rule: 179.9999999999 to 180.0000000001 is skipped, where the pin's own 2-D test (`sketch_import_reads_a_whole_turn_arc_as_its_circle`, ported with this answer changed) keeps an arc 5e-12 long; 359.9999999999 to 0.0000000001 is as short and stays an arc, its angles being written far apart. `crates/scx-dxf/tests/entities.rs` `an_arc_of_equal_angles_is_skipped_as_no_length`, `an_arc_of_a_whole_turn_is_its_circle`.
 - Row: none. Seen: pin 784a872481.
+
+### `pin-ball-rim-arcs-blend-stops-at-the-used-up-edge`
+
+**solidcore refuses to round or chamfer the rim arcs of a ball on a cube's faces once the size uses up the straight cube edge between two arcs of one circle, though the solid exists and its own Booleans build it.**
+- Input: the cube of half side 10 and the ball of radius R about its centre in common, 24 arcs picked, the cube's edges not. The edges are used up from round `(R^2 - 200) / (2 (R - 10))` and chamfer `sqrt(R^2 - 100) - 10`: 0.195238 and 0.081667 at R 14.2, 1.138889 and 0.5 at R 14.5, 2.5 and 1.180340 at R 15.
+- Truth (each circle's edge rounded alone, the results in common; one integral by symmetry, Gauss's rule): R 14.2 round 1.5 is 7720.732413355, chamfer 1.5 is 7512.910551862, R 14.5 round 1.5 is 7799.117301621, R 15 chamfer 2 is 7652.154258649.
+- solidcore (pin 784a872481): `ContinuesInto` at R 14.2 (round 0.2 to 2, chamfer 0.1 to 1.5), `BlendFailed` at R 14.5 (round 1.15 up, chamfer 0.6 up) and R 15 chamfer 2. At the size that leaves a point of each edge (R 15 round 2.5) it builds. The body less the six circles' turned sections, by its Booleans: 7720.732413355 at R 14.2 round 1.5.
+- scx (PF6404): builds the round from 1 and the chamfer from 0.1 at R 14.2, and the R 14.5 and R 15 sizes; it still refuses R 14.2 round 0.2 to 0.75, but for 0.3 under Sample (PF6453). Row: PF6404 (scx's own refusal, fixed). Evidence: crates/scx-blend/tests/arcs_used_up.rs.
+- Seen: pin 784a872481.
