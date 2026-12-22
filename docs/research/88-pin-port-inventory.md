@@ -142548,3 +142548,33 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
   mesh record by label; it holds no geometry and stays there.
 - tests: `tests/qualify.rs`: the pin's seven but for `mesh_facet_edges` and the volume's, and the inputs above.
 - sampled: none. retries: none. slow-downs: none (new entries, not measured).
+
+## PF6541 as built, slice 1 (12-22, area-emboss-wide-4): an emboss on a cylinder covers a wide profile to its sides
+- Fault: `scx_plastic::emboss` laid a profile on a cylinder with a prism of fixed reach, `2.5 (d + overlap) + 2`. Beside
+  the profile's middle the wall falls away from the prism's plane, so past `sqrt(r^2 - (r - reach)^2)` it was not
+  covered, and the raised or sunk part was cut short with nothing said.
+- Before, against the closed form (which the pin gives to 1e-6 at each, and refuses the last): on a rod of radius 30 a
+  rectangle 40 x 3 raised 1 added 111.598233 where 130.879529 is right, sunk 1 removed 99.017921 where 131.870279 is
+  right; a bore of that radius the same way. On a rod of radius 10, 19.98 wide raised 1 added 67.688380 for 80.198739; 21
+  wide raised 1 and 17 wide sunk 2, which do not fit, built (67.688380 and 130.522688).
+- Fix, the reach: the pin's `ring_pad` takes that fall in, with the profile's exact width across the wall
+  (`footprint::Placed::extent`, for the pin's `region_half_width`).
+- Fix, the fit's frame: the prism is laid square to the axis whatever way the sketch is turned on its plane, but main and
+  the pin's `lands` read the fit off the turned sketch. The prism, its width and its fit now share one frame
+  (`footprint::Placed`). Docs/12 `emboss-fit-read-off-the-turned-sketch`.
+- Fix, the width: a profile known to reach past the wall, or past the floor's or cap's circle where the depth goes towards
+  the axis, does not fit. The pin also refuses one exactly as wide as a bore of radius 10, which scx builds to the
+  closed form.
+- Which side of the wall is solid is read from the solid's side (`wrap::cylinder_of`), not from the cylinder's own sense: a
+  bore cut by a Boolean keeps the sense of an outside cylinder. A bore and a boss of one radius and axis are two walls.
+- Unchanged: the fit is still read at the centroid and the four corners of the profile's box, so an opening in the wall
+  between them is not seen. Sunk over it, the ring less the opening is removed, as at the pin; raised, it is bridged
+  (slice 2).
+- The bodies cut short passed the contract, rightly: `Proved` says manifold, closed and outward, not that the body is
+  what the feature was asked for. The construction was at fault, not the claim.
+- Tests: scx-plastic `emboss.rs`, closed forms with the full check clean: a rod in one face and in two halves and a bore,
+  raised and sunk, with the seam through the profile, off it, beside it and opposite; the pin's own widths; almost as
+  wide as the wall and exactly as wide; too wide; a bore under a boss of its radius; a sketch turned eight ways, one that
+  fits and one that does not; a trough's straight edges (the pin's test); flush with a rod's end and just past it; sunk
+  over a small hole on one face and on two, with the hole shown open.
+- sampled: none new. retries: none. slow-downs: the outline of a curved profile is read as chords once, not measured.

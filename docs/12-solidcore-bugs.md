@@ -5794,3 +5794,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 54472e42f5, by reading): yes; on the normal the gap is 0, which is more than -1.
 - scx (PF5079): no: `crates/scx-mesh/tests/qualify.rs` `a_clearance_below_zero_or_a_product_past_a_number_is_no_answer`.
 - Row: none (scx right). Seen: pin 54472e42f5.
+
+### `emboss-fit-read-off-the-turned-sketch`
+
+**On a cylinder a sketch turned on its plane is embossed square to the axis, but its fit is read off the turned sketch: a profile that fits is refused, and one wider than the rod builds.**
+
+- Input: a rod of radius 10, 40 long; a rectangle centred at height 20 on the plane touching the wall, its sketch turned 30 degrees on that plane, raised 1.
+- Truth: laid square to the axis, 13 x 18 fits and adds `18 (S(11) - S(10)) = 252.396464`, `S(r) = 6.5 sqrt(r^2 - 6.5^2) + r^2 asin(6.5 / r)`, the answer unturned; 20.4 x 1 is wider than the rod and does not fit, turned or not.
+- solidcore (`emboss_project_pieces`, `lands`): refuses 13 x 18 as not fitting; builds 20.4 x 1, adding 28.560944. Unturned it is right at both.
+- scx: right at both, at eight turns (scx-plastic `emboss.rs::a_turned_sketch_is_read_as_it_is_laid`).
+- Row: none (scx right, PF6541). Seen: pin 784a872481.
