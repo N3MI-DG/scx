@@ -379,8 +379,9 @@ fn an_arc_of_a_whole_turn_is_its_circle() {
         (30.0, 390.0),
         (360.0, 0.0),
         (0.0, 720.0),
-        (0.0, 359.999_999_999_999_94),
+        // Past the turn by an f64's step: no length is left there for an arc.
         (0.0, 360.000_000_000_000_06),
+        (200.0, 560.000_000_000_000_1),
     ] {
         for (x, normal) in [(4.0, 1.0), (-4.0, -1.0)] {
             let (got, want) = (ok(&arc(a0, a1, x, normal)), ok(&circle(x, normal)));
@@ -486,6 +487,93 @@ fn a_nearly_whole_arc_is_closed_when_the_import_asks() {
     for (gap, closes) in [(2e-4, false), (3e-5, true)] {
         let mut d = ok(&ents(arc(100.0, 0.0, turn(gap), 1.0)));
         assert_eq!(closed(&mut d.entities[0], 25.4).is_some(), closes, "{gap}");
+    }
+}
+
+/// An `ARC` about the origin.
+fn plain_arc(radius: f64, a0: f64, a1: f64) -> Vec<G> {
+    vec![
+        t(0, "ARC"),
+        t(8, "0"),
+        r(10, 0.0),
+        r(20, 0.0),
+        r(40, radius),
+        r(50, a0),
+        r(51, a1),
+    ]
+}
+
+/// 2e-11 degrees across 0: an arc that long one way round and one that much short of its turn the
+/// other. Neither is a circle as read. The long one is closed under a gap of 0.001 mm at the
+/// import's scale, with the report; the short one never is.
+#[test]
+fn a_hair_across_zero_keeps_its_direction() {
+    let hair = 359.999_999_999_98_f64;
+    // The f64 nearest to `hair` is this far from 360.
+    let left = 360.0 - hair;
+    for (radius, scale, closes) in [
+        (1.5, 1.0, true),
+        (1e5, 1.0, true),
+        // A chord of 0.0035, and at a quarter of the size 0.00087.
+        (1e10, 1.0, false),
+        (1e10, 0.25, true),
+    ] {
+        let at = format!("{radius} at {scale}");
+        let gap = radius * left.to_radians();
+        let mut d = ok(&ents(plain_arc(radius, hair, 0.0)));
+        let short = segs(&d, 0);
+        assert!(matches!(short[0], Segment::Arc { .. }), "{at}: {short:?}");
+        assert!((short[0].length_bound() - gap).abs() < 1e-6 * gap, "{at}");
+        assert_eq!(d.entities[0].close_circle(scale), None, "{at}");
+        assert_eq!(segs(&d, 0), short, "{at}");
+
+        let mut d = ok(&ents(plain_arc(radius, 0.0, hair)));
+        let long = segs(&d, 0);
+        assert!(matches!(long[0], Segment::Arc { .. }), "{at}: {long:?}");
+        let got = closed(&mut d.entities[0], scale);
+        assert_eq!(got.is_some(), closes, "{at}: {got:?}");
+        if let Some(c) = got {
+            assert!((c.gap - gap * scale).abs() < 1e-9 * gap, "{at}: {c:?}");
+            assert_eq!(c.line, d.entities[0].line);
+            let circle = Segment::circle(p(0.0, 0.0), radius, Sense::Forward);
+            assert_eq!(segs(&d, 0), [circle], "{at}");
+        } else {
+            assert_eq!(segs(&d, 0), long, "{at}");
+        }
+    }
+}
+
+/// A full turn converted from radians is written a step short of 360. The pin reads it as the
+/// circle at once; here the import closes it, and is told of the gap, 1.5e-15.
+#[test]
+fn a_turn_a_step_short_of_360_is_closed_with_a_report() {
+    for (a0, a1) in [
+        (0.0, 359.999_999_999_999_94),
+        (360.000_000_000_000_06, 0.0),
+        (90.0, 449.999_999_999_999_94),
+    ] {
+        let mut d = ok(&ents(plain_arc(1.5, a0, a1)));
+        assert!(d.skipped.is_empty(), "{a0} to {a1}: {:?}", d.skipped);
+        let c = closed(&mut d.entities[0], 1.0).unwrap();
+        assert!(c.gap > 0.0 && c.gap < 2e-15, "{c:?}");
+        let circle = Segment::circle(p(0.0, 0.0), 1.5, Sense::Forward);
+        assert_eq!(segs(&d, 0), [circle], "{a0} to {a1}");
+        // In a block of unequal scales it is the whole ellipse, by the same rule.
+        let body = plain_arc(1.5, a0, a1);
+        let ins = insert("B", (0.0, 0.0), 1.0, 2.0, 0.0, vec![]);
+        let x = expand(&ok(&file(vec![], block("B", (0.0, 0.0), body), ins)));
+        let mut e = x.entities[0].clone();
+        let Geometry::Ellipse(open) = &e.geometry else {
+            panic!("{e:?}")
+        };
+        assert!(open.sweep() < TAU, "{open:?}");
+        let c = closed(&mut e, 1.0).unwrap();
+        assert!(c.gap > 0.0 && c.gap < 3e-15, "{c:?}");
+        let Geometry::Ellipse(whole) = &e.geometry else {
+            panic!("{e:?}")
+        };
+        assert_eq!(whole.sweep(), TAU);
+        assert_eq!(e.open_turn, None);
     }
 }
 
@@ -1549,13 +1637,7 @@ fn a_nearly_whole_arc_in_a_block_is_closed_at_its_inserts_scale() {
         r(50, 0.0),
         r(51, turn),
     ];
-    for (sx, sy, closes) in [
-        (2.0, 2.0, true),
-        (-2.0, 2.0, true),
-        (10.0, 10.0, false),
-        // An ellipse by then, which this does not close.
-        (1.0, 2.0, false),
-    ] {
+    for (sx, sy, closes) in [(2.0, 2.0, true), (-2.0, 2.0, true), (10.0, 10.0, false)] {
         let ins = insert("B", (100.0, 0.0), sx, sy, 0.0, vec![]);
         let d = ok(&file(vec![], block("B", (0.0, 0.0), body.clone()), ins));
         let mut e = expand(&d).entities.remove(0);
@@ -1568,6 +1650,40 @@ fn a_nearly_whole_arc_in_a_block_is_closed_at_its_inserts_scale() {
             };
             assert_eq!((centre, radius), (p(100.0 + sx, 0.0), 20.0));
         }
+    }
+    // Under unequal scales it is an ellipse arc, whose gap, at angle 0, is as wide as the scale in
+    // y makes it.
+    for (sx, sy, gap, closes) in [
+        (1.0, 2.0, 0.000_8, true),
+        (-1.0, 2.0, 0.000_8, true),
+        (10.0, 2.0, 0.000_8, true),
+        (1.0, 10.0, 0.004, false),
+    ] {
+        let ins = insert("B", (0.0, 0.0), sx, sy, 0.0, vec![]);
+        let d = ok(&file(vec![], block("B", (0.0, 0.0), body.clone()), ins));
+        let mut e = expand(&d).entities.remove(0);
+        let read = e.geometry.clone();
+        let Geometry::Ellipse(open) = &read else {
+            panic!("{e:?}")
+        };
+        let ends = [open.start_point(), open.end_point()];
+        assert!((ends[0].distance(ends[1]) - gap).abs() < 1e-12);
+        let Some(c) = closed(&mut e, 1.0) else {
+            assert!(!closes, "{sx} by {sy}");
+            assert_eq!(e.geometry, read);
+            continue;
+        };
+        assert!(closes, "{sx} by {sy}: {c:?}");
+        assert!((c.gap - gap).abs() < 1e-12, "{c:?}");
+        assert_eq!(c.ends, ends);
+        let Geometry::Ellipse(whole) = &e.geometry else {
+            panic!("{e:?}")
+        };
+        assert_eq!(whole.sweep(), TAU);
+        assert_eq!(
+            (whole.centre(), whole.major()),
+            (open.centre(), open.major())
+        );
     }
 }
 
@@ -1633,7 +1749,9 @@ fn an_open_arc_far_away_is_an_open_ellipse_arc_under_unequal_scales() {
                 panic!("{x:?}")
             };
             assert!((ellipse.sweep() - turn).abs() < 1e-12, "{ellipse:?}");
-            assert_eq!(e.open_turn, None);
+            // Its gap, 0.0175 by up to twice that, is no mistake, and is one at a hundredth.
+            assert_eq!(e.clone().close_circle(1.0), None);
+            assert!(closed(&mut e.clone(), 0.01).is_some());
             // The arc's ends at 30 and 29.9 degrees; an ellipse arc runs counter-clockwise, so a
             // mirror changes the two over.
             let side = normal * sx;

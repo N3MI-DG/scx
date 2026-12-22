@@ -10,7 +10,7 @@ use scx_planar::{EllipseArc2, Segment};
 
 use crate::error::{DxfCause, DxfError, Malformed, SplineFault, Unsupported};
 use crate::model::{Geometry, Insert, Normal, OpenTurn, Path, SkipReason, Spline, SplineSource};
-use crate::space::start_and_sweep;
+use crate::space::Turn;
 use crate::tokens::{Group, Value};
 
 /// The result of reading one entity record.
@@ -361,13 +361,13 @@ fn arc(f: &Fields<'_, '_>) -> Result<Outcome, DxfError> {
     let end = Point2::new(c.x + r * c1, c.y + r * s1);
     // perf: telling a whole turn and keeping the open one is 3% of reading an ARC.
     // Two angles written as one are no arc. Some writers store a circle as an ARC from 0 to 360.
-    let Some((_, sweep)) = start_and_sweep([a0, a1]) else {
+    let Some(turn) = Turn::of([a0, a1]) else {
         return Ok(Outcome::Skip(SkipReason::Degenerate));
     };
     // The angles alone make a whole turn. A longer arc whose ends round to one point, far from the
     // origin, is kept with its open turn: whether it closes is asked at its scale in the sketch.
-    let whole = sweep >= 360.0;
-    if start == end && sweep <= 180.0 {
+    let whole = turn.is_whole();
+    if start == end && turn.sweep <= 180.0 {
         return Ok(Outcome::Skip(SkipReason::Degenerate));
     }
     let seg = if whole {
@@ -388,9 +388,9 @@ fn arc(f: &Fields<'_, '_>) -> Result<Outcome, DxfError> {
         true,
     );
     if let Outcome::Entity { open_turn, .. } = &mut out {
-        *open_turn = (!whole && sweep > 180.0).then_some(OpenTurn {
+        *open_turn = (!whole && turn.sweep > 180.0).then_some(OpenTurn {
             radius: r,
-            left_out: 360.0 - sweep,
+            left_out: turn.left_out,
             towards_start: Vec2::new(normal.sign() * c0, s0),
         });
     }

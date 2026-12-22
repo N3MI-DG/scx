@@ -312,7 +312,10 @@ fn place_segment(
             // part of the map.
             let (r, from, sweep) = if let Some(turn) = open {
                 let d = turn.towards_start;
-                let (at, sweep) = (fmath::atan2(d.y, d.x), (360.0 - turn.left_out).to_radians());
+                let at = fmath::atan2(d.y, d.x);
+                // Open by less than a step of its angle, it is open still: a whole ellipse is what
+                // `close_circle` makes, with its report.
+                let sweep = (360.0 - turn.left_out).to_radians().min(TAU.next_down());
                 let from = match sense {
                     Sense::Reversed => at - sweep,
                     Sense::Forward => at,
@@ -702,17 +705,15 @@ fn place_entity(
         }
         Ok(()) => {
             for geometry in placed {
-                let open_turn = match (e.open_turn, place.xf.uniform_scale()) {
-                    (Some(turn), Some(k)) => {
-                        let d = place.xf.apply_vec(turn.towards_start);
-                        Some(OpenTurn {
-                            radius: turn.radius * k,
-                            left_out: turn.left_out,
-                            towards_start: Vec2::new(d.x / k, d.y / k),
-                        })
+                let open_turn = e.open_turn.map(|turn| {
+                    let d = place.xf.apply_vec(turn.towards_start);
+                    let k = place.xf.uniform_scale().unwrap_or_else(|| d.length());
+                    OpenTurn {
+                        radius: turn.radius * k,
+                        left_out: turn.left_out,
+                        towards_start: Vec2::new(d.x / k, d.y / k),
                     }
-                    _ => None,
-                };
+                });
                 out.entities.push(Entity {
                     geometry,
                     layer,

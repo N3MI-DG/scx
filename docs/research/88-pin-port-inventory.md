@@ -143459,11 +143459,11 @@ twelve seam placings at four overlaps from 1e-5 to 1.5e-5, 176 of 288 operations
 ## PF6537 as built (12-22): an `ARC` of a whole turn in the 2-D DXF reader
 
 - `scx_dxf::read` skipped an `ARC` from 0 to 360 degrees as `Degenerate` (its ends meet). It is a circle now, by the
-  rule of the 3-D placement (`start_and_sweep`, PF5077), as SolidCraft's reader has it since 8e7ccc93af.
+  rule of the 3-D placement (`space::Turn::of`, PF5077), as SolidCraft's reader has it since 8e7ccc93af.
 - Angles written less than 1e-9 degrees apart are a `Degenerate` skip, as in the 3-D placement (Brett, 12-22). Before,
   only an arc whose ends rounded to one point was. SolidCraft's two readers differ there: the 3-D one draws the
   circle, the 2-D one an arc of no length (docs/12 `dxf-arc-of-equal-angles-two-ways`).
-- A nearly whole arc is closed to its circle by the rule of the 3-D placement (one helper, `space::unclosed`), in
+- A nearly whole arc is closed to its circle by the rule of the 3-D placement (`space::gap_and_limit`), in
   `Entity::close_circle`: an import calls it on each entity after `expand`, with its millimetres per unit, and gets the
   gap, the limit, the ends and the entity's line for its report. `read` itself joins nothing: it does not know the
   scale. The radius and the angles are the file's (`Entity::open_turn`), a block's scaled by its insert. The pin leaves
@@ -143476,9 +143476,19 @@ twelve seam placings at four overlaps from 1e-5 to 1.5e-5, 176 of 288 operations
   (0 to 359.9 degrees on a radius of 10 at 1e15) keeps its open turn through `expand`. `close_circle` closes it by the
   gap rule, or tells that the gap is lost there (`TurnEnds::Lost`). Under unequal scales its ellipse arc is made from
   the open turn, as open as it was written.
+- A small rest of a turn keeps its direction (t2, 12-22). 359.99999999998 to 0 is an arc of 2e-11 degrees, never a circle; it was one
+  without a report, by an allowance of 3.6e-11 degrees that is gone. 0 to 359.99999999998, and 359.99999999999994 too, is an open arc that
+  the gap rule closes, with its report. The missing angle is taken from the two angles, not from the sweep, so it keeps its digits. An end
+  a turn or more on from its start and past the turn by at most 1.6e-13 degrees, two `f64` steps, is still the whole turn. `arc_pieces` has
+  the one rule (`Turn::of`).
+- Expected answer changed: the pin's test reads 0 to 359.99999999999994 as its circle at once; here `close_circle` makes it, and tells the
+  gap (1.5e-15 mm on a radius of 1.5).
+- An `ARC` in a block of unequal scales keeps its open turn too, and `close_circle` closes the ellipse arc to its whole ellipse by the same
+  rule, its gap the chord between the ellipse arc's ends. Without this a full turn written a step short would have become an open ellipse.
 - An arc of a path whose two ends lie in one direction from its centre, to rounding, was a whole ellipse in a block of
   unequal scales; it is refused (`RefusalCause::Ellipse(SweepRange)`), as no angle is left to tell its length.
-- tests: `an_open_arc_whose_ends_round_together_is_closed_only_by_the_gap_rule`,
+- tests: `a_hair_across_zero_keeps_its_direction` (both readers), `a_turn_a_step_short_of_360_is_closed_with_a_report`,
+  `an_open_arc_whose_ends_round_together_is_closed_only_by_the_gap_rule`,
   `an_open_arc_far_away_keeps_its_gap_through_nested_inserts`,
   `an_arc_too_flat_for_an_angle_is_no_whole_ellipse`; `an_arc_of_a_whole_turn_is_its_circle` (the pin's `sketch_import_reads_a_whole_turn_arc_as_its_circle`, but
   for the block, which `expand` places as any circle).
