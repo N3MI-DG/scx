@@ -142563,3 +142563,13 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
   normal sections); at 45 degrees it is the pin's figure, which the same integral meets to 6e-8 r^3.
 - The refusal of a riser that overhangs the slab's wall (`pin_move_pm1_8c`) stands; it now carries why its Roll-over
   did not build.
+
+### PF6638 as built (2026-12-22): a round nearly as wide as the rib
+
+- Case: the rib 2 wide, sloped 6 to 6, rounded 1.7 to 1.999. The pin builds it; scx built to 1.65 and refused above.
+- Cause: the second pass's chain is off the top on its own faces and is built on its plan across the smooth seam. From
+  r 5 / 3 the foot's rail, run on 3 r past the rib's end, reaches the block's back edge, 5 away, and that plan has a leave
+  there the first plan has not. `insert.rs` `across_seams` dropped it, and the first plan's refusal (`RollWhy::Chain`)
+  was seen. The rib's end face cuts the round before that leave (`Plan::beyond`), so the plan now runs out there.
+- A plan across seams that is made and not taken says what held it back (`RollWhy::AcrossSeams`), in place of the
+  refusal that no roll takes the chain. A roll that was tried and failed keeps its own reason.

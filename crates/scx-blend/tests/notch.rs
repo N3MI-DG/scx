@@ -223,6 +223,14 @@ fn a_rib_sloped_at_45_degrees_rounds_alike_in_every_orientation() {
     rounds_alike(&[(6.0, 6.0, 0.3, CORNER_45), (6.0, 6.0, 1.5, CORNER_45)]);
 }
 
+/// Row `PF6638`: rounded nearly as wide as the rib, to the pin's 1.999. From 5 / 3 the foot's
+/// rail, run on past the rib's end, reaches the block's back edge: the rib's end face cuts the
+/// round first.
+#[test]
+fn a_rib_rounded_nearly_its_whole_width_rounds_alike_in_every_orientation() {
+    rounds_alike(&[1.7, 1.8, 1.9, 1.999].map(|r| (6.0, 6.0, r, CORNER_45)));
+}
+
 /// SolidCraft's 6:2 cases.
 #[test]
 fn a_rib_sloped_6_to_2_rounds_alike_in_every_orientation() {

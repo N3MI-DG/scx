@@ -108,7 +108,7 @@ use crate::crease::CreaseError;
 use crate::fill::{CornerFill, FillError, corner_fill};
 use crate::geom::chain_faces;
 use crate::keep_features::KeepError;
-use crate::overflow::{Cleared, OpenCut, OverflowPlan, RollWhy, plan_overflow};
+use crate::overflow::{Cleared, OpenCut, OverflowPlan, RollWhy, SeamsHeld, plan_overflow};
 use crate::rail_apart::Beside;
 use crate::retried::Retried;
 use crate::rollover::cusp::Rolled;
@@ -1281,6 +1281,24 @@ impl InsertError {
         | Self::MixedOfFourEdges { rolled, .. } = &mut self
         {
             *rolled = why;
+        }
+        self
+    }
+
+    /// Row `PF6638`: this refusal of `plan`, where it only says that no roll takes a chain
+    /// off its face, naming instead what held back the plan across seams that traces it: that
+    /// decided it. A roll that was tried and failed keeps its own reason.
+    fn held_across_seams(mut self, plan: &Plan) -> Self {
+        let mut at = &mut self;
+        while let Self::EndFaces { cause, .. } = at {
+            at = cause;
+        }
+        if let Self::Unrolled { overflow, why } = at
+            && matches!(why, RollWhy::Chain)
+            && matches!(**overflow, Overflow::Off { .. })
+            && let Some(held) = plan.seams_held()
+        {
+            *why = RollWhy::AcrossSeams { held };
         }
         self
     }
@@ -7701,16 +7719,56 @@ fn across_seams(
         }
         // row PF4478: an overflow the plan before had too (another chain's leave, which the
         // insert answers as it would on that plan) does not hold the plan across seams back
+        Ok(p) if p.on_neighbours() && off(&plan) && held_by(&p, &plan).is_none() => Ok(p),
+        // row PF6638: nor does a leave past its planar end face ([`Plan::beyond`]): the end
+        // face cuts the round before it (a rib's foot rounded 1.7, its rail run on 5.1 past the
+        // rib's end to the block's back edge 5 away). It runs out at the end face, planned so
+        // here: the first plan, with a face rolled off, has no roll for the chain to try first
+        // perf: planned once more, its chains' traces kept
         Ok(p)
             if p.on_neighbours()
                 && off(&plan)
-                && p.overflows().iter().all(|o| plan.overflows().contains(o)) =>
+                && p.overflows()
+                    .iter()
+                    .all(|o| plan.overflows().contains(o) || is_beyond(&p, o)) =>
         {
-            Ok(p)
+            match crate::plan::plan_run_out(body, asks, tolerance, &p, budget, stop, proofs) {
+                Ok(out) => match held_by(&out, &plan) {
+                    None => Ok(out),
+                    Some(o) => {
+                        let held = SeamsHeld::by(o);
+                        Ok(plan.kept_over(held))
+                    }
+                },
+                Err(e @ (PlanError::Exhausted(_) | PlanError::Stopped)) => {
+                    Err(InsertError::Plan(e))
+                }
+                Err(_) => Ok(plan),
+            }
         }
         Err(e @ (PlanError::Exhausted(_) | PlanError::Stopped)) => Err(InsertError::Plan(e)),
-        _ => Ok(plan),
+        // row PF6638: a plan across seams that is made and not taken says what held it back
+        Ok(p) => {
+            let held = held_by(&p, &plan).map_or(SeamsHeld::Concave, SeamsHeld::by);
+            Ok(plan.kept_over(held))
+        }
+        // it does not trace: the plan before stands
+        Err(_) => Ok(plan),
     }
+}
+
+/// Row `PF6638`: the first overflow of `across`, the plan across seams, that `plan` does not
+/// have too.
+fn held_by<'p>(across: &'p Plan, plan: &Plan) -> Option<&'p Overflow> {
+    across
+        .overflows()
+        .iter()
+        .find(|o| !plan.overflows().contains(o))
+}
+
+/// Row `PF6638`: whether `o` of `plan` is a leave past its planar end face ([`Plan::beyond`]).
+fn is_beyond(plan: &Plan, o: &Overflow) -> bool {
+    matches!(o, Overflow::Leaves { chain, run, leave } if plan.beyond(*chain, *run, leave))
 }
 
 /// The blend of `asks` on `body` with the faces of `with` on their planes ([`crate::flat`]),
@@ -8125,7 +8183,7 @@ fn blend_metered(
                     answer => return answer,
                 }
             }
-            Err(e.after_rolling(refused))
+            Err(e.after_rolling(refused).held_across_seams(&plan))
         }
         made => made,
     }

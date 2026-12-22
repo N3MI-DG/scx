@@ -2448,6 +2448,9 @@ pub struct Plan {
     /// Row `PF6272`: each plain end's ledge class where it is not [`crate::free_cap::Ledge::Not`]
     /// ([`crate::free_cap::ledges`]), read once under the plan's budget and stop.
     ledges: Vec<(VertexId, EdgeId, crate::free_cap::Ledge)>,
+    /// Row `PF6638`: what held back the plan across seams this one was kept over
+    /// (`insert.rs` `across_seams`).
+    seams_held: Option<crate::overflow::SeamsHeld>,
 }
 
 impl Plan {
@@ -2609,6 +2612,17 @@ impl Plan {
     /// so [`plan_run_out`] runs it out there.
     pub(crate) fn beyond(&self, chain: usize, run: usize, leave: &Leave) -> bool {
         self.beyond.contains(&(chain, run, *leave))
+    }
+
+    /// Row `PF6638`: this plan, kept over the plan across seams that `held` held back.
+    pub(crate) fn kept_over(mut self, held: crate::overflow::SeamsHeld) -> Self {
+        self.seams_held = Some(held);
+        self
+    }
+
+    /// Row `PF6638`: what held back the plan across seams ([`Self::kept_over`]).
+    pub(crate) const fn seams_held(&self) -> Option<crate::overflow::SeamsHeld> {
+        self.seams_held
     }
 
     /// Row `PF1204`: whether any leave is past its planar end face ([`Plan::beyond`]).
@@ -4032,6 +4046,7 @@ fn plan_body(
         analytic,
         retried,
         ledges: Vec::new(),
+        seams_held: None,
     };
     // the ledge classes read once, from the plan's own caps (row PF6272)
     plan.ledges = crate::free_cap::ledges(body, &plan, budget, stop).map_err(|e| match e {

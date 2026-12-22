@@ -261,6 +261,41 @@ impl fmt::Display for WallCause {
     }
 }
 
+/// What holds back a plan traced across its faces' smooth seams ([`RollWhy::AcrossSeams`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum SeamsHeld {
+    /// The chain is concave and stays on its own faces there: that plan may cut another round
+    /// down to a sliver (row `PF5830`).
+    Concave,
+    /// A rail's crossing out of its face does not settle there.
+    Unsettled,
+    /// The round meets or leaves a face there.
+    Meets {
+        /// The face it runs onto, or is off.
+        face: FaceId,
+        /// Where, if it is at a point.
+        at: Option<Point3>,
+    },
+}
+
+impl SeamsHeld {
+    /// What `overflow` of the plan across seams holds back.
+    pub(crate) const fn by(overflow: &Overflow) -> Self {
+        match *overflow {
+            Overflow::Unsettled { .. } => Self::Unsettled,
+            Overflow::Leaves { leave, .. } => Self::Meets {
+                face: leave.onto(),
+                at: Some(leave.point()),
+            },
+            Overflow::Crosses { face, at, .. } => Self::Meets { face, at: Some(at) },
+            Overflow::Off { face, .. } | Overflow::End { face, .. } => {
+                Self::Meets { face, at: None }
+            }
+        }
+    }
+}
+
 /// Why an overflow is not built yet (every one is row `BL16`'s, named for the step that
 /// takes it).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -271,6 +306,12 @@ pub enum RollWhy {
     Partway,
     /// The chain is more than one edge.
     Chain,
+    /// The chain rolled off a face on its own faces, and its trace across their smooth seams,
+    /// which finds where the round runs on, is not one the insert builds on (row `PF6638`).
+    AcrossSeams {
+        /// What holds that trace back.
+        held: SeamsHeld,
+    },
     /// The chain's bend is not one the crease trim takes: a mix of convex and concave chains,
     /// or a concave chain cut other than at end planes and mitres (the crease trim adds a
     /// concave round's region, row `BL36d`).
@@ -456,6 +497,28 @@ impl fmt::Display for RollWhy {
         match self {
             Self::Partway => write!(f, "a rail leaves its face partway along the edge"),
             Self::Chain => write!(f, "the chain is more than one edge"),
+            Self::AcrossSeams { held } => match held {
+                SeamsHeld::Concave => write!(
+                    f,
+                    "the concave chain runs off its face, and its round across the smooth seam \
+                     is not built"
+                ),
+                SeamsHeld::Unsettled => write!(
+                    f,
+                    "the round runs on across a smooth seam, and where a rail leaves its face \
+                     there is not settled"
+                ),
+                SeamsHeld::Meets { at: Some(at), .. } => write!(
+                    f,
+                    "the round runs on across a smooth seam, and it meets a face at ({:.3}, \
+                     {:.3}, {:.3}) where no trim is built",
+                    at.x, at.y, at.z
+                ),
+                SeamsHeld::Meets { at: None, .. } => write!(
+                    f,
+                    "the round runs on across a smooth seam onto a face where no trim is built"
+                ),
+            },
             Self::Concave => write!(f, "the chain is concave"),
             Self::NotPlane { .. } => write!(f, "the face is not a plane"),
             Self::ConeWall {
@@ -2857,6 +2920,9 @@ impl scx_brep::Located for RollWhy {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
             Self::NotPlane { face }
+            | Self::AcrossSeams {
+                held: SeamsHeld::Meets { face, .. },
+            }
             | Self::TracedWall { face }
             | Self::NotStrip { face }
             | Self::Blocked { face }
@@ -2878,6 +2944,7 @@ impl scx_brep::Located for RollWhy {
             Self::StripBelowResolution { edge, strip, .. } => [edge.loci(), strip.loci()].concat(),
             Self::Partway
             | Self::Chain
+            | Self::AcrossSeams { .. }
             | Self::Concave
             | Self::NoCrossing
             | Self::Interacts { .. }
