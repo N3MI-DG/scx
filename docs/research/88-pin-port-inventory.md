@@ -145933,3 +145933,25 @@ goes on refusing there.
   | half lens, 3 | refused, 127 / 259 | 465 / 859 | 2,978 |
 
   The half lens about 0 built right before and now costs 16% more in Sample and 3% more in Prove.
+
+
+## PF6891 as built (2026-12-22): a ball's pipe beside the plane it comes off is not traced against it
+
+- **Case.** A round rolled over a concave crease (PF6357): the pipe against the top face, which it leaves at one end of the crease
+  tangent and clears on the way to the other. The general intersection took 0.2 to 0.3 s for the pair, to find nothing off the crease.
+- **Proof** (`scx_boolean::tangent_along`, `Contact::Beside`, through `stands_clear`). `h` is the height over the plane, `s` the side the
+  far rows stand on. Rim row `|h| <= e`, next row `s h >= -e` only, every other control point `s h >= m > 0`. The rational basis is positive and
+  sums to 1, so `s h >= -e + m W`, `W` the share of the rows past the next. On the end span (a Bézier piece of degree `p >= 2`, least weight over
+  greatest `r`) `W >= r P(X >= 2) >= r x^2`, and past it `W = 1`. A common point has `h = 0`: `x^2 <= e / (m r)`, whichever way the
+  next row stands, so the tangent end needs no case of its own. In space it is within `sqrt(e / (m r)) L max |S_across|` of the
+  crease; at most a quarter of the pair's coincidence is asked, as for the two contacts known before. `e`, `m`, `r`, the root, the strip and the
+  speed are intervals' ends, rounded outward. A next row that dips by `c` counts in `e`.
+- `stands_clear` read the plane of the rim row alone, and a straight rim has none. Against a plane face it now reads that face's plane too, with
+  nothing past it.
+- The band (`band_height`) is not read for this contact: it needs the next row's height from above.
+- Tests: `a_pipe_beside_a_plane_meets_it_only_along_its_rim` (either end, either side, 1 and 2000 times the size),
+  `a_pipe_whose_next_row_dips_past_the_plane_is_proved_up_to_the_bar` (7.5e-13 is proved, 8.1e-13 not; the bar is at 7.8e-13),
+  `a_pipe_that_meets_the_plane_again_is_no_proof`, and `tests/split_nurbs.rs`
+  `a_pipe_beside_a_plane_is_not_cut_and_one_that_dips_through_it_is` (the piece's area by the midpoint rule).
+- sampled: none. retries: none. perf: up to three passes over the net's control points a rim, only for a NURBS face against a plane that is
+  about to be traced.

@@ -31,6 +31,16 @@
 //!   every other point `s h >= m`, and the degree across is 1 or more. Then
 //!   `W = Σ_{j >= 1} R_ij >= r (1 - B_0^p(x)) = r (1 - (1 - x)^p) >= r x`, so a common point
 //!   has `x <= ρ = e / (m r)`, and `δ` is as above.
+//! - **Beside** ([`Contact::Beside`], PF6891: the pipe of a ball rolled over a crease, against the
+//!   face it comes off: tangent to the plane at one end of the crease, clear of it on the way
+//!   to the other). The rim row has `|h| <= e`, the row next to it only `s h >= -e`, every
+//!   other point `s h >= m`, and the degree across is 2 or more. The bound asks no more of that
+//!   row than this: `s h = Σ R_ij s h(P_ij) >= -e Σ_{j <= 1} R_ij + m W >= -e + m W`, with the same
+//!   `W = Σ_{j >= 2} R_ij >= r x^2`, so `x^2 <= e / (m r)` at a common point, at the tangent end and
+//!   along the rest alike, and `δ` is as above. `e` is the most, rounded up, of `|h|` over the rim row
+//!   and of `-s h` over the next, so a row that dips past the plane widens `δ` by the root of its dip
+//!   and past the bar there is no proof. Nothing bounds that row's `s h` from above, so no height of
+//!   the net over the strip follows ([`band_height`]).
 //! - `δ` at most a quarter of the pair's coincidence (the strip bar of the boundary plane
 //!   test, row PF693): every point the pair could trace lies along the rim within the reach,
 //!   that is along the net face's rim edges, which lie on the plane and which stage 2 tests
@@ -64,16 +74,20 @@ pub(crate) enum Contact {
     },
     /// Crossing the plane along the rim: the rim row alone in it (degree 1 or more across).
     Crossing,
+    /// Tangent to the plane at some of the rim and clear of it along the rest: the rim row in the plane,
+    /// the next anywhere on the side of the rows past it (degree 2 or more across).
+    Beside,
 }
 
 impl Contact {
     /// First-order tangency: a circular section's.
     pub(crate) const TANGENT: Self = Self::Tangent { order: 1 };
 
-    /// The rows from the rim that lie in the plane.
+    /// The rows from the rim that need not stand off the plane.
     const fn rows(self) -> usize {
         match self {
             Self::Tangent { order } => order as usize + 1,
+            Self::Beside => 2,
             Self::Crossing => 1,
         }
     }
@@ -186,6 +200,8 @@ fn side(
     let (mut e, mut m, mut sign) = (0.0_f64, f64::INFINITY, 0.0_f64);
     // the farthest row off the plane, for the band's height (row PF5204)
     let mut far = 0.0_f64;
+    // the heights of the row next to the rim, where it need not lie in the plane
+    let mut next = [f64::INFINITY, f64::NEG_INFINITY];
     let (mut wlo, mut whi) = (f64::INFINITY, 0.0_f64);
     for c in 0..n_across {
         // Rows counted from the rim.
@@ -208,6 +224,13 @@ fn side(
             wlo = wlo.min(w);
             whi = whi.max(w);
             let d = h(q) / len;
+            if from_rim == 1 && contact == Contact::Beside {
+                if d.lo.is_nan() || d.hi.is_nan() {
+                    return Tangent::NoProof;
+                }
+                next = [next[0].min(d.lo), next[1].max(d.hi)];
+                continue;
+            }
             if from_rim < rows {
                 e = e.max(d.mag());
                 continue;
@@ -227,6 +250,10 @@ fn side(
             m = m.min(mag);
             far = far.max(d.mag());
         }
+    }
+    if contact == Contact::Beside {
+        // how far that row dips past the plane, away from the rows past it
+        e = e.max(if sign > 0.0 { -next[0] } else { next[1] });
     }
     if !(sign != 0.0 && m > 0.0 && m.is_finite() && e.is_finite() && wlo > 0.0) {
         return Tangent::NoProof;
@@ -313,8 +340,9 @@ fn side(
         return Tangent::NoProof;
     }
     // the band: only against the plane itself (nothing past it), whose coincidence it shows
-    let band =
-        past <= 0.0 && band_height(e, far, p, rows, rho, ratio).is_some_and(|b| b <= 0.25 * reach);
+    let band = contact != Contact::Beside
+        && past <= 0.0
+        && band_height(e, far, p, rows, rho, ratio).is_some_and(|b| b <= 0.25 * reach);
     if delta <= 0.25 * reach || band {
         Tangent::Proved { delta }
     } else {
@@ -361,6 +389,9 @@ fn band_height(e: f64, far: f64, p: usize, k: usize, rho: f64, ratio: f64) -> Op
 /// plane would do, the proof checks it. A loft standing on a cylinder's end rim, whose
 /// wall leaves the rim upward (square or tangent to the cylinder), meets the cylinder only
 /// along the rim, which stage 2's edge-face tests answer.
+///
+/// A plane `other` is read as that plane too (PF6891): a straight rim, as the crease a ball's pipe
+/// was rolled over, has none of its own.
 pub(crate) fn stands_clear(
     net: &Surface,
     uv: &Extent2d,
@@ -394,34 +425,47 @@ pub(crate) fn stands_clear(
             if !reaches {
                 continue;
             }
-            let Some((o, z)) = rim_plane(n, axis, high) else {
-                continue;
-            };
-            // The tighter of two bounds, each holding the other face over its box: its
-            // pieces' boxes, read at their corners, and for a NURBS face its Bézier patches'
-            // control points (convex hulls), read along the normal. A wall rising from the
-            // plane along a rim of its own has its rim row on the plane and the rest of its
-            // hull past it, which the hull bound reads as a rounding, where a box of an
-            // oblique wall's piece reaches past the plane by its slant (PF3608: two lofted
-            // bands on one section).
-            let beyond = |s: f64| {
-                let b = boxes.get_or_init(|| other.piece_boxes(other_uv));
-                let by_boxes = past_boxes(b.as_deref()?, o, z, s)?;
-                let h = hulls.get_or_init(|| match other {
-                    // Only over the net's own domain (`hulls_in_domain`).
-                    Surface::Nurbs(m) => hulls_in_domain(m, &other_uv),
-                    _ => None,
-                });
-                Some(match h.as_ref().and_then(|h| past_hulls(h, o, z, s)) {
-                    Some(by_hulls) => by_hulls.min(by_boxes),
-                    None => by_boxes,
-                })
-            };
-            for contact in [Contact::Crossing, Contact::TANGENT] {
-                if let Tangent::Proved { delta } =
-                    side((o, z), n, uv, axis, high, reach, contact, &beyond)
-                {
-                    return Some(delta);
+            if let Some((o, z)) = rim_plane(n, axis, high) {
+                // The tighter of two bounds, each holding the other face over its box: its
+                // pieces' boxes, read at their corners, and for a NURBS face its Bézier patches'
+                // control points (convex hulls), read along the normal. A wall rising from the
+                // plane along a rim of its own has its rim row on the plane and the rest of its
+                // hull past it, which the hull bound reads as a rounding, where a box of an
+                // oblique wall's piece reaches past the plane by its slant (PF3608: two lofted
+                // bands on one section).
+                let beyond = |s: f64| {
+                    let b = boxes.get_or_init(|| other.piece_boxes(other_uv));
+                    let by_boxes = past_boxes(b.as_deref()?, o, z, s)?;
+                    let h = hulls.get_or_init(|| match other {
+                        // Only over the net's own domain (`hulls_in_domain`).
+                        Surface::Nurbs(m) => hulls_in_domain(m, &other_uv),
+                        _ => None,
+                    });
+                    Some(match h.as_ref().and_then(|h| past_hulls(h, o, z, s)) {
+                        Some(by_hulls) => by_hulls.min(by_boxes),
+                        None => by_boxes,
+                    })
+                };
+                for contact in [Contact::Crossing, Contact::TANGENT] {
+                    if let Tangent::Proved { delta } =
+                        side((o, z), n, uv, axis, high, reach, contact, &beyond)
+                    {
+                        return Some(delta);
+                    }
+                }
+            }
+            // perf: up to three passes over the net's control points for a rim against a plane
+            // face, each ended at the first point on the wrong side, before a pair that the
+            // general intersector would otherwise trace (PF6891: 0.2 to 0.3 s for a ball's pipe)
+            if let Surface::Plane(plane) = other {
+                let frame = plane.frame();
+                let on = (frame.origin(), *frame.z());
+                for contact in [Contact::Crossing, Contact::TANGENT, Contact::Beside] {
+                    if let Tangent::Proved { delta } =
+                        side(on, n, uv, axis, high, reach, contact, &|_| Some(0.0))
+                    {
+                        return Some(delta);
+                    }
                 }
             }
         }
@@ -877,6 +921,85 @@ mod tests {
         );
         // Not a NURBS net: no proof.
         assert!(stands_clear(&below, &square(), &rising(), whole(), REACH).is_none());
+    }
+
+    /// `size` times a ball's pipe beside the plane `z = 0`, as rolled over a crease: a straight rim on
+    /// it, `x` from 0 to 10, the next row at `z = next` at its two ends and the rest at `z = rest`,
+    /// `y = j` in row `j` across (one quadratic span, or two at a double knot for four numbers).
+    fn beside(next: [f64; 2], rest: &[f64], size: f64) -> Surface {
+        let along = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let knots = if rest.len() == 1 {
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]
+        } else {
+            vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]
+        };
+        let n = rest.len() + 2;
+        let points: Vec<[f64; 3]> = [(0.0, next[0]), (10.0, next[1])]
+            .into_iter()
+            .flat_map(|(x, z)| {
+                let zs = [0.0, z].into_iter().chain(rest.iter().copied());
+                zs.enumerate()
+                    .map(move |(j, z)| [x, j as f64, z].map(|c| c * size))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let across = KnotVector::new(2, knots).unwrap();
+        let points = Net::new(2, n, points).unwrap();
+        Surface::Nurbs(std::sync::Arc::new(
+            NurbsSurface::new(along, across, points, None).unwrap(),
+        ))
+    }
+
+    /// The strip's bound for [`beside`] against `z = h`, whole faces.
+    fn clear(net: &Surface, h: f64) -> Option<f64> {
+        let on = plane_at([5.0, 0.0, h], [0.0, 0.0, 1.0]);
+        stands_clear(net, &whole(), &on, square(), REACH)
+    }
+
+    /// A pipe tangent to a plane at one end of its rim and clear of it on the way to the other
+    /// (PF6891) meets it along the rim only: tangent at either end, on either side, at 2000 times the size.
+    #[test]
+    fn a_pipe_beside_a_plane_meets_it_only_along_its_rim() {
+        for next in [[0.0, 3.0], [3.0, 0.0], [0.0, 0.0], [1.0, 3.0]] {
+            for side in [1.0, -1.0] {
+                for size in [1.0, 2000.0] {
+                    let net = beside(next.map(|z| z * side), &[5.0 * side], size);
+                    let d = clear(&net, 0.0);
+                    assert!(
+                        d.is_some_and(|d| d < 1e-100),
+                        "{next:?} {side} {size}: {d:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A next row that dips `c` past the plane: `x^2 <= c / 5` at most `2 |(0, 1, 3)|` across is a
+    /// quarter of the reach at `c = 7.8e-13`. Past that, and where the surface does cross the plane off
+    /// its rim, nothing is proved; no more is proved of a row off the plane at 2000 times the size.
+    #[test]
+    fn a_pipe_whose_next_row_dips_past_the_plane_is_proved_up_to_the_bar() {
+        for side in [1.0, -1.0] {
+            let dips = |c: f64| beside([-c * side, 3.0 * side], &[5.0 * side], 1.0);
+            let d = clear(&dips(7.5e-13), 0.0);
+            assert!(d.is_some_and(|d| d > 2.4e-6 && d <= 0.25 * REACH), "{d:?}");
+            for c in [8.1e-13, 1e-3, 0.5] {
+                assert_eq!(clear(&dips(c), 0.0), None, "{c}");
+            }
+        }
+        // the plane a rounding of its own height off the rim: 1e-15 is inside the bar, 4e-12 is not
+        assert!(clear(&beside([0.0, 3.0], &[5.0], 1.0), 1e-15).is_some());
+        assert_eq!(clear(&beside([0.0, 3.0], &[5.0], 2000.0), 4e-12), None);
+    }
+
+    /// A pipe that comes back to the plane away from its rim: its far row on it or past it, or a row
+    /// of its next span.
+    #[test]
+    fn a_pipe_that_meets_the_plane_again_is_no_proof() {
+        assert!(clear(&beside([0.0, 3.0], &[5.0, 5.0, 5.0], 1.0), 0.0).is_some());
+        for rest in [&[0.0][..], &[-1.0], &[5.0, 1.0, -1.0], &[5.0, -9.0, 5.0]] {
+            assert_eq!(clear(&beside([0.0, 3.0], rest, 1.0), 0.0), None, "{rest:?}");
+        }
     }
 
     #[test]
