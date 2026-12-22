@@ -147330,3 +147330,21 @@ The counts are those of area-seam-lens-7f, before the last two changes to what m
   4,729.5 M and 4,731.8 M; one pair of 32, 455.7 M and 455.8 M. No difference past the spread. PF6645's own cost, measured apart: within
   0.5%, but for tubes of 24 wall faces (+2.0% under Prove, +1.0 to +1.7% with level rims chamfered or rounded) and flat rods sunk 5e-6 (+1.2%);
   3.2 M of the 5.0 M on the first was the corner's repeated lookup. The tubes were not measured again after it.
+
+## PF5098 as built: a wrapped wall read through its net, and a rail beside its rim (12-22)
+
+- **The rail's pcurve ends on its support's net** (`scx_blend::geom::held_to_net`). A rail that runs to the side of a
+  procedural support's net was traced there to rounding, up to 6e-15 past it, and the face it bounds then had no net under
+  its last strip, so the Boolean refused the wall (`Unsupported Nurbs`). Its control points past the side are put on the
+  side, and what that moves the rail by, lifted to model space over the box it moves in (`scx_surface::blend::move_lifted`),
+  is part of its recorded bound. A rail that runs on past the side by more than the zone is left as traced and refused by
+  the reader as before; `read_as` takes no allowance.
+- **A NURBS pcurve's ends are read in its control points' box** (`scx_brep::boundary::control_box`). The interval
+  evaluation of an end was up to 5e-15 wider, and joined into the face's box as a gap piece.
+- **A run beside a neighbour edge is the neighbour's** (`scx_boolean::contact::drop_runs_beside_an_edge`), the pin's
+  `merge_runs_read_on_neighbour_edges` (#29445, #29753). A full-depth chamfer's rail rises to the pocket's rim at a vertex;
+  near it both lie on the band's cylinder. The rail's span there cut the rim where the rail leaves the cylinder and left two
+  edges lying along each other. The span is dropped where the certified one-sided gap from the rim is within the distance it
+  was read at. The pin samples 17 points of the section curve.
+- Built: #29753 in a band wider than the pocket, and #29445 with its round end drawn as one arc or two. Not yet: #28779
+  (PF5043, `LoopSense`) and #29753 with the band's ends touching the pocket, chamfers 0.2 and 0.1 (`EdgeSurface`).
