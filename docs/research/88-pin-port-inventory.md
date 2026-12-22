@@ -145006,8 +145006,11 @@ goes on refusing there.
   `MARGIN_ANGLE`, its section is continued straight along its end tangent before the wall is made, by the distance to the
   two faces' meeting plus the move itself (the pin's `reach + shift`, `record_extension_reach`, and its Ruled
   extension). The wall is still certified whole. A smooth joint keeps its given line, read at the face's own range.
-- `replace/cap.rs`: a vertex of three edges whose faces all cross is no longer capped. Three such faces meet in a point;
-  a gap there is a surface ending short, refused (`GapDoesNotClose`), never bevelled.
+- `replace/cap.rs`: a vertex of three edges whose faces all cross is no longer capped. Pairwise crossings do not prove a
+  common point, and give no reason for a bevel either; with no other junction the gap is refused (`GapDoesNotClose`).
+- Order and work (t2, 1222jR): every pick and every wall's fold is decided first (`stated_each`), then the creases of the
+  drafted walls are read, then nets are fitted. The feet are charged to the draft's one budget, also where it fails, and
+  the replacement is built on what is left; before, they ran on a budget of their own that nothing counted.
 - The continued length is neither proved nor sampled: the pin's `reach + shift` formula, exact for two flat faces and
   first order where one curves. No result rests on it as evidence. The two new surfaces are met on their own nets, and a
   wall that still ends short of its neighbour leaves a gap the replacement refuses.
