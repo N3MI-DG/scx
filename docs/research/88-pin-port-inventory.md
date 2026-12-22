@@ -141789,3 +141789,7 @@ or new external dependency; determinism by plain f64 and `fmath`.
   stay within that tolerance of square over the whole section (`on_edge::EndCut::square`, the edge roll's too).
   Test `a_wide_round_s_far_vertex_is_on_the_nose_s_own_tangent_plane`.
 - Left: the exact NURBS nose (the ledge's class reads an analytic cylinder only), row PF6272.
+## repin-c25 slice 3 as built (12-22): `plane_geom` at pin 54472e42f5
+- #32724: the pin's new `PlaneGeom::dir_to_local` is `scx_num::frame::Frame::dir_to_local`, already here; its test is
+  ported (`frame.rs` `a_directions_parts_are_its_parts_along_the_axes`).
+- #32982's `height_above` landed with the PF5069 follow-up (`Endless::wide_height`); the ledger's rows say so.
