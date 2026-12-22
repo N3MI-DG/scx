@@ -147002,3 +147002,18 @@ the curve, so a net that is flat only along the edge passes, and nothing changes
   resolution over the area, Full clean; at r 1 inside, outside and on all edges the same with geometry promotion off.
 - Declared: setbacks on nets are solved (`CrossingNewton` owed, in both modes); a corner refused on a net now solves its setbacks
   first; a setback asked at an Auto turn on nets is not honoured.
+## PF6858 as built (2026-12-22): the fold test about the ball, not the world's origin
+
+- Case: half a cylinder's top arc (radius 10) rounded 1 to 2, the body moved along x. `Blend::balls_fold` cost 10 times the pin at
+  500 and 33 times at 2000, and 1.04 times at the origin.
+- Why: `progress_over` read the section's control points about the world's origin. Each is read back from its homogeneous row through the
+  arc's enclosed weight, which widens it by its distance from that origin times the weight's width. The spans were halved until that was
+  under the progress.
+- Now: the control points are read about the middle of the span's centres. The way from that point to the centre is interval arithmetic,
+  so its rounding is in the bound. The bound is tighter at the origin too, so fewer spans are halved there.
+- Cost, the op alone (release, instructions), Sample, before | now | pin 4ea5c83307: at 0 1.799 G | 1.463 G | 1.770 G; at 500 18.004 G |
+  1.475 G | 1.800 G; at 2000 61.649 G | 1.480 G | 1.871 G. Prove 12.477 G | 12.142 G, 28.686 G | 12.158 G, 72.346 G | 12.177 G. The lab's 2 -> 3 -> 2
+  3.415 G | 3.280 G | 1.960 G, its twin 4.144 G | 3.456 G | 2.175 G.
+- Landed apart from PF6407 (whose branch these figures were measured on; the twin's need it).
+- Test: scx-surface `a_spans_progress_does_not_fall_far_from_the_origin`.
+- sampled: none. retries: none. slow-downs: none.
