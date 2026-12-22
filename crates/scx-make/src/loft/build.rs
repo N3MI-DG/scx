@@ -295,7 +295,8 @@ pub struct LoftFaces {
     /// The walls collapsed onto a side the sections share (PF3059), each as its wall index
     /// (the numbering of [`Self::walls`] before any is left out) with the edge the caps share in
     /// its place, so that a pick of that wall carries to the edge (selection intent). A wall the
-    /// skin cuts at a crease names one edge per piece. Empty when no wall collapsed.
+    /// skin cuts at a crease names one edge per piece. Empty when no wall collapsed, and for
+    /// walls alone ([`loft_uncapped`]), which keep no edge there.
     pub collapsed: Vec<(usize, EdgeId)>,
     /// How far the skin is from what it was made through.
     pub certificate: LoftCertificate,
@@ -416,13 +417,15 @@ pub fn loft_piecewise(sections: &[Section], cx: &mut Cx<'_>) -> Result<Made<Loft
 /// `None`.
 ///
 /// The skin is [`loft`]'s, so a surface lofted and a solid lofted through the same sections have
-/// the same walls. A wall collapsed onto a curve the sections share is left out with no edge in its place, so
-/// [`LoftFaces::collapsed`] is empty. The walls face as the skin runs from the first section
+/// the same walls. A wall collapsed onto a curve the sections share (PF3059) is left out, of
+/// [`LoftFaces::sources`] too, with no edge in its place, so [`LoftFaces::collapsed`] is empty.
+/// The walls face as the skin runs from the first section
 /// toward the second; a sheet has no inside, so nothing is made again the other way round.
 ///
 /// # Errors
 ///
-/// As [`loft`], but never [`LoftRefusal::InsideOut`]; and [`LoftRefusal::Corner`] for a corner
+/// As [`loft`], but never [`LoftRefusal::InsideOut`]; [`LoftRefusal::Folded`] for a flat wall
+/// whose sides cross; and [`LoftRefusal::Corner`] for a corner
 /// on sections that close on themselves.
 pub fn loft_uncapped(
     sections: &[Section],
@@ -932,6 +935,7 @@ impl Plan {
             faces: walls,
             rows,
             gone,
+            omitted,
         } = Grid {
             skin,
             us: &cuts.us,
@@ -949,7 +953,7 @@ impl Plan {
         }
         .write(&mut asm)?;
         // A collapsed wall has no face, and is left out of the sources too; its pick carries to
-        // the edge in its place.
+        // the edge in its place, where the caps leave one.
         let collapsed = gone
             .iter()
             .filter_map(|&(k, e)| Some((*cuts.of.get(k)?, e)))
@@ -957,7 +961,7 @@ impl Plan {
         let mut k = 0;
         cuts.of.retain(|_| {
             k += 1;
-            !gone.iter().any(|&(g, _)| g == k - 1)
+            !omitted.contains(&(k - 1))
         });
         if self.uncapped {
             let written = Written {

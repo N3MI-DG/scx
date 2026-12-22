@@ -21,9 +21,9 @@ use scx_brep::{Brep, Document, EdgeShape};
 use scx_check::{Class, Finding, Scope};
 use scx_curve::{Circle, Curve, Line};
 use scx_make::loft::{
-    DraftMiss, End, Loft, LoftEnd, LoftError, LoftRefusal, LoftSheet, MAX_SECTION_CURVES, Section,
-    SectionCurve, loft, loft_open, loft_sheet, loft_sheet_with_ends, loft_strip_without_area,
-    loft_uncapped,
+    DraftMiss, End, Loft, LoftEnd, LoftError, LoftFaces, LoftRefusal, LoftSheet,
+    MAX_SECTION_CURVES, Section, SectionCurve, SectionPoint, loft, loft_open, loft_sheet,
+    loft_sheet_with_ends, loft_strip_without_area, loft_uncapped,
 };
 use scx_make::{Made, MakeError, PatchSide, Span};
 use scx_mass::{RelAccuracy, area};
@@ -786,12 +786,103 @@ fn walls_alone_of_two_sections_are_open_at_both() {
 
     let page = [[0.0, 0.0], [20.0, 0.0], [20.0, 10.0], [0.0, 10.0]];
     let (s, c) = (fmath::sin(PI / 4.0), fmath::cos(PI / 4.0));
-    let book = [
-        outline([0.0; 3], up, x, page),
-        outline([0.0; 3], [0.0, -s, c], x, page),
-    ];
+    let turned = [0.0, -s, c];
     let walls = 100.0 * s + 400.0 * fmath::sin(PI / 8.0);
-    walls_alone(&book, ([3, 8, 6], 6), 3, walls);
+    // Drawn from each corner in turn, so the wall left out is the first, the last or between.
+    for from in 0..4 {
+        let page: [[f64; 2]; 4] = core::array::from_fn(|i| page[(i + from) % 4]);
+        let book = [
+            outline([0.0; 3], up, x, page),
+            outline([0.0; 3], turned, x, page),
+        ];
+        walls_alone(&book, ([3, 8, 6], 6), 3, walls);
+        let shared = (4 - from) % 4;
+        let at = [[0.0, 1.0, 0.0], [0.0, c, s]]
+            .map(|y| page.map(|[a, b]| Point3::new(a + b * y[0], b * y[1], b * y[2])));
+        let doc = Document::default();
+        let cx = &mut PlainCx::new();
+        let sheet = loft_uncapped(&book, &Loft::new(), &mut cx.cx(&doc)).unwrap();
+        assert!(sheet.faces.collapsed.is_empty());
+        sources_are_under_their_faces(&sheet, &at, shared);
+        // The solid leaves the same wall out, and keeps the edge its caps share.
+        let solid = loft(&book, &Loft::new(), &mut cx.cx(&doc)).unwrap();
+        assert_eq!(solid.faces.collapsed.len(), 1);
+        sources_are_under_their_faces(&solid, &at, shared);
+    }
+}
+
+/// Each wall of `m` names one segment of each section, the one it has both ends of (`at`: each
+/// section's corners, segment `i` from corner `i` to the next), and no wall names `shared`.
+#[track_caller]
+fn sources_are_under_their_faces(m: &Made<LoftFaces>, at: &[[Point3; 4]; 2], shared: usize) {
+    assert_eq!(m.faces.sources.len(), 2);
+    for (sources, at) in m.faces.sources.iter().zip(at) {
+        assert_eq!(sources.len(), m.faces.walls.len());
+        let mut named = vec![shared];
+        for (&f, source) in m.faces.walls.iter().zip(sources) {
+            let &[i] = &source[..] else {
+                panic!("{source:?}");
+            };
+            let corners: Vec<Point3> = m
+                .body
+                .face(f)
+                .unwrap()
+                .uses()
+                .map(|u| u.start().point())
+                .collect();
+            for q in [at[i], at[(i + 1) % 4]] {
+                assert!(
+                    corners.iter().any(|c| c.distance(q) < 1e-9),
+                    "face {f:?}, segment {i}: {corners:?}"
+                );
+            }
+            named.push(i);
+        }
+        named.sort_unstable();
+        assert_eq!(named, [0, 1, 2, 3]);
+    }
+}
+
+/// PF5099: walls alone that cross themselves are refused, not written. Two squares, the second
+/// tilted 0.2 about x (parallel planes are refused before, `WallsFold`), the first's first corner
+/// held to the second's third: the wall between the sides along x is flat, and its two sides
+/// across run through each other. With the squares alike the bow tie's two halves cancel, so it
+/// has no area either.
+#[test]
+fn walls_alone_that_cross_are_refused() {
+    let square = |s: f64| [[-s, -s], [s, -s], [s, s], [-s, s]];
+    let tilt = [0.0, -fmath::sin(0.2), fmath::cos(0.2)];
+    let x = [1.0, 0.0, 0.0];
+    let corner = |segment: usize| SectionPoint {
+        segment,
+        fraction: 0.0,
+    };
+    let how = Loft::new().with_connectors(vec![vec![corner(0), corner(2)]]);
+    for second in [3.0, 5.0] {
+        let sections = [
+            outline([0.0; 3], [0.0, 0.0, 1.0], x, square(5.0)),
+            outline([0.0, 0.0, 10.0], tilt, x, square(second)),
+        ];
+        let cx = &mut PlainCx::new();
+        let doc = Document::default();
+        // Paired by their nearest corners the same squares build.
+        clean(
+            &loft_uncapped(&sections, &Loft::new(), &mut cx.cx(&doc))
+                .unwrap()
+                .body,
+            Scope::Full,
+        );
+        let e = loft_uncapped(&sections, &how, &mut cx.cx(&doc)).map(|m| counts(&m.body));
+        assert!(
+            matches!(
+                e,
+                Err(MakeError::Loft(LoftError::Refused(
+                    LoftRefusal::Folded { .. }
+                )))
+            ),
+            "{second}: {e:?}"
+        );
+    }
 }
 
 /// The control points of #23056's two ellipses (the spline the pin's thickening tests loft).

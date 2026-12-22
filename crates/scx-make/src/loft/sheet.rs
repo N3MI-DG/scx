@@ -1211,7 +1211,7 @@ fn written(
             corners,
             matches!(how, Some(Condition::Round)),
             // A solid's free ends leave toward their neighbours where its chord-length net
-            // goes behind an end plane (the pin's #29644, its solid lofts only).
+            // goes behind an end plane (the pin's #29644; its sheets through closed plane sections take it too, PF6510).
             how.is_none() && caps.is_some(),
             zone,
             cx.stop,

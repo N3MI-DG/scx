@@ -141509,7 +141509,17 @@ bytes again after the read did not show it: the loss was stable.
 - Differences from the pin, both as scx's callers get today: a skin that comes back through an end section is refused
   (`BackThroughEnd`, as `loft_sheet` does); a wall collapsed on a line the sections share is left out, where the pin
   drops it from capped lofts only (`drop_walls_on_a_line`).
+- The wall left out (PF3059's rule on a sheet): a capped loft keeps one edge where the wall collapsed, shared by both
+  caps, and names it in `LoftFaces::collapsed`; a sheet has no cap to bound with it, so nothing is left there and
+  `collapsed` is empty. `Cells::omitted` lists the columns with no face either way, and `sources` skips them, so entry
+  `f` is always the segments under `walls[f]`.
+- A flat wall whose sides cross, or that has no area, is refused (`Folded`), as `loft_sheet` refuses it; the solid
+  loft keeps such a wall on the skin. Two sections in parallel planes are refused before (`WallsFold`). Walls crossing
+  each other are not looked for.
 - Tests: `loft_sheet.rs` `walls_alone_round_a_ring_of_sections_close_on_the_first` (a circle and a square carried round
   an axis: no free edge, the areas against a quadrature of the interpolating cubic made apart from the kernel, and against
-  the curve-by-curve sheet) and `walls_alone_of_two_sections_are_open_at_both` (closed forms).
+  the curve-by-curve sheet), `walls_alone_of_two_sections_are_open_at_both` (closed forms;
+  the wall left out at each of the four places, with every face's source checked against its corners, and the solid
+  loft of the same sections beside it) and `walls_alone_that_cross_are_refused` (a flat bow tie, its halves unequal and
+  equal, forced by a connector between tilted squares).
 - sampled: none. retries: none. slow-downs: none (a new entry; `loft` does the same work as before).
