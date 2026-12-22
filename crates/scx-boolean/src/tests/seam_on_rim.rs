@@ -109,8 +109,7 @@ fn a_seam_touching_a_rim_ends_both_faces_sections_in_either_face_order() {
             };
             let what = format!("upper first {upper_first}, wedge first {wedge_first}");
             let met = run(a, b).unwrap();
-            eprintln!("{what}: {:?}", met.touches);
-            assert_eq!(met.touches.len(), 1, "{what}");
+            assert_eq!(met.touches.len(), 1, "{what}: {:?}", met.touches);
             assert_eq!(met.touches[0].faces, faces, "{what}");
             let less = if wedge_first { 7.0 } else { whole };
             for (which, want) in [
@@ -120,7 +119,6 @@ fn a_seam_touching_a_rim_ends_both_faces_sections_in_either_face_order() {
             ] {
                 let done = checked(a, b, which, doc);
                 let v = volume(&done.body);
-                eprintln!("{what} {which:?}: {v} against {want}");
                 assert!((v - want).abs() <= 1e-8, "{what} {which:?}: {v} {want}");
             }
         }

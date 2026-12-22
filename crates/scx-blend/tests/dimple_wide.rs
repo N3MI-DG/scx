@@ -249,7 +249,7 @@ fn orders_of(edges: &[EdgeId]) -> Vec<Vec<EdgeId>> {
 /// At r 2, the case lab's report, under Sample (what SolidCraft runs) and Prove: the pin's 17 faces and
 /// volume, Full clean, in every order of the picks (row `PF6256`: region by region, the first
 /// picked round owned the corner piece, and one order was refused at its NURBS edge). Prove refused every order until row
-/// `PF6816`, at the NURBS edge the side round's torus leaves on the ceiling plane (row `PF6279`).
+/// `PF6816` (row `PF6279`; why that row's rule builds it was not traced).
 #[test]
 fn rounds_of_2_are_trimmed_at_the_slope_in_any_order() {
     let b = body(9.2);

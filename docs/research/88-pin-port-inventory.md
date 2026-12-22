@@ -145965,8 +145965,17 @@ goes on refusing there.
   between is proved within reach and within the crossing's own uncertainty. It read contacts with a face only. A contact
   read on an edge of the face now asks the same, against each face the edge bounds and against the edge itself
   (`within_edge_crossing`, `piece_near_edge`). No tolerance is wider.
-- Also closed by it: PF6279, the R 9.2 dimple rounded 2 under Prove (`wide_round_2_prove`): the pin's 17 faces and
-  volume, in every order of the picks.
+- PF6279, the R 9.2 dimple rounded 2 under Prove (`wide_round_2_prove`): refused in every order of the picks before, and
+  the pin's 17 faces and volume in all six with this rule. That is what was run; why the rule builds it was not traced.
+- What is kept (`rim_touch_tests`): an edge that starts on the rim and crosses it again `5e-4` on, `1.3e-6` off it
+  between. At a slope of 0.0105 the piece times the sine of the edges' angle is `5.25e-6`, past the approximation
+  tolerance of `5e-6`, and the crossing is kept; at 0.0095 it is `4.75e-6` and the crossing is the touch. Each face
+  sees `1 / sqrt 2` of that sine, so the faces' readings and the rim's reach accept both: the edges' own angle alone
+  keeps the first.
+- The touch names every face it was proved on (`VertexTouch::faces`), the crossed rim's two or the one face crossed:
+  one crossing left out and one sliver recorded, whichever face a section is of. Named by one face only, as first
+  built, which of the rim's faces could end its section at the vertex (`corner_of`, a seam's crossing) hung on their
+  numbers (`seam_on_rim`).
 - perf: the edges' angle is read before any foot, so edges that cross at an open angle charge nothing more.
 - Open, not this row's: at 1.42 in Sample the body is built (69018.243130 cut under Prove, 69018.243044 under Sample, truth
   69018.243199) with this rule or without it, and the Full check cannot decide it (`SsiRefused`, `Unresolved`, two

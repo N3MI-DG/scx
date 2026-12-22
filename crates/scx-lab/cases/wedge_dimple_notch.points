@@ -96,7 +96,7 @@ point wide_round_2
   expect match
 
 point wide_round_2_prove
-  note wide_round_2 under Prove: the pin's 17 faces since PF6816; refused before at the united rounds' NURBS edge (the side round's torus cut by the ceiling plane, the same torus and plane again in the next region, PF6279).
+  note wide_round_2 under Prove: the pin's 17 faces since PF6816; refused before (PF6279; the cause was not traced).
   row PF6279
   mode prove
   param R 9.2

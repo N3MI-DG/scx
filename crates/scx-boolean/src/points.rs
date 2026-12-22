@@ -2248,7 +2248,7 @@ mod corner_tests {
 /// Row `PF6816`: which crossings of an edge with a rim edge are the touch the edge's own end
 /// makes on the rim, against one that is a place of its own.
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 mod rim_touch_tests {
     use std::collections::BTreeSet;
     use std::sync::Arc;
@@ -2280,14 +2280,14 @@ mod rim_touch_tests {
 
     /// `y <= -|z|` over `-1 <= x <= 1`: its rim on the x axis, both ends far from the origin,
     /// between faces of normals `(0, 1, 1) / sqrt 2` and `(0, 1, -1) / sqrt 2`.
-    fn wedge(doc: &Document) -> (Brep, [FaceId; 2]) {
+    fn wedge(doc: Document) -> (Brep, [FaceId; 2]) {
         let p = Point2::new;
         let corners = [p(0.0, 0.0), p(-1.0, 1.0), p(-1.0, -1.0)];
         let sides = (0..3).map(|i| Segment::line(corners[i], corners[(i + 1) % 3]));
         let region = Region::new(sides.collect(), vec![], doc.resolution()).unwrap();
         let frame = Frame::new(Point3::new(-1.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
         let span = Span::new(Length::from_mm(0.0), Length::from_mm(2.0));
-        let made = extrude(&region, &frame, span, doc).unwrap();
+        let made = extrude(&region, &frame, span, &doc).unwrap();
         (made.body, [made.faces.walls[0][0], made.faces.walls[0][2]])
     }
 
@@ -2323,7 +2323,7 @@ mod rim_touch_tests {
 
     fn read(k: f64, wire_first: bool) -> Read {
         let doc = Document::default();
-        let (rim_body, faces) = wedge(&doc);
+        let (rim_body, faces) = wedge(doc);
         let (gc, gi) = curve(k);
         let wire_body = wire(&gc, gi, &doc).unwrap();
         let (ops, side) = if wire_first {
@@ -2343,7 +2343,7 @@ mod rim_touch_tests {
             .find(|e| {
                 [e.start(), e.end()]
                     .iter()
-                    .all(|v| v.point().y().abs() < 1e-12 && v.point().z().abs() < 1e-12)
+                    .all(|v| v.point().y.abs() < 1e-12 && v.point().z.abs() < 1e-12)
             })
             .unwrap();
         let EdgeShape::Curve {
