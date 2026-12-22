@@ -5630,3 +5630,11 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF5073): `fmath::log` rounds the quotient once; every power of 2, 3, 5, 7, 10 and 12 below `2^53` has its whole logarithm.
 - Evidence: scx-num `tests/fmath.rs::the_logarithm_of_a_power_of_the_base_is_whole`.
 - Seen: SolidCraft 54472e42f5 (vendored solidcore `cad-geom`).
+### `pin-fair-moves-a-holed-face-off-its-hole`
+
+**solidcore fairs a face with a hole (or a trim) inside its net by holding the net's border only: the surface moves away from the hole's edges, which stay, and the body is returned with no refusal and its edge tolerances unchanged.**
+- Input: the bicubic sheet over `[0, 1]²` on knots `0, 1/4, 1/2, 3/4, 1` clamped, control points at `(10 g_i, 10 g_j)` (`g` the knot averages), `z = 10` on the border and `11 + 0.6 sin(3i + 5j)` inside, with the hole `[0.35, 0.65]²` cut in its parameter plane; `fair_faces` at strength 1, 10 steps, tolerance 0.8.
+- Truth: a face's surface holds its edges within their tolerance.
+- solidcore (pin 784a872481, fixes on, `kernel-solidcore` `fair_faces`): `Ok`. The hole's edges are the same records at tolerance 1.4e-5, and the surface at their pcurves is up to 0.520 mm from them (0.471 with the edges kept). On the same sheet with no hole the edges stay exactly on it.
+- scx: a sheet with no hole gives the pin's energies; a face with a hole is refused by name (`NetUnsupported::Holes`, `Trimmed` for a trimmed border). A sheet of several whole faces round a hole fairs. `crates/scx-surfacing/tests/fair.rs` `a_face_with_a_hole_inside_its_net_is_refused`, `a_curved_ring_keeps_its_edges_and_with_tangent_its_normals_there`.
+- Row: none (scx refuses; fairing such a face with its trims held is beyond the pin). Seen: pin 784a872481.

@@ -141898,3 +141898,43 @@ or new external dependency; determinism by plain f64 and `fmath`.
 - **The pin's #35498 (PF6320).** The pin sees the same cause ("the seam is one more edge there") and turns an analytic sphere's seam into the widest gap before the blend, keeping that pass if sound, else running the pass again as before. Not ported: a seam turned to the middle of a chain edge is what PF6154 turns back to a corner, and the second pass is a retry. The analytic sphere already gave the pin's test (`a_corner_on_the_sphere_s_seam_rounds_as_one_off_it`, ported); the two unit tests are of the second pass and have nothing to test here.
 - **The turn on the net (PF6209).** `seam_pieces.rs` `SeamTurn` and `scx_brep::seam::spline::through`: a B-spline closed in `u` by its net, smooth across the cut, has its seam moved in `u` to the chain's corner as the analytic sphere's is (PF6154). No recognition. Only a seam from a pole (a vertex no other edge with a curve ends at) is turned: a cylinder's NURBS side, its seam rim to rim, keeps it. The two pieces the seam parted join by `join_inner`, else the existing proved fitted join.
 - **Faces.** The twin gives 14 faces against the analytic 10: four rounds, and at each of the box's corners the pin's bevel-gap face (PF4342), 1.5e-4 mm2 on the box's side continued past its net's end. They are there at corners off the seam too.
+## PF5359 and PF5003 as built (2026-12-22): fairing the faces of a sheet
+
+**The pin.** `fair_faces` (kernel-solidcore `fair.rs`) has no solid or sheet branch: it swaps
+each picked face's surface in the body's record and keeps every loop, edge and vertex. What it
+holds is the net's border: position with `keep_edges` off, position and tangent plane with it
+on (`Hold::Boundary` and `Hold::Tangent` here). An open edge is held as a shared one is.
+
+**The cause here.** The fairing itself already took a sheet; the exit then ran the solid
+contract, which refuses every sheet face (`face_not_bounding`).
+
+**Landed.** `scx_surfacing::fair::fair_faces` takes a solid or a sheet, fairing both alike.
+What is proved after differs, by whether the given body has a solid region: a solid goes
+through `exit_since`; a sheet has no contract and is returned as the edit made it. The result
+type is `scx_surfacing::Finished<C>` (`Solid(Featured)` or `Sheet(Done)`), which was
+`fill::Filled` (PF3221); `Filled` is now its alias. `Faired::featured` became `Faired::body`.
+
+**Held rows on a rational sheet.** The edit made every control's homogeneous point `w P`
+again from its point and weight, so a control that did not move could come back one rounding
+off (`(1.5 / 0.71) * 0.71 > 1.5`), and the held border with it, under edges recorded as
+unchanged. `NurbsSurface::with_points` now keeps the homogeneous point of every control whose
+point is the one it had and makes only the others. Every net edit goes through it
+(`with_points_moved`, `displace`, `displaced`), so `move_face_cvs`, `move_face_net` and the
+net neighbours they move keep their unmoved rows too.
+
+**A body both solid and sheet** (a solid region, and a face that does not bound it) is refused
+by name, `FairCause::Mixed`, whichever face is picked. The contract refuses the whole body for
+the loose face, and choosing the exit by the picked face would return the solid unproved. The
+pin has no such branch (read in its source, not run on such a body).
+
+**No guard.** Nothing in `fair_faces` looks for folds or self-crossing, on a solid or a sheet;
+the energy and the movement don't exclude them (module notes). The pin's does not either.
+
+**Refused by name, unchanged.** A face with a hole or a trim inside its net (PT31 decision 2),
+a face not on a NURBS surface, no face picked, a face not in the body.
+
+**Pin tests.** `a_body_face_is_faired_with_its_edges_untouched_and_its_history_kept` (sheet
+half; its solid half was covered by the block) and
+`a_face_whose_edges_hold_its_whole_net_is_left_as_it_is`, in `scx-surfacing/tests/fair.rs`.
+
+**Sampled.** None.

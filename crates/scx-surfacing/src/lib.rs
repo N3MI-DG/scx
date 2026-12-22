@@ -5,8 +5,9 @@
 //! [`fair::fair_faces`] fairs NURBS faces under their edges; [`fill::patch_edges`] patches
 //! the hole bounded by the edges picked; [`bridge`] joins boundary curves with a surface.
 //!
-//! - [`Featured`] is what a fair or fill returns: the body as [`scx_check::Proved`], what
-//!   changed, and the report. It is built only through [`exit_since`], which runs the
+//! - [`Finished`] is what a fair or fill returns: a solid as [`Featured`], or a sheet, which
+//!   has no contract, as the edit's [`scx_brep::op::Done`].
+//! - [`Featured`] is the body as [`scx_check::Proved`], what changed, and the report. It is built only through [`exit_since`], which runs the
 //!   contract on what the edit touched, so a `Featured` is always a proved body.
 //! - [`FeatureError`] is the failure as data: which [`StepName`] failed and a typed cause.
 //!
@@ -24,4 +25,4 @@ pub mod patches;
 pub mod ruled;
 
 pub use error::{Caused, Feature, FeatureError, Stage, StepName};
-pub use exit::{Featured, exit_since};
+pub use exit::{Featured, Finished, exit_since};
