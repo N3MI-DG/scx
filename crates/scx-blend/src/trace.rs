@@ -440,7 +440,9 @@ impl Run {
     /// `SE1h`, `SE1j`) or a net with its period (research 88 `PF717`),
     /// [`Owed::TraceContraction`] where the certified march's steps are held far under the
     /// rails' own by its box test (row `BB1b`), [`Owed::SampledTrace`] where the caller
-    /// samples (row PF3742, a decision site: its faces record `Basis::Decided`). Such a run's
+    /// samples (row PF3742, a decision site: its faces record `Basis::Decided`), also in place
+    /// of [`Owed::TraceAtSeam`] where the run has an end where its faces meet tangentially (row
+    /// PF6047). Such a run's
     /// net is built by the pin's sampled fit and recorded as owing this. `None` for a
     /// certified trace.
     #[must_use]
@@ -2730,37 +2732,58 @@ struct ChainSamples<'a> {
 impl ChainSamples<'_> {
     /// Whether every link of the chain may be traced sampled; a link whose ends cannot be
     /// read is traced certified, and so is its chain.
-    fn allows(&self, budget: &mut Budget) -> bool {
-        *self.answer.get_or_init(|| self.read(budget))
+    ///
+    /// # Errors
+    ///
+    /// [`TraceError::Exhausted`] and [`TraceError::Stopped`]: an interrupted reading is no
+    /// answer, and is not kept as one.
+    fn allows(&self, budget: &mut Budget) -> Result<bool, TraceError> {
+        if let Some(&known) = self.answer.get() {
+            return Ok(known);
+        }
+        let read = self.read(budget)?;
+        Ok(*self.answer.get_or_init(|| read))
     }
 
-    fn read(&self, budget: &mut Budget) -> bool {
+    fn read(&self, budget: &mut Budget) -> Result<bool, TraceError> {
         if self.past {
-            return false;
+            return Ok(false);
         }
-        self.chain.links().iter().enumerate().all(|(k, link)| {
-            let e = link.edge();
-            let Ok((joins, _)) = link_context(self.body, self.chain, k, *link) else {
-                return false;
+        for (k, link) in self.chain.links().iter().enumerate() {
+            let allowed = match self.link_allows(k, *link, budget) {
+                Ok(allowed) => allowed,
+                Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+                // its ends cannot be read
+                Err(_) => false,
             };
-            let scale = self.scales.get(k).copied().unwrap_or(1.0);
-            curve_of(self.body, e).is_ok_and(|(_, ts)| {
-                let within = self.tol / scale;
-                vanishing(self.body, e, ts, joins, within, budget, self.stop).is_ok_and(|v| {
-                    samples_from_end(
-                        self.body,
-                        self.asked,
-                        self.section,
-                        e,
-                        v,
-                        within,
-                        budget,
-                        self.stop,
-                    )
-                    .unwrap_or(false)
-                })
-            })
-        })
+            if !allowed {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn link_allows(
+        &self,
+        k: usize,
+        link: crate::chain::Link,
+        budget: &mut Budget,
+    ) -> Result<bool, TraceError> {
+        let e = link.edge();
+        let (joins, _) = link_context(self.body, self.chain, k, link)?;
+        let within = self.tol / self.scales.get(k).copied().unwrap_or(1.0);
+        let (_, ts) = curve_of(self.body, e)?;
+        let v = vanishing(self.body, e, ts, joins, within, budget, self.stop)?;
+        samples_from_end(
+            self.body,
+            self.asked,
+            self.section,
+            e,
+            v,
+            within,
+            budget,
+            self.stop,
+        )
     }
 }
 
@@ -5742,8 +5765,10 @@ fn run<R: Reach>(
     // first knot, its knots solved and its spans measured in `f64`; the mark rides on the
     // tracer (`Tracer::sampled`) to the run and the faces built from it (`Basis::Decided`).
     // A run already sampled for its own reason keeps that kind (asked before either arm runs),
-    // and so does every link of a chain scx finishes by a certified step the sampled march
-    // does not feed ([`ChainSamples`], asked once per chain): on past a net's open end
+    // but for one sampled at a seam with an end where its faces meet tangentially, which takes
+    // this one (row PF6047, in `when` below). Every link of a
+    // chain scx finishes by a certified step the sampled march does not feed keeps its kind
+    // too ([`ChainSamples`], asked once per chain): on past a net's open end
     // ([`Tracer::past`]), whose net past
     // the chain's end is cut to decide that end (the lens of row PF997, proved, research 99
     // §3). A chain is decided whole: a sampled link's net joined to a certified one's fails
@@ -5756,25 +5781,41 @@ fn run<R: Reach>(
     // its face (row PF1955, [`Tracer::ruled`]) is sampled too, as the pin's trace on its
     // extended base is (row PF5130): the certified march meets a knot line of each support
     // at one station where a wall stands on a round's spring line, and crosses neither.
+    // a stop or an exhausted budget met while the fork is asked is the run's own refusal
+    let mut halted = None;
     let tracer = match rims.proofs().fork_decision_when(
         DecisionSite::SampledTrace,
         &mut (),
         tracer,
         |(), t| {
-            Ok(t.sampled.is_none()
-                && t.past == [false; 2]
-                && whole.is_some_and(|w| w.allows(budget))
-                && samples_from_end(
-                    body,
-                    rims.asked_edges(),
-                    section,
-                    e,
-                    t.vanish,
-                    tol / t.scale,
-                    budget,
-                    stop,
-                )
-                .unwrap_or(false))
+            // row PF6047: a run sampled only for its support's own seam (a NURBS image
+            // unrolled there, `Owed::TraceAtSeam`) with an end where its faces meet
+            // tangentially is the pin's sampled trace too: the pin starts every trace at its
+            // tangent end (`c3_trace_start`), as only this one does
+            // ([`Tracer::start_at_tangent_end`]); marched toward that end it ran out short of
+            // it, and the corner there read as a turn
+            let eligible = t.sampled.is_none()
+                || (t.sampled == Some(Owed::TraceAtSeam) && t.vanish != [None, None]);
+            let Some(whole) = whole.filter(|_| eligible && t.past == [false; 2]) else {
+                return Ok(false);
+            };
+            let asked = whole.allows(budget).and_then(|all| {
+                Ok(all
+                    && samples_from_end(
+                        body,
+                        rims.asked_edges(),
+                        section,
+                        e,
+                        t.vanish,
+                        tol / t.scale,
+                        budget,
+                        stop,
+                    )?)
+            });
+            Ok(asked.unwrap_or_else(|x| {
+                halted = Some(x);
+                false
+            }))
         },
         |(), t| Ok::<_, Infallible>(t),
         |(), lic, t| sampled::tracer(lic, t),
@@ -5782,6 +5823,9 @@ fn run<R: Reach>(
         Ok(d) => d.settle_with(|_| ()),
         Err(never) => match never {},
     };
+    if let Some(x) = halted {
+        return Err(x);
+    }
     // The decision site ExitSamples's one fork (row PF4301): under the caller's
     // `Proofs::Sample` the march reads where each rail leaves its face by samples of its feet
     // ([`Tracer::sampled_exit`]) in place of the certified search's proved sub-cells
@@ -9838,7 +9882,8 @@ impl<'a> Tracer<'a> {
     /// `SampledTrace`'s sampled arm under `Proofs::Sample` (`Owed::SampledTrace`), whose
     /// sampled march from that ball the pin's is. A run sampled for its own reason (a seam
     /// unrolled, a round's net, the contraction), which Prove takes too, keeps the edge's
-    /// plane there, as a certified one does.
+    /// plane there, as a certified one does; under `Proofs::Sample` one unrolled at a seam with
+    /// an end where its faces meet tangentially is the caller's sampled trace (row PF6047).
     fn bounds_cylinder_pair(&self) -> bool {
         self.sampled == Some(Owed::SampledTrace)
     }
@@ -9847,7 +9892,8 @@ impl<'a> Tracer<'a> {
     /// row PF3872): only the trace the caller samples (`Owed::SampledTrace`, made by the
     /// decision site's sampled arm under `Proofs::Sample`). The pin's other sampled traces
     /// (across a seam, on a round, held by the contraction), which Prove mode takes too, keep
-    /// their proved knot stations. A knot with a foot past its support's own domain is
+    /// their proved knot stations, but for a run across a seam with an end where its faces meet
+    /// tangentially, which is the caller's under `Proofs::Sample` (row PF6047). A knot with a foot past its support's own domain is
     /// proved there too (row PF4119, [`Tracer::knot_at_once`]).
     fn knots_by_newton(&self) -> bool {
         self.sampled == Some(Owed::SampledTrace)
@@ -13707,11 +13753,10 @@ mod tests {
         assert!(round_of(&rev(slant, Extent1d::new(0.0, 4.0).unwrap()), p, tol).is_none());
     }
 
-    /// The rim of a cylinder whose side is its NURBS image over one turn crosses the side's
-    /// seam edge, which [`seam_of_edge`] names with the side; the rim of the analytic
-    /// (periodic) side crosses no support's seam (research 80, `SE1h`).
-    #[test]
-    fn a_rim_on_a_nurbs_side_names_the_seam_it_crosses() {
+    /// A cylinder of radius 5 and height 4 with its top rim, and the same with its side
+    /// replaced by its NURBS image over one turn (no period): the rim there crosses the side's
+    /// own seam.
+    fn drums() -> [(Brep, EdgeId); 2] {
         use scx_brep::{Document, EdgeShape};
         use scx_num::frame::Frame;
         use std::sync::Arc;
@@ -13734,27 +13779,63 @@ mod tests {
                 .unwrap()
                 .id()
         };
-        assert_eq!(seam_of_edge(&body, rim_of(&body)), None);
-        let side = body
+        let face = body
             .faces()
             .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
-            .unwrap()
-            .id();
-        let face = body.face(side).unwrap();
+            .unwrap();
         let turn = face.surface().domain().u.period().unwrap();
         let over = Extent2d::from_bounds(0.0, 0.0, turn, h).unwrap();
         let image = face.surface().to_nurbs(&over).unwrap();
         let mut draft = body.clone().into_draft();
-        draft.face_mut(side).unwrap().surface = Surface::Nurbs(Arc::new(image));
-        let body = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
-        let rim = rim_of(&body);
+        draft.face_mut(face.id()).unwrap().surface = Surface::Nurbs(Arc::new(image));
+        let nurbs = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        [body, nurbs].map(|b| {
+            let rim = rim_of(&b);
+            (b, rim)
+        })
+    }
+
+    /// The rim of a cylinder whose side is its NURBS image over one turn crosses the side's
+    /// seam edge, which [`seam_of_edge`] names with the side; the rim of the analytic
+    /// (periodic) side crosses no support's seam (research 80, `SE1h`).
+    #[test]
+    fn a_rim_on_a_nurbs_side_names_the_seam_it_crosses() {
+        let [(periodic, on_periodic), (body, rim)] = drums();
+        assert_eq!(seam_of_edge(&periodic, on_periodic), None);
         let (face, seam) = seam_of_edge(&body, rim).unwrap();
-        assert_eq!(face, side);
-        let face = body.face(side).unwrap();
+        let face = body.face(face).unwrap();
+        assert!(matches!(face.surface(), Surface::Nurbs(_)));
         assert!(
             face.loops()
                 .any(|lp| lp.uses().filter(|u| u.record().edge == seam).count() == 2)
         );
+    }
+
+    /// Row PF6047's control: a run sampled for its support's own seam takes the caller's sampled
+    /// trace only for an end where its faces meet tangentially. The rim of the drum with a NURBS
+    /// side is closed and its faces are square to each other, so its run owes
+    /// [`Owed::TraceAtSeam`] whatever the caller's proofs. Read on the run: a finished body's
+    /// record names the plan's later sampled decisions over it ([`scx_num::cert::Basis::join`]).
+    #[test]
+    fn a_run_across_a_seam_with_no_tangent_end_keeps_its_kind_under_sample() {
+        let [_, (body, rim)] = drums();
+        let chain = Chain::new(&body, &[rim]).unwrap();
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let rims = closed::Rims::new(&body).asked(&[rim]).under(proofs);
+            let traced = trace_on_rims(
+                &body,
+                &chain,
+                &Size::Radius(Length::from_mm(1.0)),
+                Section::Circle,
+                Length::from_mm(5e-6),
+                &rims,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            let kinds: Vec<_> = traced.runs().iter().map(Run::sampled).collect();
+            assert_eq!(kinds, [Some(Owed::TraceAtSeam)], "{proofs:?}");
+        }
     }
 
     /// A foot keeps its bits within half a period of its knot, takes the whole periods it is
@@ -14967,6 +15048,33 @@ mod tests {
             let got = tangent_end(&body, e, t, within, &mut budget, &stop).unwrap();
             assert_eq!(got, tangent, "{within}");
         }
+    }
+
+    /// Whether a chain may be traced sampled is not answered by an interrupted reading (row
+    /// PF6047): it is the budget's refusal, not a chain traced certified, and the next reading
+    /// is made anew.
+    #[test]
+    fn a_chains_interrupted_reading_is_no_answer() {
+        let (body, e) = tee();
+        let chain = Chain::new(&body, &[e]).unwrap();
+        let stop = Stop::new();
+        let asked = [e];
+        let whole = ChainSamples {
+            body: &body,
+            chain: &chain,
+            asked: &asked,
+            section: Section::Chord,
+            tol: 5e-6,
+            scales: vec![1.0],
+            past: false,
+            stop: &stop,
+            answer: std::cell::OnceCell::new(),
+        };
+        assert!(matches!(
+            whole.allows(&mut Budget::new(0)),
+            Err(TraceError::Exhausted(_))
+        ));
+        assert!(whole.allows(&mut Budget::unlimited()).unwrap());
     }
 
     /// The body with its resolution `r`.
