@@ -29,13 +29,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
+use scx_boolean::{BooleanError, analytic_reading};
 use scx_brep::op::Cx;
 use scx_brep::{
     Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, LoopRecord, Origin,
     ShellId, UseGeom, VertexId, VertexRecord,
 };
 use scx_curve::{Circle, Curve, Curve2, Line2};
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Exhausted};
 use scx_num::cert::{Basis, Reads, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -274,10 +275,10 @@ pub(crate) fn write(
             return Err(bad);
         };
         let r = r.mm();
-        let groove = crate::groove_rim::on_edge(body, first, tol).ok_or_else(|| bad.clone())?;
+        let groove = Groove::of(body, c, tol).ok_or_else(|| bad.clone())?;
         // a rim with no flat face along the axis (already rounded or chamfered) is neither rolled
         // past nor rolled on: the size that stays on the wall is looked for
-        let flats = flats(body, &groove, tol);
+        let flats = flats(body, &groove, tol, budget, cx)?;
         if flats.is_empty() {
             return Err(concave(&bad));
         }
@@ -305,9 +306,9 @@ pub(crate) fn write(
         let reached = Meridian::of(&groove, r, middle(body, first).ok_or_else(|| bad.clone())?)
             .is_some_and(|m| flats.values().any(|f| f.reach(m.wall[0]).is_some()));
         let faces = if keep && reached {
-            w.keep(body, &groove, &edges, r)?
+            w.keep(body, &groove, &flats, &edges, r)?
         } else {
-            vec![(w.round(body, &groove, &edges, r, corner)?, None)]
+            vec![(w.round(body, &groove, &flats, &edges, r, corner)?, None)]
         };
         for (face, rim) in faces {
             let blend = match rim {
@@ -348,6 +349,7 @@ impl Work<'_, '_, '_> {
         &mut self,
         body: &Brep,
         g: &Groove,
+        flats: &BTreeMap<FaceId, Flat>,
         edges: &[EdgeId],
         r: f64,
         corner: Point3,
@@ -361,7 +363,6 @@ impl Work<'_, '_, '_> {
         let base = Frame::new(g.centre, g.axis, x).ok_or_else(bad)?;
         let m = Meridian::of(g, r, from).ok_or_else(bad)?;
         let (c, on_wall, on_ball) = (m.centre, m.wall, m.ball);
-        let flats = flats(body, g, self.tol);
         let wall_at = m
             .contact(g, x, on_wall, 2.0 * g.major - on_wall[0])
             .ok_or_else(bad)?;
@@ -383,8 +384,8 @@ impl Work<'_, '_, '_> {
         let (v_wall, v_ball) = (tube(on_wall), tube(on_ball));
 
         let sides_from = self.draft.face(g.face).ok_or_else(bad)?.record().clone();
-        let wall = self.clip(g.face, edges, &wall_at, &flats, &mut [], first)?;
-        let ball = self.clip(ball_face, edges, &ball_at, &flats, &mut [], first)?;
+        let wall = self.clip(g.face, edges, &wall_at, flats, &mut [], first)?;
+        let ball = self.clip(ball_face, edges, &ball_at, flats, &mut [], first)?;
         let vs = Extent1d::new(v_wall.min(v_ball), v_wall.max(v_ball)).ok_or_else(bad)?;
         let creases = self.creases(
             body,
@@ -531,6 +532,7 @@ impl Work<'_, '_, '_> {
         &mut self,
         body: &Brep,
         g: &Groove,
+        flats: &BTreeMap<FaceId, Flat>,
         edges: &[EdgeId],
         r: f64,
     ) -> Result<Vec<(FaceId, Option<EdgeId>)>, InsertError> {
@@ -539,7 +541,6 @@ impl Work<'_, '_, '_> {
         let first = *edges.first().ok_or_else(bad)?;
         let from = middle(body, first).ok_or_else(bad)?;
         let m = Meridian::of(g, r, from).ok_or_else(bad)?;
-        let flats = flats(body, g, self.tol);
         // azimuth 0 at the end of a run on the rim, a vertex of every face there
         let x = flats
             .values()
@@ -552,8 +553,8 @@ impl Work<'_, '_, '_> {
         let ball_at = m.contact(g, x, m.ball, -m.ball[0]).ok_or_else(bad)?;
         let ball_face = self.ball_face(body, g, first)?;
         let wall_from = self.draft.face(g.face).ok_or_else(bad)?.record().clone();
-        let wall = self.clip(g.face, edges, &wall_at, &flats, &mut [], first)?;
-        let runs = self.runs(g, &flats, &wall)?;
+        let wall = self.clip(g.face, edges, &wall_at, flats, &mut [], first)?;
+        let runs = self.runs(g, flats, &wall)?;
 
         // the ball on each run, and the sections it leaves and joins the torus in, by their
         // vertices on the rim
@@ -602,7 +603,7 @@ impl Work<'_, '_, '_> {
             });
             nets.push((run, net));
         }
-        let ball = self.clip(ball_face, edges, &ball_at, &flats, &mut rails, first)?;
+        let ball = self.clip(ball_face, edges, &ball_at, flats, &mut rails, first)?;
 
         let mut faces = Vec::new();
         // the torus over each piece of the wall left
@@ -993,8 +994,8 @@ impl Work<'_, '_, '_> {
         self.reloop(face, junction, at, &all, &dropped, !off.is_empty())?;
         Ok(Clipped {
             arcs,
-            dropped,
             start,
+            dropped,
         })
     }
 
@@ -1072,18 +1073,17 @@ impl Work<'_, '_, '_> {
         let bad = self.bad;
         let bad = || bad.clone();
         let (o, z) = (at.frame.origin(), Vec3::from(at.frame.z()));
-        let planes: Vec<Frame> = match flat {
-            Some(f) => match f.reach(at.radius) {
-                Some(t) => [-t, t]
-                    .into_iter()
-                    .map(|t| Frame::new(o + f.along * t, f.along, z).ok_or_else(bad))
-                    .collect::<Result<_, _>>()?,
-                None => return Ok(Vec::new()),
-            },
-            None => {
-                let x = Vec3::from(at.frame.x());
-                vec![Frame::new(o + z * at.height, z, x).ok_or_else(bad)?]
-            }
+        let planes: Vec<Frame> = if let Some(f) = flat {
+            let Some(t) = f.reach(at.radius) else {
+                return Ok(Vec::new());
+            };
+            [-t, t]
+                .into_iter()
+                .map(|t| Frame::new(o + f.along * t, f.along, z).ok_or_else(bad))
+                .collect::<Result<_, _>>()?
+        } else {
+            let x = Vec3::from(at.frame.x());
+            vec![Frame::new(o + z * at.height, z, x).ok_or_else(bad)?]
         };
         let ends = [interval.min(), interval.max()].map(|t| curve.point(t));
         let mut out = Vec::new();
@@ -1468,14 +1468,36 @@ fn concave(bad: &InsertError) -> InsertError {
     }
 }
 
-/// The flat faces along `g`'s axis across its wall's edges.
-fn flats(body: &Brep, g: &Groove, tol: f64) -> BTreeMap<FaceId, Flat> {
+/// The flat faces along `g`'s axis across its wall's edges, a NURBS one read as its plane.
+fn flats(
+    body: &Brep,
+    g: &Groove,
+    tol: f64,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<BTreeMap<FaceId, Flat>, InsertError> {
     let mut out = BTreeMap::new();
     let Some(wall) = body.face(g.face) else {
-        return out;
+        return Ok(out);
     };
-    for f in wall.uses().flat_map(|u| u.edge().fins()).map(|f| f.face) {
-        let Some(Surface::Plane(p)) = body.face(f).map(scx_brep::Face::surface) else {
+    let across: BTreeSet<FaceId> = wall
+        .uses()
+        .flat_map(|u| u.edge().fins())
+        .map(|f| f.face)
+        .filter(|f| *f != g.face)
+        .collect();
+    for f in across {
+        let Some(own) = body.face(f).map(scx_brep::Face::surface) else {
+            continue;
+        };
+        let read = match analytic_reading(own, cx.doc.resolution(), budget, cx.stop) {
+            Ok(r) => r,
+            Err(BooleanError::Exhausted { limit }) => return Err(Exhausted { limit }.into()),
+            Err(BooleanError::Cancelled) => return Err(InsertError::Stopped),
+            // not read as a plane: no flat, so not rolled on
+            Err(_) => None,
+        };
+        let Surface::Plane(p) = read.as_ref().unwrap_or(own) else {
             continue;
         };
         let n = Vec3::from(p.frame().z());
@@ -1493,7 +1515,7 @@ fn flats(body: &Brep, g: &Groove, tol: f64) -> BTreeMap<FaceId, Flat> {
             },
         );
     }
-    out
+    Ok(out)
 }
 
 /// The middle point of edge `e`.

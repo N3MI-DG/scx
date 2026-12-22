@@ -21,7 +21,7 @@ use scx_brep::{Brep, EdgeId, FaceId};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
-use crate::{Bend, Plan};
+use crate::{Bend, Plan, Planned};
 
 /// The groove's two faces at a turned edge: its wall, a torus about the axis, and the ball in
 /// it, a sphere centred on the axis.
@@ -38,40 +38,43 @@ pub(crate) struct Groove {
 }
 
 impl Groove {
-    /// The groove of `faces` about the line through `centre` along the unit `axis`; `None`
-    /// where they are not one.
-    pub(crate) fn of(
-        body: &Brep,
-        faces: [FaceId; 2],
-        (centre, axis): (Point3, Vec3),
-        tol: f64,
-    ) -> Option<Self> {
-        let off = |p: Point3| {
-            let w = p - centre;
-            (w - axis * w.dot(axis)).length()
+    /// The groove of `chain`'s round, whose two supports are read as what they stand for (a
+    /// NURBS face's torus or sphere); `None` where they are not one, or the chain's edges are
+    /// not all between the same two faces.
+    pub(crate) fn of(body: &Brep, chain: &Planned, tol: f64) -> Option<Self> {
+        let faces_at = |e: EdgeId| -> Option<[FaceId; 2]> {
+            let faces: Vec<FaceId> = body.edge(e)?.fins().map(|f| f.face).collect();
+            let &[a, b] = faces.as_slice() else {
+                return None;
+            };
+            Some(if a < b { [a, b] } else { [b, a] })
         };
-        let at = |k: usize| {
-            faces
-                .get(k)
-                .and_then(|f| body.face(*f))
-                .map(scx_brep::Face::surface)
+        let links = chain.chain().links();
+        let faces = faces_at(links.first()?.edge())?;
+        if !links.iter().all(|l| faces_at(l.edge()) == Some(faces)) {
+            return None;
+        }
+        let supports = chain.trace()?.runs().first()?.blend().supports();
+        let read = |f: &FaceId| {
+            let own = body.face(*f)?.surface();
+            let s = supports.iter().find(|s| s.surface() == own)?;
+            Some((*f, s.analytic().unwrap_or(own)))
         };
-        let (wall, torus, sphere) = match (at(0)?, at(1)?) {
-            (Surface::Torus(t), Surface::Sphere(s)) => (0, t, s),
-            (Surface::Sphere(s), Surface::Torus(t)) => (1, t, s),
+        let [a, b] = [read(&faces[0])?, read(&faces[1])?];
+        let (face, torus, sphere) = match (a, b) {
+            ((f, Surface::Torus(t)), (_, Surface::Sphere(s)))
+            | ((_, Surface::Sphere(s)), (f, Surface::Torus(t))) => (f, t, s),
             _ => return None,
         };
-        let tube = torus.frame().origin();
+        let (centre, axis) = (torus.frame().origin(), Vec3::from(torus.frame().z()));
         let ball = sphere.frame().origin();
-        if Vec3::from(torus.frame().z()).cross(axis).length() > crate::fill_past_rim::SQUARE
-            || off(tube) > tol
-            || off(ball) > tol
-        {
+        let w = ball - centre;
+        if (w - axis * w.dot(axis)).length() > tol {
             return None;
         }
         Some(Self {
-            face: *faces.get(wall)?,
-            centre: tube,
+            face,
+            centre,
             axis,
             major: torus.major().mm(),
             minor: torus.minor().mm(),
@@ -128,29 +131,8 @@ impl Groove {
 /// plan whose rim [`crate::EdgeOverflow`] decides.
 pub(crate) fn takes(body: &Brep, plan: &Plan, tol: f64) -> bool {
     !plan.chains().is_empty()
-        && plan.chains().iter().all(|c| {
-            c.bend() == Bend::Concave
-                && c.chain()
-                    .links()
-                    .iter()
-                    .all(|l| on_edge(body, l.edge(), tol).is_some())
-        })
-}
-
-/// The groove at edge `e`, a circular arc.
-pub(crate) fn on_edge(body: &Brep, e: EdgeId, tol: f64) -> Option<Groove> {
-    let edge = body.edge(e)?;
-    let faces: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
-    let [a, b] = faces.as_slice() else {
-        return None;
-    };
-    let scx_brep::EdgeShape::Curve {
-        curve: scx_curve::Curve::Circle(c),
-        ..
-    } = edge.shape()
-    else {
-        return None;
-    };
-    let about = (c.frame().origin(), Vec3::from(c.frame().z()));
-    Groove::of(body, [*a, *b], about, tol)
+        && plan
+            .chains()
+            .iter()
+            .all(|c| c.bend() == Bend::Concave && Groove::of(body, c, tol).is_some())
 }

@@ -185,7 +185,7 @@ fn a_root_round_past_a_corner_boss_s_height_rolls_on_its_rim() {
         };
         assert!((rim.radius().mm() - BOSS).abs() < 1e-12);
         assert!((rim.frame().origin().z - h).abs() < 1e-12);
-        let ExactRound::Torus(t) = roll.round() else {
+        let Some(ExactRound::Torus(t)) = roll.round() else {
             panic!("h {h} r {r}: {:?}", roll.round());
         };
         let rc = BOSS + (r * r - (r - h) * (r - h)).sqrt();
@@ -259,7 +259,7 @@ fn a_root_round_off_the_corner_rolls_on_its_rim_cut_by_the_plate_s_sides() {
         let MadeBlend::OnEdge(roll) = m.blend() else {
             panic!("h {h} r {r}: {:?}", m.blend());
         };
-        let ExactRound::Torus(t) = roll.round() else {
+        let Some(ExactRound::Torus(t)) = roll.round() else {
             panic!("h {h} r {r}: {:?}", roll.round());
         };
         let rc = BOSS + (r * r - (r - h) * (r - h)).sqrt();
