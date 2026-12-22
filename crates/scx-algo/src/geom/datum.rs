@@ -290,8 +290,8 @@ pub fn plane_from_normal(origin: Point3, normal: Vec3) -> Result<Frame> {
 ///
 /// # Errors
 ///
-/// [`DatumError::NoDirection`] when `normal` is no longer than scx's zero
-/// ([`Vec3::normalized`]'s); [`DatumError::NotFinite`] for a coordinate not finite.
+/// [`DatumError::NoDirection`] when `normal` has a squared length below 1e-24
+/// ([`Vec3::normalized`]); [`DatumError::NotFinite`] for a coordinate not finite.
 pub fn sketch_plane(origin: Point3, normal: Vec3) -> Result<Frame> {
     check_finite(&[origin], &[normal])?;
     let normal = normal.normalized().ok_or(DatumError::NoDirection)?;
