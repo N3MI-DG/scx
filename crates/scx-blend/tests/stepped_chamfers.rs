@@ -1033,23 +1033,27 @@ fn tilted(k: f64) -> Brep {
 /// Row `PF1192` (a), the pin's `calc_rail_limited_fillet_pair`: two chamfer nets on one cove
 /// whose rails reach the step apart. The one whose side rail ends nearer the vertex is split
 /// (the pin's `adjust_topology_nx2`): each of its rails ends where it meets the other net, and
-/// the two meet on the seam between. Each result is a sound solid at the pin's volume (its
-/// probe on the same part: the parts 32973.903227584, 32715.902908388 and 32199.902269996).
+/// the two meet on the seam between. Each result is a sound solid at the held distances'
+/// volume (derived as at
+/// [`a_blend_that_ends_where_its_cylinder_is_split_runs_on_over_the_split`], the slope's sections
+/// less what lies on the edge's side of the front's chamfer; the parts before are
+/// 32973.903227584, 32715.902908388 and 32199.902269996). The pin's fixed offsets leave
+/// 32960.769058, 32712.566724, 32702.745388, 32686.723090 and 32186.640471.
 #[test]
 fn two_chamfer_nets_on_one_cove_meet_on_their_rails_crossings() {
-    for (k, d, pin) in [
-        (0.05, 1.0, 32_960.769_058_043),
-        (0.1, 0.5, 32_712.566_723_904),
-        (0.1, 1.0, 32_702.745_388_031),
-        (0.1, 1.5, 32_686.723_090_100),
-        (0.2, 1.0, 32_186.640_470_951),
+    for (k, d, truth) in [
+        (0.05, 1.0, 32_960.634_337_9),
+        (0.1, 0.5, 32_712.537_712_3),
+        (0.1, 1.0, 32_702.606_163_9),
+        (0.1, 1.5, 32_686.357_742_9),
+        (0.2, 1.0, 32_186.492_307_1),
     ] {
         let out = chamfered(&tilted(k), &[DOWN, COVE, SLOPE, UP], d).done.body;
         sound(&out);
         let v = vol(&out);
         assert!(
-            (v - pin).abs() <= 1e-9 * pin,
-            "k {k} d {d}: {v} against the pin's {pin}"
+            (v - truth).abs() <= 1e-9 * truth,
+            "k {k} d {d}: {v} against {truth}"
         );
     }
 }
