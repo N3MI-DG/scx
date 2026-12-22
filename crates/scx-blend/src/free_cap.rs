@@ -60,6 +60,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::{Extent2d, Hull2d};
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
+use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -628,15 +629,53 @@ struct Reach {
 }
 
 impl Reach {
-    /// Whether the box `b` comes within the reach of `o`.
-    fn meets(&self, b: &Extent3d) -> bool {
+    /// The distances from `o` to the points of the box `b`, rounded outward.
+    fn distance(&self, b: &Extent3d) -> Ivl {
         let (lo, hi) = (b.min(), b.max());
-        let d = Vec3::new(
-            (lo.x - self.o.x).max(self.o.x - hi.x).max(0.0),
-            (lo.y - self.o.y).max(self.o.y - hi.y).max(0.0),
-            (lo.z - self.o.z).max(self.o.z - hi.z).max(0.0),
-        );
-        d.length() <= self.rho
+        let square = |lo: f64, hi: f64, o: f64| {
+            let d = Ivl::new(lo, hi) - Ivl::from(o);
+            let d = Ivl::new(d.mig(), d.mag());
+            d * d
+        };
+        (square(lo.x, hi.x, self.o.x) + square(lo.y, hi.y, self.o.y) + square(lo.z, hi.z, self.o.z))
+            .sqrt()
+    }
+
+    /// Whether the box `b` may come within the reach of `o`: `false` proves that no point of
+    /// it does. `true` proves nothing: the box's nearest corner need not be a point of what it
+    /// encloses ([`Self::holds`]).
+    fn meets(&self, b: &Extent3d) -> bool {
+        !(self.distance(b).lo > self.rho)
+    }
+
+    /// Whether every point of the box `b` is proved within the reach.
+    fn holds(&self, b: &Extent3d) -> bool {
+        self.distance(b).hi <= self.rho
+    }
+
+    /// The signed distances from `P` of the points of `s` over `cell`, rounded outward, and
+    /// the most they vary over it along each of its sides.
+    fn past(&self, s: &Surface, cell: Extent2d) -> Option<(Ivl, [f64; 2])> {
+        let [x, y, z] = [
+            (self.o.x, self.out.x),
+            (self.o.y, self.out.y),
+            (self.o.z, self.out.z),
+        ]
+        .map(|(o, n)| Ivl::from(o) * Ivl::from(n));
+        let (a, w) = (s.along(self.out, cell)?, cell.size());
+        let h = a.range - (x + y + z);
+        h.is_finite()
+            .then(|| (h, [a.du.mag() * w.x, a.dv.mag() * w.y]))
+    }
+
+    /// Whether some point of `s` is proved within the reach: all of a piece, by its image's
+    /// box `image`, or one parameter pair of it, by the image of `at`, a box about that pair
+    /// alone (its three coordinates then go together, as those of a larger box need not).
+    fn shows(&self, s: &Surface, image: Option<&Extent3d>, at: Option<Extent2d>) -> bool {
+        image.is_some_and(|b| self.holds(b))
+            || at
+                .and_then(|at| s.box_over(at))
+                .is_some_and(|b| self.holds(&b))
     }
 }
 
@@ -655,6 +694,12 @@ enum Reading {
 /// halved.
 const HALVINGS: usize = 24;
 
+/// The most pieces, or cells, one read takes before it is left open. The halvings' limit
+/// bounds a cell's depth, not its siblings, and a cell larger than the reach is halved
+/// uncounted: where the enclosures do not shrink, or the region decides no cell, the cells
+/// would run to `2^24` and past it, and a caller's budget may be unlimited.
+const PIECES: usize = 1 << 16;
+
 /// Whether `s` is tangent to the plane `P` of `r` along the side edge's pcurve `pcurve` over
 /// `t` (where it lies in the reach), to the resolution over the reach.
 ///
@@ -662,8 +707,10 @@ const HALVINGS: usize = 24;
 /// ([`Surface::normal_cone_over`]). A tangent plane tilted by `theta` off `P` along the edge
 /// stands `sin theta` per unit off `P` across it, so over the reach `rho` the cap's plane and
 /// `F`'s tangent plane part by at most `rho sin theta`: the piece holds where that is within
-/// the resolution at the cone's widest, fails where it is past it at the cone's narrowest, and
-/// is halved otherwise. Pieces whose image lies past the reach are not read.
+/// the resolution at the cone's widest, fails where it is past it at the cone's narrowest and
+/// a point of the edge on it is proved within the reach ([`Reach::shows`]), and is halved
+/// otherwise. Pieces whose image lies past the reach are not read. Past [`PIECES`] pieces the
+/// read is left open.
 ///
 /// # Errors
 ///
@@ -682,12 +729,20 @@ fn tangent_along(
     let slack = 16.0 * f64::EPSILON;
     let mut stack = vec![(t0, t1, 0_usize)];
     let mut open = false;
+    let mut read_so_far = 0_usize;
     while let Some((a, b, depth)) = stack.pop() {
         stop.check().map_err(|_| SurfaceError::Stopped)?;
         budget.charge(1).map_err(SurfaceError::Exhausted)?;
+        if read_so_far == PIECES {
+            return Ok(Reading::Open);
+        }
+        read_so_far += 1;
+        let m = 0.5 * (a + b);
+        let splits = m > a && m < b;
         let p = pcurve.enclose_over(a, b);
         let read = Extent2d::from_bounds(p.x.lo, p.y.lo, p.x.hi, p.y.hi).and_then(|uv| {
-            if s.box_over(uv).is_some_and(|bx| !r.meets(&bx)) {
+            let image = s.box_over(uv);
+            if image.is_some_and(|bx| !r.meets(&bx)) {
                 return Some(Reading::Holds);
             }
             let (axis, half) = s.normal_cone_over(uv)?;
@@ -696,9 +751,17 @@ fn tangent_along(
             let theta = fmath::atan2(n.cross(r.out).length(), n.dot(r.out).abs());
             let wide = (theta + half).min(core::f64::consts::FRAC_PI_2) + slack;
             let narrow = theta - half - slack;
+            // the edge's point at the piece's middle
+            let middle = || {
+                let q = pcurve.enclose_over(m, m.next_up());
+                Extent2d::from_bounds(q.x.lo, q.y.lo, q.x.hi, q.y.hi).filter(|_| splits)
+            };
             Some(if r.rho * fmath::sin(wide) <= r.tol {
                 Reading::Holds
-            } else if narrow > 0.0 && r.rho * fmath::sin(narrow) > r.tol {
+            } else if narrow > 0.0
+                && r.rho * fmath::sin(narrow) > r.tol
+                && r.shows(s, image.as_ref(), middle())
+            {
                 Reading::Fails
             } else {
                 Reading::Open
@@ -707,14 +770,9 @@ fn tangent_along(
         match read {
             Some(Reading::Holds) => {}
             Some(Reading::Fails) => return Ok(Reading::Fails),
-            _ if depth < HALVINGS && b - a > 0.0 => {
-                let m = 0.5 * (a + b);
-                if m <= a || m >= b {
-                    open = true;
-                } else {
-                    stack.push((a, m, depth + 1));
-                    stack.push((m, b, depth + 1));
-                }
+            _ if depth < HALVINGS && splits => {
+                stack.push((a, m, depth + 1));
+                stack.push((m, b, depth + 1));
             }
             _ => open = true,
         }
@@ -731,14 +789,18 @@ fn tangent_along(
 /// `side` tells a cell's place in the face's region: a cell `Outside` holds no point of the
 /// face and is not read; only a cell wholly `Inside` proves a point of the face back through
 /// `P` or past it; one the region does not decide is halved. A cell whose image lies past the
-/// reach is not read.
+/// reach is not read, but one kept may still hold no point in the reach (its image's box is
+/// larger than its image): a cell wholly on one side of `P` decides only where the image of
+/// all of it, or of its middle, is proved within the reach ([`Reach::shows`]), and is halved
+/// otherwise.
 ///
 /// The halvings are counted from the reach's size, not the face's: a cell whose image is
 /// larger than the reach's ball is halved uncounted. Beside a tangent edge a cell `w` across
-/// it is enclosed to about `w^2 / 32 R` back through `P` (`R` the face's radius there), so
-/// it is decided once `w` is some `sqrt(32 R tol)`; counted from the face's own box, a face
+/// it is enclosed to about `3 w^2 / 8 R` back through `P` (`R` the face's radius there), so
+/// it is decided once `w` is some `sqrt(8 R tol / 3)`; counted from the face's own box, a face
 /// large beside the reach ran out of halvings short of that (a boss's whole turn, 0.018 a
-/// cell for a radius of 12 and a round of 0.5) and was left open.
+/// cell for a radius of 12 and a round of 0.5) and was left open. Past [`PIECES`] cells the
+/// read is left open.
 ///
 /// # Errors
 ///
@@ -752,15 +814,20 @@ fn past_plane(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Reading, SurfaceError> {
-    let level = r.o.to_vec().dot(r.out);
     let size = uv.size();
     let mut stack = vec![(uv, 0_usize)];
-    // a point of the face proved past `P` by more than the resolution; a cell reaching past
-    // it at all; a cell left undecided at the halvings' limit
+    // a point of the face proved past `P` by more than the resolution, in the reach; a cell
+    // left at the halvings' limit that may hold one; one there that may hold a point back
+    // through `P`
     let (mut past, mut above, mut open) = (false, false, false);
+    let mut read_so_far = 0_usize;
     while let Some((cell, depth)) = stack.pop() {
         stop.check().map_err(|_| SurfaceError::Stopped)?;
         budget.charge(1).map_err(SurfaceError::Exhausted)?;
+        if read_so_far == PIECES {
+            return Ok(Reading::Open);
+        }
+        read_so_far += 1;
         let image = s.box_over(cell);
         if image.is_some_and(|bx| !r.meets(&bx)) {
             continue;
@@ -776,40 +843,45 @@ fn past_plane(
         if place == Some(scx_brep::UvSide::Outside) {
             continue;
         }
-        let inside = place == Some(scx_brep::UvSide::Inside);
+        // whether the cell holds a point of the face in the reach
+        let shown = || {
+            let m = cell.mid();
+            place == Some(scx_brep::UvSide::Inside)
+                && r.shows(s, image.as_ref(), Extent2d::from_bounds(m.x, m.y, m.x, m.y))
+        };
         // whether the cell needs halving: `None` when it is decided, `Some(true)` when a
         // point of it may lie back through `P`, `Some(false)` when only the search for a
         // point past `P` would go on in it
-        let halve = match s.range_along(r.out, cell) {
-            Some(h) if h.lo.is_finite() && h.hi.is_finite() => {
-                let (lo, hi) = (h.lo - level, h.hi - level);
-                if hi < -r.tol && inside {
-                    return Ok(Reading::Fails);
-                }
-                above |= hi > r.tol;
-                if lo > r.tol && inside {
-                    past = true;
-                    None
-                } else if lo < -r.tol {
-                    Some(true)
-                } else if past || hi <= r.tol {
-                    None
-                } else {
-                    Some(false)
-                }
+        let read = r.past(s, cell);
+        let halve = match read {
+            Some((h, _)) if h.hi < -r.tol && shown() => return Ok(Reading::Fails),
+            Some((h, _)) if h.lo < -r.tol => Some(true),
+            Some((h, _)) if past || h.hi <= r.tol => None,
+            Some((h, _)) if h.lo > r.tol && shown() => {
+                past = true;
+                None
             }
-            _ => Some(true),
+            Some(_) => Some(false),
+            None => Some(true),
         };
         let Some(needed) = halve else {
             continue;
         };
-        if past && !needed {
-            continue;
-        }
         let w = cell.size();
         let (lo, hi) = (cell.min(), cell.max());
-        // the side longer against the box's own is halved
-        let halves = if w.y * size.x > w.x * size.y {
+        // a cell across a level of the resolution, its distance from `P` varying by more than
+        // that, is halved on the side it varies more along (beside a tangent edge the side
+        // across it, however long the edge); any other, whose place in the reach or the region
+        // is what is open, on the side longer against the box's own
+        let across = match read {
+            Some((h, [du, dv]))
+                if du + dv > r.tol && !(h.lo > r.tol || h.hi < -r.tol) && du != dv =>
+            {
+                dv > du
+            }
+            _ => w.y * size.x > w.x * size.y,
+        };
+        let halves = if across {
             let m = 0.5 * (lo.y + hi.y);
             [
                 Extent2d::from_bounds(lo.x, lo.y, hi.x, m),
@@ -827,7 +899,8 @@ fn past_plane(
                 stack.push((a, deeper));
                 stack.push((b, deeper));
             }
-            _ => open |= needed,
+            _ if needed => open = true,
+            _ => above = true,
         }
     }
     Ok(if open {
@@ -835,7 +908,7 @@ fn past_plane(
     } else if past {
         Reading::Holds
     } else if above {
-        // past `P` somewhere, by no more than the cells' enclosures could prove
+        // perhaps past `P` somewhere, which no cell could prove
         Reading::Open
     } else {
         // within the resolution of `P` over the whole reach: `P` itself, no curved end
@@ -2873,6 +2946,119 @@ mod tests {
                 assert_eq!(past(&s, uv, 0.5), Reading::Holds, "r {r} phase {phase}");
             }
         }
+    }
+
+    /// t2 1221zzWU's patch `S(u, v) = (0.8 u + v, 0.8 u - v, k v^2)`, `k = 4.35e-5`: its squared
+    /// distance from the origin is `2 (0.8 u)^2 + 2 v^2 + k^2 v^4`, so within a reach `rho` of
+    /// 0.675 `z <= k rho^2 / 2 = 9.91e-6`, under the resolution: `P` itself there, no ledge. The
+    /// box of `[1/8, 1/4] x [1/2, 5/8]`, wholly past `P` by more than the resolution, comes
+    /// within 0.671 of the origin, though every point of the cell is at least 0.721 away: no
+    /// witness. Within a reach of 0.7 `z` runs up to `1.066e-5`, past the resolution, and it is a
+    /// ledge. The other sign the same: `z = u^2 / 1000 - k v^2` is past `P`, and back through it
+    /// by more than the resolution only farther than 0.675, so it is a ledge there and none
+    /// within 0.7. The cells touching the boundary are near it, as a face's are.
+    #[test]
+    fn a_box_near_the_vertex_is_no_witness_of_a_point_in_the_reach() {
+        let near = |c: Extent2d| {
+            let (lo, hi) = (c.min(), c.max());
+            let inner = lo.x > 0.0 && lo.y > 0.0 && hi.x < 1.0 && hi.y < 1.0;
+            Some(if inner {
+                scx_brep::UvSide::Inside
+            } else {
+                scx_brep::UvSide::Near
+            })
+        };
+        for (c, k, rho, class) in [
+            (0.0, 4.35e-5, 0.675, Reading::Fails),
+            (0.0, 4.35e-5, 0.7, Reading::Holds),
+            (1e-3, -4.35e-5, 0.675, Reading::Holds),
+            (1e-3, -4.35e-5, 0.7, Reading::Fails),
+        ] {
+            // moved off the origin, the read is the same: the bounds are outward
+            for at in [[0.0; 3], [1000.0, -700.0, 300.0]] {
+                let s = patch(2, 2, |i, j| {
+                    let (u, v) = (0.4 * i as f64, j as f64 / 2.0);
+                    let z = if i == 2 { c } else { 0.0 } + if j == 2 { k } else { 0.0 };
+                    [at[0] + u + v, at[1] + u - v, at[2] + z]
+                });
+                let r = Reach {
+                    o: Point3::new(at[0], at[1], at[2]),
+                    ..reach(rho)
+                };
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                let read = past_plane(&s, unit(), &mut { near }, r, &mut budget, &stop).unwrap();
+                assert_eq!(read, class, "c {c} k {k} reach {rho} at {at:?}");
+            }
+        }
+    }
+
+    /// The tilt's witness, by the same rule: the plane `(u - v, u + v, v / 10)`, tilted off `P`
+    /// all along the edge `(t, t)`, from a point 0.7071 off that line. Its image's box over the
+    /// whole edge holds that point, but no point of the edge is within 0.7 of it, so nothing
+    /// there fails; within 0.71 some are, and it fails.
+    #[test]
+    fn a_tilt_past_the_reach_is_no_failure() {
+        let s = patch(1, 1, |i, j| {
+            let (u, v) = (i as f64, j as f64);
+            [u - v, u + v, v / 10.0]
+        });
+        for (rho, class) in [(0.7, Reading::Holds), (0.71, Reading::Fails)] {
+            let r = Reach {
+                // the edge's middle is (0.5, 0.5, 0)
+                o: Point3::new(1.0, 0.0, 0.0),
+                ..reach(rho)
+            };
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let read = tangent_along(&s, &side_edge(), [0.0, 1.0], r, &mut budget, &stop).unwrap();
+            assert_eq!(read, class, "reach {rho}");
+        }
+    }
+
+    /// A read whose cells decide nothing (a region that places no cell, on `z = v^2` past `P`)
+    /// ends open at the pieces' limit under an unlimited budget, not after `2^24` cells; one
+    /// under a small budget is exhausted and one stopped is stopped, neither taken as open.
+    /// A reach of nothing ends too.
+    #[test]
+    fn a_read_that_decides_nothing_ends_open() {
+        let s = patch(1, 2, |i, j| {
+            [i as f64, j as f64 / 2.0, if j == 2 { 1.0 } else { 0.0 }]
+        });
+        let read = |rho: f64, budget: &mut Budget, stop: &Stop| {
+            let side = &mut |_| Some(scx_brep::UvSide::Near);
+            past_plane(&s, unit(), side, reach(rho), budget, stop)
+        };
+        let mut budget = Budget::unlimited();
+        assert_eq!(read(1.0, &mut budget, &Stop::new()).unwrap(), Reading::Open);
+        assert_eq!(budget.used(), PIECES as u64 + 1);
+        for rho in [0.0, 1e-300, 1e-12] {
+            let mut budget = Budget::unlimited();
+            assert_ne!(
+                read(rho, &mut budget, &Stop::new()).unwrap(),
+                Reading::Holds
+            );
+            assert!(budget.used() < 1000, "reach {rho}: {}", budget.used());
+        }
+        let stopped = Stop::new();
+        stopped.set();
+        assert!(matches!(
+            read(1.0, &mut Budget::new(10), &Stop::new()),
+            Err(SurfaceError::Exhausted(_))
+        ));
+        assert!(matches!(
+            read(1.0, &mut Budget::unlimited(), &stopped),
+            Err(SurfaceError::Stopped)
+        ));
+        let edge = |budget: &mut Budget, stop: &Stop| {
+            tangent_along(&s, &side_edge(), [0.0, 1.0], reach(1.0), budget, stop)
+        };
+        assert!(matches!(
+            edge(&mut Budget::new(0), &Stop::new()),
+            Err(SurfaceError::Exhausted(_))
+        ));
+        assert!(matches!(
+            edge(&mut Budget::unlimited(), &stopped),
+            Err(SurfaceError::Stopped)
+        ));
     }
 
     /// The cap triangle of a 2 mm round on the corner `x, z >= 0` at the origin, its plane
