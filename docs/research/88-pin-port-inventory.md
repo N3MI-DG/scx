@@ -144123,3 +144123,40 @@ On the 722 lab points in both modes (941 bodies built) it is the one loop findin
 
 retries: none. slow-downs: none; a Full check of the two recorded bodies, main and then this: 1.408G and 1.406G instructions
 (Sample's body), 1.367G and 1.367G (Prove's) under Sample; 1.508G and 1.507G, 1.468G and 1.468G under Prove. sampled: none.
+
+### PF6768 as built, slice 1 (2026-12-22): the one lead of format versions 21 and 22 is read
+
+PF6336 refused the one-lead spelling (side tags 2 and 3) in a record of any version. A body kept
+only as its record has nothing to be made again from, so what an old record does prove is read.
+
+- `Support` held `lead: Option<Arc<RolledOff>>` in every commit of main from 816effca3b (format 21)
+  until 80d0a2d6ab (PF6113), which made it a list and already wrote format 23. A record of version
+  21 or 22 therefore lost no lead: its one lead is read, as a list of one, and written again in
+  format 24's spelling.
+- `Source::version` gives a field the version its record's header named. A record read without a
+  header names none, and its one-lead supports stay refused, as do version 23's and any other's.
+- No format number moves: nothing new is written.
+
+### PF6768 as built, slice 2 (2026-12-22): version 23's one lead, where the writer is stated
+
+A version 23 record holds a support's first lead alone. Whether there was a second depends on the
+code that wrote it, which the record does not name.
+
+- **What main did.** From 80d0a2d6ab to 9b90592fe9 (the last commit before format 24) a support
+  got leads in two places of scx-blend: `trace/roll_on.rs` gives a new support one, with no
+  joint; `trace.rs` `held_past_end` gives at most one past the spine's start, then at most one
+  past its far end. That code, `led_by`, `with_rail` and the writer are the same at every commit
+  of main in the range. So a first lead that is not past the start had none after it.
+- **`WrittenBy`.** The caller states the writer before the read: `decode_written_by`,
+  `read_text_written_by`, `Reader::written_by`, `TextReader::written_by`. With `ScxMain` a lead
+  with no joint or past the far end is read. One past the start is refused
+  (`ReadCause::FirstLeadOnly`, at its tag): a support led past the start alone and one that lost
+  its second are the same bytes. `Unstated`, the default, refuses every one-lead support of
+  version 23. Branches that never reached main wrote version 23 and made leads in other ways, so
+  the version alone proves nothing.
+- Nothing is inferred from the bytes and nothing is read twice. Every other check is the same. A
+  lead past the start edited by hand to one past the far end is not found out, as in any version.
+- Tests, scx-record: `a_support_of_version_21_or_22_reads_its_one_lead`,
+  `a_support_of_version_23_reads_a_lead_that_no_other_followed`,
+  `naming_the_writer_skips_no_other_check`,
+  `a_lead_inside_another_supports_surface_is_read_by_the_same_rule`.
