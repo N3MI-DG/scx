@@ -143011,12 +143011,19 @@ of the net read. No new constant.
 - Here: `carry_on` with `Route::NarrowEnd`, asked by `insert::blend_uncut` before the blend. `narrow_into_curve` reads the
   contact point off the flat face and the wall's normal at the shared edge. A sharp crease into the wall is no such end.
 - A run-out that is planned and that a step cannot build leaves the blend to answer, as in the pin
-  (`Ok(None) | Err(_)`): the result owes `PinRetry`. Limits, stops and defects are the call's own answer.
+  (`Ok(None) | Err(_)`): the result owes `PinRetry`. Limits and stops are the call's own answer.
+- A defect in any step (a planning read, the prism, a slab or a face moved for a concave edge, a Boolean, the piece's
+  own draft, the reads naming the made faces) is the call's answer too, `InsertError::RunOutDefect` with the step's cause
+  (`carry_on::failed`, `carry_on::step`), or `Plan` / `Finish`; on both routes, so the older retry after a refusal no
+  longer hides one either. The pin goes on to the blend over any error.
 - The made faces: the pin takes the face holding the middle of the chamfer. Where a hole passes there (the tab drilled
   through) no face does, so the faces the prism left on the blend's surface are taken (`build`), for both routes.
 - Truth: `40 - lune(11) + lune(6)` taken (`lune` in the test), less `2 pi r^2` over a hole of radius 0.5 at the
   middle. A hole of 1.5 there takes the run-out's inside point too and stays refused (`BreaksThrough`), as before.
 - Tests: `chamfer_past_slivers.rs` (the tab square and turned 7.6e-6, the drilled tab), `sc_d2_blend.rs`
   `narrow_end_meeting_curved_boss_at_sharp_crease_is_not_run_out` no longer ignored.
+  `carry_on` unit tests with a failure put in one step: a defect in the prism or either Boolean of the tab's cut is the
+  whole blend's answer, a refusal there leaves the blend's own `Unrolled`, owing `PinRetry`; the same for each step of a concave
+  edge's moved-faces fill.
 - retries: the pin's fall-through (`PinRetry`). sampled: none. slow-downs: an equal chamfer reads the kinds of the faces
   beside its edges' ends (`// perf:` at the site).

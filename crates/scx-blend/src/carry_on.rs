@@ -28,8 +28,8 @@
 //! it extended or trimmed to meet it ([`moved_faces_fill`]).
 //!
 //! Every step that gives nothing (a plan not made, a Boolean, a prism, a move or a piece not
-//! found) leaves the blend's own refusal standing; only a stop or the budget ends the route
-//! with its own cause. All the geometry is exact: planes, the edge's line, the round's circle
+//! found) leaves the blend's own refusal standing; a stop, the budget or a defect of a step
+//! ends the route with its own cause. All the geometry is exact: planes, the edge's line, the round's circle
 //! and the part's own faces, joined by the Booleans.
 
 use std::collections::BTreeSet;
@@ -59,7 +59,7 @@ use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
-use crate::insert::{Blended, InsertError, MadeFace};
+use crate::insert::{Blended, InsertError, MadeFace, RunOutWhy};
 use crate::plan::{Character, character};
 use crate::{BlendAsk, BlendOptions, Chain, Chamfer, Size, trace};
 
@@ -197,8 +197,7 @@ pub(crate) struct Wedge {
     pub(crate) concave: bool,
 }
 
-/// What stops the route with a cause of its own: the budget or the stop. Anything else a
-/// step gives is the route not taken.
+/// What stops a route with a cause of its own: the budget or the stop.
 pub(crate) fn stops(kind: ErrorKind) -> bool {
     matches!(kind, ErrorKind::Exhausted | ErrorKind::Cancelled)
 }
@@ -325,7 +324,9 @@ pub(crate) fn concave_edge(
     match character(body, e, size, budget, cx.stop) {
         Ok(Character::Sharp(crate::Bend::Concave)) => Ok(Some(true)),
         Ok(_) => Ok(Some(false)),
-        Err(cause) if stops(cause.kind()) => Err(InsertError::Plan(cause)),
+        Err(cause) if stops(cause.kind()) || cause.kind() == ErrorKind::Defect => {
+            Err(InsertError::Plan(cause))
+        }
         Err(_) => Ok(None),
     }
 }
@@ -627,8 +628,10 @@ fn narrow_into_curve(
         let p = at + (into - n * off) * reach;
         match face_contains(body, f, p, budget, cx.stop) {
             Ok(on) => narrow |= !on,
-            Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
-            Err(_) => return Ok(false),
+            Err(e) => {
+                failed(e, w.edge, cx)?;
+                return Ok(false);
+            }
         }
     }
     if !narrow {
@@ -637,13 +640,15 @@ fn narrow_into_curve(
     for (g, mid) in walls {
         let uv = match face_uv(body, g, mid, budget, cx.stop) {
             Ok(foot) => foot.uv,
-            Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
-            Err(_) => continue,
+            Err(e) => {
+                failed(e, w.edge, cx)?;
+                continue;
+            }
         };
-        if let Ok(Some(m)) = outward_normal(body, g, uv)
-            && m.dot(n) >= TANGENT
-        {
-            return Ok(true);
+        match outward_normal(body, g, uv) {
+            Ok(Some(m)) if m.dot(n) >= TANGENT => return Ok(true),
+            Ok(_) => {}
+            Err(e) => failed(e, w.edge, cx)?,
         }
     }
     Ok(false)
@@ -681,7 +686,7 @@ fn band_fits(
     for (&face, &into) in w.faces.iter().zip(&w.into) {
         let a = w.start + w.along * inset + into * reach;
         let b = w.start + w.along * (length - inset) + into * reach;
-        if !band_inside(body, face, [a, b], into, budget, cx)? {
+        if !band_inside(body, w.edge, face, [a, b], into, budget, cx)? {
             return Ok(false);
         }
     }
@@ -698,9 +703,10 @@ fn band_fits(
 /// face lies on the side the blended edge is (`into` points from that edge into the face) is
 /// the face's far boundary, and a band as wide as its face fits (the pin tests the line its
 /// tolerance nearer the edge; here the side the face lies on is read off the edge's use, so
-/// no distance is chosen). A segment of no length is its point.
+/// no distance is chosen). A segment of no length is its point. `edge` is the blended edge.
 fn band_inside(
     body: &Brep,
+    edge: EdgeId,
     face: FaceId,
     [a, b]: [Point3; 2],
     into: Vec3,
@@ -710,8 +716,11 @@ fn band_inside(
     let mid = a + (b - a) * 0.5;
     match face_contains(body, face, mid, budget, cx.stop) {
         Ok(true) => {}
-        Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
-        Ok(false) | Err(_) => return Ok(false),
+        Ok(false) => return Ok(false),
+        Err(e) => {
+            failed(e, edge, cx)?;
+            return Ok(false);
+        }
     }
     let (Ok(band), Some(over)) = (Line::through(a, b), Extent1d::new(0.0, 1.0)) else {
         return Ok(true);
@@ -730,8 +739,10 @@ fn band_inside(
         let reach = coincident(body.resolution(), acc, face_acc).mm();
         let met = match band.meetings(over, curve, *interval, reach, budget, cx.stop) {
             Ok(met) => met,
-            Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
-            Err(_) => return Ok(false),
+            Err(e) => {
+                failed(e, edge, cx)?;
+                return Ok(false);
+            }
         };
         // the face's side of the use, read where it runs along the band: its natural normal
         // crossed with the way the loop runs (loops run counterclockwise about it)
@@ -772,6 +783,44 @@ pub(crate) fn stopped(kind: ErrorKind, cx: &Cx<'_>) -> InsertError {
         _ => InsertError::Exhausted(scx_num::budget::Exhausted {
             limit: cx.budget().limit(),
         }),
+    }
+}
+
+/// What a step's failure `why` on the run-out of `edge` means: a stop or a spent budget is the
+/// route's cause ([`stopped`]), a defect the route's answer
+/// ([`InsertError::RunOutDefect`]), never the route not taken: the blend, or the pin's next
+/// step, would else answer over a kernel fault. Any other failure is the step giving nothing,
+/// `Ok`.
+fn failed(why: impl Into<RunOutWhy>, edge: EdgeId, cx: &Cx<'_>) -> Result<(), InsertError> {
+    let cause = why.into();
+    match cause.kind() {
+        kind if stops(kind) => Err(stopped(kind, cx)),
+        ErrorKind::Defect => Err(InsertError::RunOutDefect {
+            edge,
+            cause: Box::new(cause),
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// `made` as a step on the run-out of `edge`: `None`, owing the pin's carry-on
+/// ([`Owed::PinRetry`]), where it failed other than as [`failed`] returns.
+fn step<T, E: Into<RunOutWhy>>(
+    made: Result<T, E>,
+    edge: EdgeId,
+    cx: &mut Cx<'_>,
+) -> Result<Option<T>, InsertError> {
+    let made = made.map_err(Into::into);
+    // a failure put in one of this call's steps (the tests)
+    #[cfg(test)]
+    let made = tests::injected(made, cx.stop);
+    match made {
+        Ok(made) => Ok(Some(made)),
+        Err(e) => {
+            failed(e, edge, cx)?;
+            cx.scratch.owe(Owed::PinRetry, None);
+            Ok(None)
+        }
     }
 }
 
@@ -838,12 +887,12 @@ impl RunOut {
 /// ([`face_straying`]), or a cap: a plane (a NURBS surface proved one,
 /// [`crate::flat::Flats::plane`]) whose tilt from square to the normal, over the
 /// face's size, is within the zone, every vertex within the zone of the same one of the
-/// slab's two levels. `false` for a body with no faces.
+/// slab's two levels. `false` for a body with no faces. `edge` is the run-out's.
 ///
 /// # Errors
 ///
-/// [`InsertError`] only where the budget runs out or the call is stopped.
-pub(crate) fn slab_is_prism(b: &Brep, s: &Slab, cx: &mut Cx<'_>) -> Result<bool, InsertError> {
+/// [`InsertError`] only where the budget runs out, the call is stopped or a read is a defect.
+fn slab_is_prism(b: &Brep, s: &Slab, edge: EdgeId, cx: &mut Cx<'_>) -> Result<bool, InsertError> {
     let normal = s.x.cross(s.y);
     let caps = s.levels.map(|level| s.origin + normal * level);
     let res = cx.doc.resolution();
@@ -856,8 +905,8 @@ pub(crate) fn slab_is_prism(b: &Brep, s: &Slab, cx: &mut Cx<'_>) -> Result<bool,
         match face_straying(b, f, normal, cx) {
             Ok(Some(x)) if x <= approx => continue,
             Ok(_) => {}
-            Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
-            Err(_) => {
+            Err(e) => {
+                failed(e, edge, cx)?;
                 // not proved a prism: the pin's next slab (RD5, PF1205)
                 cx.scratch.owe(Owed::PinRetry, None);
                 return Ok(false);
@@ -880,8 +929,8 @@ pub(crate) fn slab_is_prism(b: &Brep, s: &Slab, cx: &mut Cx<'_>) -> Result<bool,
         let n = Vec3::from(p.frame().z());
         let bounds = match tight_box(b, Entity::Face(f), cx) {
             Ok(x) => x,
-            Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
-            Err(_) => {
+            Err(e) => {
+                failed(e, edge, cx)?;
                 // no box: not a prism, the pin's next slab (RD5, PF1205)
                 cx.scratch.owe(Owed::PinRetry, None);
                 return Ok(false);
@@ -907,36 +956,32 @@ pub(crate) fn slab_is_prism(b: &Brep, s: &Slab, cx: &mut Cx<'_>) -> Result<bool,
     Ok(true)
 }
 
-/// A step's result: the body, or the route not taken (`None`), or a stop.
+/// A step's result: the body, or the route not taken (`None`), or a stop or a defect.
 type Step = Result<Option<Brep>, InsertError>;
 
-/// [`boolean`] as a step: a stop or a spent budget is the route's cause, any other error the
-/// route not taken.
+/// [`boolean`] as a step on the run-out of `edge` ([`step`]); where it gives nothing, the pin's
+/// next slab or the moved faces' fill (RD6, PF1205).
 fn op(
     a: &Brep,
     b: &Brep,
     how: BooleanOp,
+    edge: EdgeId,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<scx_boolean::NoItems>>, InsertError> {
-    match boolean(a, b, how, cx) {
-        Ok(done) => Ok(Some(done)),
-        Err(e) if stops(e.kind()) => Err(stopped(e.kind(), cx)),
-        Err(_) => {
-            // the pin's next slab, or the moved faces' fill (RD6, PF1205)
-            cx.scratch.owe(Owed::PinRetry, None);
-            Ok(None)
-        }
-    }
+    step(boolean(a, b, how, cx), edge, cx)
 }
 
 /// The prism of `section` in the plane through `origin` spanned by `x` and `y`, between
-/// `span` along `x × y` (the pin's `Prism::body`, `extrude_planar_regions`).
+/// `span` along `x × y` (the pin's `Prism::body`, `extrude_planar_regions`), as a step on the
+/// run-out of `edge` ([`step`]); where it gives nothing, the pin's next slab or the moved
+/// faces' fill (RD7, PF1205).
 fn prism(
     origin: Point3,
     x: Vec3,
     y: Vec3,
     outer: Vec<Segment>,
     span: [f64; 2],
+    edge: EdgeId,
     cx: &mut Cx<'_>,
 ) -> Step {
     let Some(frame) = Frame::new(origin, x.cross(y), x) else {
@@ -946,15 +991,8 @@ fn prism(
         return Ok(None);
     };
     let span = Span::new(Length::from_mm(span[0]), Length::from_mm(span[1]));
-    match scx_make::extrude(&region, &frame, span, cx) {
-        Ok(made) => Ok(Some(made.body)),
-        Err(e) if stops(e.kind()) => Err(stopped(e.kind(), cx)),
-        Err(_) => {
-            // the pin's next slab, or the moved faces' fill (RD7, PF1205)
-            cx.scratch.owe(Owed::PinRetry, None);
-            Ok(None)
-        }
-    }
+    let made = scx_make::extrude(&region, &frame, span, cx);
+    Ok(step(made, edge, cx)?.map(|made| made.body))
 }
 
 /// The straight-sided loop through `corners`.
@@ -1010,18 +1048,30 @@ impl RunOut {
 
     /// The section carried along the edge's line.
     fn prism(&self, cx: &mut Cx<'_>) -> Step {
-        prism(self.origin, self.x, self.y, self.outline(), self.span, cx)
+        prism(
+            self.origin,
+            self.x,
+            self.y,
+            self.outline(),
+            self.span,
+            self.edge,
+            cx,
+        )
     }
 }
 
 /// The piece of `within` that holds `p`, as a body of its own (the pin's `blend_pieces`):
-/// `None` where `p` is in no solid region of it or a piece is not parted from the others.
-fn piece_holding(within: &Brep, p: Point3, cx: &mut Cx<'_>) -> Step {
+/// `None` where `p` is in no solid region of it or a piece is not parted from the others. The
+/// draft less the other pieces is this step's own: not finished, a defect.
+fn piece_holding(within: &Brep, p: Point3, edge: EdgeId, cx: &mut Cx<'_>) -> Step {
     let mut budget = cx.budget();
     let held = match classify_point(within, p, &mut budget, cx.stop) {
         Ok(PointClass::In(r)) => r,
-        Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
-        Ok(_) | Err(_) => return Ok(None),
+        Ok(_) => return Ok(None),
+        Err(e) => {
+            failed(e, edge, cx)?;
+            return Ok(None);
+        }
     };
     if !within.region(held).is_some_and(scx_brep::Region::is_solid) {
         return Ok(None);
@@ -1091,7 +1141,10 @@ fn piece_holding(within: &Brep, p: Point3, cx: &mut Cx<'_>) -> Step {
     for r in others {
         draft.remove_region(r);
     }
-    Ok(draft.finish(cx.doc).ok().map(|(b, _)| b))
+    match draft.finish(cx.doc) {
+        Ok((piece, _)) => Ok(Some(piece)),
+        Err(e) => Err(InsertError::Finish(Box::new(e.cause))),
+    }
 }
 
 /// [`carry_on`]'s cut of one convex edge (the pin's `cut_running_out`): `out` less the piece
@@ -1104,13 +1157,13 @@ fn cut(
     let Some(prism) = p.prism(cx)? else {
         return Ok(None);
     };
-    let Some(within) = op(out, &prism, BooleanOp::Intersect, cx)? else {
+    let Some(within) = op(out, &prism, BooleanOp::Intersect, p.edge, cx)? else {
         return Ok(None);
     };
-    let Some(piece) = piece_holding(&within.body, p.inside, cx)? else {
+    let Some(piece) = piece_holding(&within.body, p.inside, p.edge, cx)? else {
         return Ok(None);
     };
-    op(out, &piece, BooleanOp::Subtract, cx)
+    op(out, &piece, BooleanOp::Subtract, p.edge, cx)
 }
 
 /// [`carry_on`]'s fill of one concave edge (the pin's `fill_running_out`): `out` with the
@@ -1134,10 +1187,10 @@ fn fill(
     let Some(backed) = backed else {
         return Ok(None);
     };
-    let Some(piece) = piece_holding(&backed, p.inside, cx)? else {
+    let Some(piece) = piece_holding(&backed, p.inside, p.edge, cx)? else {
         return Ok(None);
     };
-    op(out, &piece, BooleanOp::Union, cx)
+    op(out, &piece, BooleanOp::Union, p.edge, cx)
 }
 
 /// The slab of the part behind the first of the concave edge's faces that is a uniform prism
@@ -1151,13 +1204,13 @@ fn backing_slab(
     for s in p.slabs() {
         let [lo, hi] = s.levels;
         // the slab's plane: the rectangle in (x, y), extruded along the normal
-        let Some(slab) = prism(s.origin, s.x, s.y, polygon(&s.rect), [lo, hi], cx)? else {
+        let Some(slab) = prism(s.origin, s.x, s.y, polygon(&s.rect), [lo, hi], p.edge, cx)? else {
             continue;
         };
-        let Some(behind) = op(out, &slab, BooleanOp::Intersect, cx)? else {
+        let Some(behind) = op(out, &slab, BooleanOp::Intersect, p.edge, cx)? else {
             continue;
         };
-        if slab_is_prism(&behind.body, &s, cx)? {
+        if slab_is_prism(&behind.body, &s, p.edge, cx)? {
             return Ok(Some((s, behind.body)));
         }
     }
@@ -1174,13 +1227,14 @@ fn slab_fill(p: &RunOut, slab: &Slab, behind: &Brep, cx: &mut Cx<'_>) -> Step {
     {
         return Ok(None);
     }
-    let Ok((moved, _)) = draft.finish(cx.doc) else {
-        return Ok(None);
-    };
+    // the draft is this step's own: not finished, a defect
+    let (moved, _) = draft
+        .finish(cx.doc)
+        .map_err(|e| InsertError::Finish(Box::new(e.cause)))?;
     let Some(prism) = p.prism(cx)? else {
         return Ok(None);
     };
-    Ok(op(&prism, &moved, BooleanOp::Intersect, cx)?.map(|d| d.body))
+    Ok(op(&prism, &moved, BooleanOp::Intersect, p.edge, cx)?.map(|d| d.body))
 }
 
 /// The air within the prism backed by each of the edge's faces moved out by the reach, the
@@ -1189,29 +1243,21 @@ fn slab_fill(p: &RunOut, slab: &Slab, behind: &Brep, cx: &mut Cx<'_>) -> Step {
 fn moved_faces_fill(out: &Brep, p: &RunOut, cx: &mut Cx<'_>) -> Step {
     let mut fill: Option<Brep> = None;
     for (face, n) in p.faces.into_iter().zip(p.normals) {
-        let moved = match scx_local::move_faces(
-            out,
-            &[face],
-            scx_local::Motion::Translate(n * p.reach),
-            cx,
-        ) {
-            Ok(done) => done.body,
-            Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
-            Err(_) => {
-                // the pin's next face (RD8, PF1205)
-                cx.scratch.owe(Owed::PinRetry, None);
-                continue;
-            }
+        let motion = scx_local::Motion::Translate(n * p.reach);
+        let moved = scx_local::move_faces(out, &[face], motion, cx);
+        // where it does not move, the pin's next face (RD8, PF1205)
+        let Some(moved) = step(moved, p.edge, cx)?.map(|done| done.body) else {
+            continue;
         };
         let Some(prism) = p.prism(cx)? else {
             return Ok(None);
         };
-        let Some(within) = op(&prism, &moved, BooleanOp::Intersect, cx)? else {
+        let Some(within) = op(&prism, &moved, BooleanOp::Intersect, p.edge, cx)? else {
             continue;
         };
         fill = match fill {
             None => Some(within.body),
-            Some(f) => op(&f, &within.body, BooleanOp::Union, cx)?.map(|d| d.body),
+            Some(f) => op(&f, &within.body, BooleanOp::Union, p.edge, cx)?.map(|d| d.body),
         };
     }
     Ok(fill)
@@ -1231,7 +1277,8 @@ fn moved_faces_fill(out: &Brep, p: &RunOut, cx: &mut Cx<'_>) -> Step {
 ///
 /// # Errors
 ///
-/// [`InsertError::Exhausted`] and [`InsertError::Stopped`] only.
+/// [`InsertError::Exhausted`], [`InsertError::Stopped`], and a step's defect
+/// ([`InsertError::RunOutDefect`], or the planning's or the flattening's own).
 pub(crate) fn carry_on(
     body: &Brep,
     asks: &[BlendAsk],
@@ -1357,8 +1404,12 @@ fn build(
     let mut blends = Vec::with_capacity(plans.len());
     for (i, ask) in asks.iter().enumerate() {
         for &e in &ask.edges {
-            let Ok(chain) = Chain::new(body, &[e]) else {
-                return Ok(None);
+            let chain = match Chain::new(body, &[e]) {
+                Ok(chain) => chain,
+                Err(why) => {
+                    failed(why, e, cx)?;
+                    return Ok(None);
+                }
             };
             let traced = match trace(
                 body,
@@ -1370,8 +1421,10 @@ fn build(
                 cx.stop,
             ) {
                 Ok(t) => t,
-                Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
-                Err(_) => return Ok(None),
+                Err(why) => {
+                    failed(why, e, cx)?;
+                    return Ok(None);
+                }
             };
             let Some(run) = traced.runs().first() else {
                 return Ok(None);
@@ -1407,8 +1460,11 @@ fn build(
         for p in plans {
             match face_contains(&out, f, p.face_point, &mut budget, cx.stop) {
                 Ok(true) => {}
-                Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
-                Ok(false) | Err(_) => continue,
+                Ok(false) => continue,
+                Err(e) => {
+                    failed(e, p.edge, cx)?;
+                    continue;
+                }
             }
             let Some((edge, ask, blend)) = blends.iter().find(|(e, _, _)| *e == p.edge) else {
                 continue;
@@ -1446,8 +1502,8 @@ fn build(
                     ask: *ask,
                     blend: crate::MadeBlend::Rolled(blend.clone()),
                 }),
-                Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
-                Ok(_) | Err(_) => {}
+                Ok(_) => {}
+                Err(e) => failed(e, p.edge, cx)?,
             }
         }
     }
@@ -1549,6 +1605,11 @@ mod tests {
         best.unwrap().1
     }
 
+    /// An edge of `body`, for the reads that only name one in a failure.
+    fn an_edge(body: &Brep) -> EdgeId {
+        body.edges().next().unwrap().id()
+    }
+
     fn subtract(a: &Brep, b: &Brep) -> Brep {
         with_cx(|cx| boolean(a, b, BooleanOp::Subtract, cx).unwrap().body)
     }
@@ -1624,7 +1685,7 @@ mod tests {
             ];
             with_cx(|cx| {
                 let mut budget = cx.budget();
-                band_inside(b, top(b), line, into, &mut budget, cx).unwrap()
+                band_inside(b, an_edge(b), top(b), line, into, &mut budget, cx).unwrap()
             })
         };
         assert!(holds(&b, 1.0));
@@ -1717,7 +1778,7 @@ mod tests {
     #[test]
     fn a_box_is_a_prism_along_its_edges_and_not_askew() {
         let b = leaning_box(0.0);
-        let is = |s: &Slab| with_cx(|cx| slab_is_prism(&b, s, cx).unwrap());
+        let is = |s: &Slab| with_cx(|cx| slab_is_prism(&b, s, an_edge(&b), cx).unwrap());
         // along z: four walls straight, the top and bottom at the slab's two levels
         let along_z = slab(Point3::new(0.0, 0.0, 10.0), Vec3::X, Vec3::Y);
         assert!(is(&along_z));
@@ -1761,7 +1822,7 @@ mod tests {
         }
         assert_eq!(n, 2);
         let capped = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
-        let is = |s: &Slab| with_cx(|cx| slab_is_prism(&capped, s, cx).unwrap());
+        let is = |s: &Slab| with_cx(|cx| slab_is_prism(&capped, s, an_edge(&capped), cx).unwrap());
         assert!(is(&slab(Point3::new(0.0, 0.0, 10.0), Vec3::X, Vec3::Y)));
         let h = 0.5_f64.sqrt();
         assert!(!is(&slab(
@@ -1781,9 +1842,190 @@ mod tests {
         assert!(zone > 0.0 && zone < 1e-3, "{zone}");
         let is = |lean: f64| {
             let b = leaning_box(lean);
-            with_cx(|cx| slab_is_prism(&b, &along_z, cx).unwrap())
+            with_cx(|cx| slab_is_prism(&b, &along_z, an_edge(&b), cx).unwrap())
         };
         assert!(is(zone * 1e-3));
         assert!(!is(zone * 50.0));
+    }
+
+    /// The failures put in the steps of calls: the call's stop (by address, so the tests beside
+    /// it run as they are), the steps to let through first, and the failure.
+    static INJECT: std::sync::Mutex<Vec<(usize, usize, RunOutWhy)>> =
+        std::sync::Mutex::new(Vec::new());
+
+    /// `made`, or the failure asked for this step of the call `stop` is of ([`INJECT`]).
+    pub(super) fn injected<T>(made: Result<T, RunOutWhy>, stop: &Stop) -> Result<T, RunOutWhy> {
+        let mut asked = INJECT.lock().unwrap();
+        let key = std::ptr::from_ref(stop) as usize;
+        let Some(i) = asked.iter().position(|(k, _, _)| *k == key) else {
+            return made;
+        };
+        if asked[i].1 == 0 {
+            return Err(asked.remove(i).2);
+        }
+        asked[i].1 -= 1;
+        made
+    }
+
+    /// `f` in a call whose step number `at` fails with `why`, and whether the call owes the
+    /// pin's carry-on. The step is reached.
+    fn failing<T>(at: usize, why: RunOutWhy, f: impl FnOnce(&mut Cx<'_>) -> T) -> (T, bool) {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let key = std::ptr::from_ref(&stop) as usize;
+        INJECT.lock().unwrap().push((key, at, why));
+        let mark = scratch.owed_mark();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let out = f(&mut cx);
+        let left = {
+            let mut asked = INJECT.lock().unwrap();
+            let n = asked.len();
+            asked.retain(|(k, _, _)| *k != key);
+            n - asked.len()
+        };
+        assert_eq!(left, 0, "step {at} was not reached");
+        let owes = scratch
+            .take_owed(mark)
+            .iter()
+            .any(|o| o.owed == Owed::PinRetry);
+        (out, owes)
+    }
+
+    /// A Boolean's, a prism's and a face move's defect, and a refusal of each.
+    fn faults() -> [[RunOutWhy; 2]; 3] {
+        use scx_boolean::{BooleanDefect, BooleanError, BooleanRefusal};
+        use scx_brep::Operand;
+        use scx_local::{LocalDefect, LocalError, LocalRefusal};
+        let face = made::block(&Frame::WORLD, [mm(1.0); 3], &Document::default())
+            .unwrap()
+            .body
+            .faces()
+            .next()
+            .unwrap()
+            .id();
+        [
+            [
+                BooleanError::Defect(BooleanDefect::NoFaceBox {
+                    operand: Operand::from_raw(0),
+                    face,
+                })
+                .into(),
+                BooleanError::Refused(BooleanRefusal::OtherDocument {
+                    operand: Operand::from_raw(0),
+                })
+                .into(),
+            ],
+            [
+                scx_make::MakeError::Defect(scx_make::Defect::Interval).into(),
+                scx_make::MakeError::Refused(scx_make::Refusal::NoRegions).into(),
+            ],
+            [
+                LocalError::Defect(LocalDefect::Boundary).into(),
+                LocalError::Refused(LocalRefusal::NoFaces).into(),
+            ],
+        ]
+    }
+
+    fn is_defect<T: core::fmt::Debug>(got: &Result<T, InsertError>, on: EdgeId, why: &RunOutWhy) {
+        assert!(
+            matches!(got, Err(InsertError::RunOutDefect { edge, cause })
+                if *edge == on && **cause == *why),
+            "{got:?} for {why:?}"
+        );
+        assert_eq!(got.as_ref().unwrap_err().kind(), ErrorKind::Defect);
+    }
+
+    /// Half a ring (radii 6 and 11, 12 high, x <= 0) with a 3 x 5 tab on its end: the tab's
+    /// top end edge chamfered 4 runs on past its narrow side into the inner wall (row `PF4912`).
+    fn half_ring_with_tab() -> Brep {
+        let doc = Document::default();
+        let cylinder = |r: f64| {
+            made::cylinder(&Frame::WORLD, mm(r), mm(12.0), &doc)
+                .unwrap()
+                .body
+        };
+        let block = |at: [f64; 3], size: [f64; 3]| {
+            let at = Frame::new(Point3::new(at[0], at[1], at[2]), Vec3::Z, Vec3::X).unwrap();
+            made::block(&at, size.map(mm), &doc).unwrap().body
+        };
+        let ring = subtract(&cylinder(11.0), &cylinder(6.0));
+        let half = subtract(&ring, &block([0.0, -12.0, 0.0], [12.0, 24.0, 12.0]));
+        let tab = block([0.0, 6.0, 0.0], [3.0, 5.0, 12.0]);
+        with_cx(|cx| boolean(&half, &tab, BooleanOp::Union, cx).unwrap().body)
+    }
+
+    /// t2's review 1222bM: a defect in the prism or either Boolean of a run-out chosen up front
+    /// is the whole call's answer with its cause, never the blend's in its place and never a
+    /// spent budget. A refusal of the same step leaves the blend to answer, as the pin, the
+    /// call owing the carry-on: the refusal the tab had before there was a run-out.
+    #[test]
+    fn a_defect_in_a_step_of_a_run_out_is_the_blends_answer() {
+        let b = half_ring_with_tab();
+        let edge = edge_at(&b, Point3::new(3.0, 8.5, 12.0));
+        let ask = BlendAsk {
+            edges: vec![edge],
+            size: Size::Chamfer(Chamfer::Equal(mm(4.0))),
+            section: Section::Chord,
+        };
+        let chamfer = |cx: &mut Cx<'_>| crate::blend(&b, std::slice::from_ref(&ask), cx);
+        assert!(with_cx(chamfer).is_ok());
+        let [boolean, make, _] = faults();
+        // the prism, its part of the body, the cut
+        for (at, [defect, refusal]) in [(0, make), (1, boolean.clone()), (2, boolean)] {
+            let (got, _) = failing(at, defect.clone(), chamfer);
+            is_defect(&got.map(|_| ()), edge, &defect);
+            let (got, owes) = failing(at, refusal, chamfer);
+            assert!(
+                matches!(
+                    got,
+                    Err(InsertError::Unrolled {
+                        why: crate::RollWhy::Blocked { .. },
+                        ..
+                    })
+                ),
+                "step {at}: {:?}",
+                got.map(|_| ())
+            );
+            assert!(owes, "step {at}");
+        }
+    }
+
+    /// The same of a concave edge's fill by its faces moved out: a defect moving a face, making
+    /// the prism or in a Boolean ends it; a refusal goes on to the next face, or gives nothing,
+    /// owing the carry-on.
+    #[test]
+    fn a_defect_in_a_step_of_a_moved_faces_fill_is_its_answer() {
+        let doc = Document::default();
+        let block = |size: [f64; 3]| made::block(&Frame::WORLD, size.map(mm), &doc).unwrap().body;
+        // an L of 10 along y, its concave edge at x 4, z 4
+        let ell = with_cx(|cx| {
+            let (a, b) = (block([20.0, 10.0, 4.0]), block([4.0, 10.0, 20.0]));
+            boolean(&a, &b, BooleanOp::Union, cx).unwrap().body
+        });
+        let e = edge_at(&ell, Point3::new(4.0, 5.0, 4.0));
+        let p = with_cx(|cx| {
+            let w = wedge(&ell, e, 1.0, &mut cx.budget(), cx).unwrap().unwrap();
+            assert!(w.concave);
+            one(&w, Kind::Chamfer, 1.0).unwrap()
+        });
+        let fill = |cx: &mut Cx<'_>| moved_faces_fill(&ell, &p, cx);
+        assert!(with_cx(fill).unwrap().is_some());
+        let [boolean, make, moved] = faults();
+        // each face moved, the prism, the prism within it, the two united
+        for (at, [defect, refusal], gives) in [
+            (0, moved.clone(), true),
+            (1, make.clone(), false),
+            (2, boolean.clone(), true),
+            (3, moved, true),
+            (4, make, false),
+            (5, boolean.clone(), true),
+            (6, boolean, false),
+        ] {
+            let (got, _) = failing(at, defect.clone(), fill);
+            is_defect(&got.map(|_| ()), e, &defect);
+            let (got, owes) = failing(at, refusal, fill);
+            assert_eq!(got.unwrap().is_some(), gives, "step {at}");
+            assert!(owes, "step {at}");
+        }
     }
 }
