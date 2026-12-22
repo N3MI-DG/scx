@@ -23,7 +23,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Aim;
-use scx_testkit::bodies::made::{block, cone, sphere};
+use scx_testkit::bodies::made::{block, cone, cylinder, sphere};
 
 const R: f64 = 10.0;
 /// The allowance asked, one zone.
@@ -141,6 +141,41 @@ fn point_up() -> Brep {
 fn an_apex_touches() {
     let cone = point_up();
     all_right(&asked("apex", &|g| [cone.clone(), over(g)]));
+}
+
+/// A plate's top bored round the z axis, the bore's rim on the cone of slope `down` radians under
+/// the origin, `r` from it.
+fn bored(r: f64, down: f64) -> Brep {
+    let (rho, z) = (r * down.cos(), -r * down.sin());
+    let plate = cuboid([-BIG, -BIG, z - 2.0], [BIG, BIG, z]);
+    let f = Frame::new(Point3::new(0.0, 0.0, z - 3.0), Vec3::Z, Vec3::X).unwrap();
+    let mm = Length::from_mm;
+    let rod = cylinder(&f, mm(rho), mm(4.0), &Document::default())
+        .unwrap()
+        .body;
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let doc = Document::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    boolean(&plate, &rod, BooleanOp::Subtract, &mut cx)
+        .unwrap()
+        .body
+}
+
+/// A ball over a bore stands off its rim by the rim's distance from its centre less its radius,
+/// at every latitude the rim meets it: the first three are where a cell's arc, read from the
+/// middle of its `v`, stopped short of the cell's end.
+#[test]
+fn a_ball_over_a_bore_stands_off_its_rim() {
+    let mut bad = Vec::new();
+    for c in CHARTS {
+        for down in [46.0_f64, 45.5, 68.7, 30.0, 80.0] {
+            let name = format!("rim {down} down {}", c.0);
+            bad.extend(asked(&name, &|g| {
+                [ball([0.0; 3], c), bored(R + g, down.to_radians())]
+            }));
+        }
+    }
+    all_right(&bad);
 }
 
 /// The least `x` of the edges `b` stores, all arcs and lines in planes along the axes: at an end
