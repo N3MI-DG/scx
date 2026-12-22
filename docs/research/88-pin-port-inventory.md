@@ -141396,8 +141396,12 @@ or new external dependency; determinism by plain f64 and `fmath`.
   with_end, hull}`, `Loop2::reach`.
 - Replaced by what scx had: segment ends, reversal, tangents, polylines and bounds
   (`Seg2`, `Segment`), plane maps (`Frame`), ray against plane (`line_plane_intersect`).
-- A direction shorter than 1e-9 but over scx's zero is one here (`Vec2::normalized`); the pin has
-  none under 1e-9.
+- A direction no longer than 1e-9 but over scx's zero (1e-12) is one here (`Vec2::normalized`,
+  `Vec3::normalized`); the pin has none of length 1e-9 or less.
+- `sketch_plane` makes its normal unit by `Vec3::normalized`, as `Plane3::from_normal` always did:
+  one already unit is kept to the bit, so a normal at the 0.9 threshold keeps its saved axes.
+- `farthest_in` holds its answer to the signed level in the plane asked about, not only in the
+  shifted one it searches from. `None` from any of the searches is inconclusive.
 - Ledger: the 86 `cad_geom::{sketch, plane_geom}::*` keys flipped from APP.
 - tests: scx-planar `sketch_geom.rs`, scx-algo `plane_shapes.rs` and `plane_gap` unit tests,
   scx-profile `points.rs`: every pin test of the two modules but the ones scx's types rule out

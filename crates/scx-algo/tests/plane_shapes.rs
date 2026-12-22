@@ -55,6 +55,27 @@ fn a_sketch_plane_has_the_apps_axes() {
     assert!(sketch_plane(p(f64::NAN, 0.0, 0.0), Vec3::Z).is_err());
 }
 
+/// A saved sketch keeps its axes: a unit normal whose z is 0.9 to the bit is by the rule for a
+/// slope (made unit again it would read 0.9000000000000001, and its axes a quarter turn on), as is
+/// its reverse; one past 0.9 is level. A normal under scx's zero has no plane.
+#[test]
+fn a_normal_at_the_level_threshold_keeps_its_axes() {
+    let at = Vec3::new(0.435_889_894_354_067_2, 0.0, 0.9);
+    let past = Vec3::new(0.435_889_894_354_067_2, 0.0, 0.9_f64.next_up());
+    for (n, x) in [
+        (at, Vec3::Y),
+        (-at, -Vec3::Y),
+        (past, Vec3::new(0.9, 0.0, -0.435_889_894_354_067_2)),
+        (-past, Vec3::new(0.9, 0.0, -0.435_889_894_354_067_2)),
+    ] {
+        let f = sketch_plane(O, n).unwrap_or_else(|e| unreachable!("a plane: {e}"));
+        assert!((*f.z() - n).length() < 1e-15, "{n:?}: {:?}", f.z());
+        assert!((*f.x() - x).length() < 1e-15, "{n:?}: {:?}", f.x());
+    }
+    assert!(sketch_plane(O, at * 1e-13).is_err());
+    assert!(sketch_plane(O, at * 1e-11).is_ok());
+}
+
 /// Turning a frame a quarter about its normal takes x to y and y to -x, and keeps the rest.
 #[test]
 fn a_frame_turns_about_its_normal() {
@@ -311,6 +332,46 @@ fn a_surface_is_searched_from_its_box() {
     let on = GROUND.meet_in(&bounds, &closest).expect("they meet");
     assert!(on.z.abs() <= 1e-7, "{on:?}");
     assert!((on.distance(p(7.0, 0.0, -3.0)) - 5.0).abs() < 1e-12);
+}
+
+/// A plane whose point lies 2^36 out, where a coordinate rounds to 1.5e-5: the plane searched from,
+/// through the level 3, is itself 4.9e-6 off it, and the shape's flat run lies at that same height,
+/// so the search stops there. That is not the level 3, which only the run's far end reaches, and is
+/// no answer, on either side of the plane.
+#[test]
+fn a_farthest_point_is_held_to_the_level_asked_for() {
+    let out = 68_719_476_736.0; // 2^36
+    let x = out + 2.4;
+    let top = (3.0 - 0.8 * (x - out)) / 0.6;
+    let run = [p(x, -100.0, 1.8), p(x, 100.0, 1.8), p(x, 101.0, top)];
+    let closest = |q: Point3| {
+        run.windows(2)
+            .map(|w| {
+                let along = w[1] - w[0];
+                let t = (q - w[0]).dot(along) / along.dot(along);
+                w[0] + along * t.clamp(0.0, 1.0)
+            })
+            .min_by(|a, b| a.distance(q).total_cmp(&b.distance(q)))
+    };
+    let bounds = Extent3d::spanning(p(x, -100.0, 1.8), p(x, 101.0, top.max(1.8)))
+        .unwrap_or_else(|| unreachable!("a box"));
+    let normal = unit(0.8, 0.0, 0.6);
+    for (normal, sign) in [(normal, 1.0), (-normal, -1.0)] {
+        let plane = Endless {
+            point: p(out, 0.0, 0.0),
+            normal,
+        };
+        let (flat, far) = (sign * plane.height(run[0]), sign * plane.height(run[2]));
+        assert!(
+            (far - 3.0).abs() < 1e-9 && far - flat > 4e-6,
+            "{flat} {far}"
+        );
+        let (a, b) = (sign * flat, sign * 3.0);
+        assert_eq!(
+            plane.farthest_in(&bounds, a.min(b), a.max(b), closest),
+            None
+        );
+    }
 }
 
 /// A cut is itself read back with a rounding, and not moved by a micrometre, turned over, or

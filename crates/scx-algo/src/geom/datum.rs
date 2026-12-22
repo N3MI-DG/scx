@@ -284,13 +284,17 @@ pub fn plane_from_normal(origin: Point3, normal: Vec3) -> Result<Frame> {
 /// `|z · normal| > 0.9`) has sketch x along world X, any other has it level, along `Z × normal`,
 /// so sketch y runs uphill. [`plane_from_normal`] takes the kernel's own axes.
 ///
+/// The normal is made unit by [`Vec3::normalized`], which keeps one already unit to the bit: a
+/// sketch's coordinates are saved in these axes, and a normal whose z is 0.9 must not be rounded
+/// over the threshold, which would turn them a quarter turn.
+///
 /// # Errors
 ///
-/// [`DatumError::NoDirection`] when `normal` has no length; [`DatumError::NotFinite`] for a
-/// coordinate not finite.
+/// [`DatumError::NoDirection`] when `normal` is no longer than scx's zero
+/// ([`Vec3::normalized`]'s); [`DatumError::NotFinite`] for a coordinate not finite.
 pub fn sketch_plane(origin: Point3, normal: Vec3) -> Result<Frame> {
     check_finite(&[origin], &[normal])?;
-    let normal = unit_or_no_direction(normal)?;
+    let normal = normal.normalized().ok_or(DatumError::NoDirection)?;
     let hint = if normal.z.abs() > 0.9 {
         Vec3::X
     } else {

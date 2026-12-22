@@ -15,6 +15,12 @@
 //! The searches walk a surface through its closest-point answer. What they return is checked:
 //! a point the surface itself gave, within a stated height of the level asked for. A search
 //! that ends elsewhere is no answer.
+//!
+//! **No answer is inconclusive.** Nine starts can all miss: over a wide flat sheet with one narrow
+//! trough far to a side, every search can stay on the flat. `None` from [`Endless::lowest_in`],
+//! [`Endless::farthest_in`] or [`Endless::meet_in`] says that no search came there, never that the
+//! surface does not reach the level or stands clear of the plane. The levels asked for must come
+//! from elsewhere (a bound of the shape), and so must a claim that two shapes are apart.
 
 use scx_num::error::ErrorKind;
 use scx_num::extent3d::Extent3d;
@@ -201,8 +207,8 @@ impl Endless {
 
     /// The point of a surface inside `bounds` farthest from the plane, where the surface is
     /// known to reach from level `low` to level `high` along the normal: searched on the
-    /// surface itself, as [`Endless::lowest_in`]. `None` where no search comes to the farther
-    /// level.
+    /// surface itself, as [`Endless::lowest_in`]. `None` where no search comes within 1e-6 of
+    /// the farther level, which says nothing of the surface (see the module).
     #[must_use]
     pub fn farthest_in(
         &self,
@@ -214,7 +220,10 @@ impl Endless {
         let far = if high.abs() >= low.abs() { high } else { low };
         // The farthest point is the one nearest a plane through that level, looking back.
         let p = self.facing_back(far).lowest_in(bounds, 0.0, closest)?;
-        self.farthest_of([p]).ok()
+        // That plane's own point is rounded, by more than the level is held to where this
+        // one's lies far from the origin: the answer is held to the level asked for, by this one.
+        let h = self.height(p);
+        ((h - far).abs() <= LEVEL_HELD).then(|| self.stand(h, p))
     }
 
     /// The point of a surface inside `bounds` nearest the plane, where the surface is known to
@@ -224,7 +233,7 @@ impl Endless {
     ///
     /// A surface with more than one low place is searched from below the box's middle, then
     /// below each corner, until one search comes down to `level` (the pin's starts). `None`
-    /// where none does.
+    /// where none does, which says nothing of the surface (see the module).
     #[must_use]
     pub fn lowest_in(
         &self,
@@ -263,7 +272,8 @@ impl Endless {
     /// A point of a surface inside `bounds` that lies on the plane, within 1e-7: the surface's
     /// nearest point (`closest`) and the plane's are taken in turn until they are one, from
     /// the box's middle and then its corners, each dropped onto the plane (the pin's starts).
-    /// `None` where no search comes together.
+    /// `None` where no search comes together, which does not say that they are apart (see the
+    /// module).
     #[must_use]
     pub fn meet_in(
         &self,

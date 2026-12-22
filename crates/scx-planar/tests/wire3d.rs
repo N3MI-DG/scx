@@ -36,6 +36,29 @@ fn sketch_plane() -> Plane3 {
     .unwrap()
 }
 
+/// A plane's saved axes at the level rule's threshold: a unit normal whose z is 0.9 to the bit has
+/// x level along Z x n, its reverse the other way, one just past it x along world X; a normal under
+/// scx's zero has no plane.
+#[test]
+fn a_plane_from_a_normal_at_the_level_threshold_keeps_its_axes() {
+    let s = 0.435_889_894_354_067_2;
+    let at = Vec3::new(s, 0.0, 0.9);
+    let past = Vec3::new(s, 0.0, 0.9_f64.next_up());
+    let level = Vec3::new(0.9, 0.0, -s);
+    for (n, x) in [
+        (at, Vec3::Y),
+        (-at, -Vec3::Y),
+        (past, level),
+        (-past, level),
+    ] {
+        let plane = Plane3::from_normal(p3(1.0, 2.0, 3.0), n).unwrap();
+        assert!((plane.x - x).length() < 1e-15, "{n:?}: {:?}", plane.x);
+        assert!((plane.normal() - n).length() < 1e-15, "{n:?}");
+    }
+    assert!(Plane3::from_normal(p3(0.0, 0.0, 0.0), at * 1e-13).is_none());
+    assert!(Plane3::from_normal(p3(0.0, 0.0, 0.0), at * 1e-11).is_some());
+}
+
 fn wire(id: &str, pts: &[Point3]) -> Wire3 {
     Wire3 {
         id: id.to_string(),
