@@ -4503,8 +4503,8 @@ pub(crate) fn between_rails(f: &BlendFace, p: Point3, within: f64) -> bool {
 }
 
 /// The cut of the round `deep` by the shallower one's side face `plane`, beside `at`: a
-/// cylinder's circle or ellipse, a cone's ellipse or circle ([`crate::law_turn::cone_cut`],
-/// row `PF712`), or a torus's meridian circle where the plane holds its axis
+/// cylinder's circle or ellipse, a cone's conic ([`crate::law_turn::cone_cut`], rows `PF712`,
+/// `PF6449`), or a torus's meridian circle where the plane holds its axis
 /// (within `tol` over the tube, as [`scx_ssi::analytic`] reads it). `None` for any other
 /// plane: a torus's cut there has no closed form.
 pub(crate) fn side_cut(deep: &ExactRound, plane: &Plane, at: Point3, tol: f64) -> Option<Curve> {
@@ -4781,12 +4781,12 @@ fn line_foot(rail: &FaceRail, p: Point3) -> Option<(f64, f64)> {
 
 /// The parameter where the shallower round's side rail `rail` first meets the deeper round
 /// `fd` from its end `k`, where it left its support: on a cylinder by
-/// [`rail_on_cylinder`]; on a cone by [`crate::law_turn::rail_on_cone`] (row `PF712`); on
-/// a torus where the rail, a line of the plane the torus is cut by,
-/// meets the cut circle; on a torus cut off its axis, where the rail meets the torus
-/// ([`first_meeting`], every meeting isolated). With it, whether that is proved and not read
-/// at samples: the torus's line has both its meetings in closed form, and the meetings with
-/// the torus are isolated.
+/// [`rail_on_cylinder`]; on a cone by [`crate::law_turn::rail_on_cone`] for a line (row
+/// `PF712`), by [`first_meeting`] for any other rail (row `PF6449`); on a torus where the rail,
+/// a line of the plane the torus is cut by, meets the cut circle; on a torus cut off its axis,
+/// where the rail meets the torus ([`first_meeting`], every meeting isolated). With it, whether
+/// that is proved and not read at samples: the torus's line has both its meetings in closed
+/// form, and the meetings with the torus and the cone are isolated.
 #[allow(clippy::too_many_arguments)]
 fn rail_stops(
     rail: &FaceRail,
@@ -4813,7 +4813,25 @@ fn rail_stops(
         // a chamfer's plane (row `BL22b`): where the rail crosses it
         (ExactRound::Plane(p), _) => rail_on_plane(rail, k, p).map(|t| (t, true)),
         // a linear rolling-ball law's cone (row PF712): the line's roots on the quadric
-        (ExactRound::Cone(c), _) => crate::law_turn::rail_on_cone(rail, k, c).map(|t| (t, true)),
+        (ExactRound::Cone(c), _) if matches!(rail.curve, Curve::Line(_)) => {
+            crate::law_turn::rail_on_cone(rail, k, c).map(|t| (t, true))
+        }
+        // a chamfer's cone (row PF6449): the side rail is a circle beside a chamfered circle
+        // (two faces of a cube a ball cuts), which meets the cone in no closed form; every
+        // meeting over its run is isolated, the pin's `rail_crossing_nearest` place
+        (ExactRound::Cone(_), _) => {
+            let Some(domain) = face_box(fd) else {
+                return Ok(None);
+            };
+            let from = if k == 0 {
+                rail.over.min()
+            } else {
+                rail.over.max()
+            };
+            let cone = (&fd.surface, domain);
+            first_meeting(&rail.curve, rail.over, from, cone, res, budget, stop)?
+                .map(|(t, _, once)| (t, once))
+        }
         (ExactRound::Torus(torus), Cut::Marched) => {
             let Some(domain) = face_box(fd) else {
                 return Ok(None);
