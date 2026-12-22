@@ -5745,7 +5745,7 @@ impl Pair<'_> {
         }
         upper += claim;
         // A piece near a vertex both faces use: no true crossing point scores more than its
-        // distance from the vertex plus the vertex's reach, and the true point lies within
+        // distance from the vertex plus the corner's measured gap, and the true point lies within
         // the curve's own bound `c` (a third of its claim) of the piece's box (module doc,
         // "Shared corners", row PF1213).
         if self.offset == 0.0 {
