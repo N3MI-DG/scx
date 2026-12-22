@@ -143816,3 +143816,35 @@ Retries: none.
   contract).
 - sampled: none. retries: none (the kind is chosen by what the test decides). slow-downs: two enclosed points an ellipse arc whose end
   moves, not measured. solidcore bugs: none.
+## PF6607 as built (12-22): a periodic curve's parameter is brought round in one step
+
+- Case: an edge on a circle whose range lies many turns from zero. `scx_local` moved a foot into that range a period at a
+  time, so the work grew with the turns, each step rounded, and where the parameter no longer holds a period the loop
+  never ended.
+- Now: `turns.rs` has the four half-open turns, each told from the end its caller holds: `from_on` `[from, from + per)`,
+  `past` `(from, from + per]`, `before` `[to - per, to)`, `up_to` `(to - per, to]`. That end is exact, so a turn back from `t`
+  is never read as `(t - per) + per`, which can lie a step past `t`. The shift is the difference of two exact remainders,
+  so no turn is lost at any size; a parameter written one period from the end is that end, and the result never leaves the
+  turn. A parameter already there keeps its bits. Every such loop of the crate uses them: five in
+  `extend.rs`, two in `delete.rs`, two in `replace.rs`.
+- Where a loop starts from an edge's own range (`Grow::grown_round`, `delete::arc_between`) and that range cannot hold a
+  step of the tolerance at both its ends, each by the curve's own speed there (an ellipse's differ), the edge is not taken: `ExtendUnsupported::Curve`, and no open arc for the mouth. A mate that
+  trims the edge back asks the same first. An open arc no longer than the tolerance, or short of the turn by no more, is none.
+  Both are told by the arc's own length (`turns::negligible`: ends farther apart than the tolerance settle it, else
+  `Curve::length_at_most`; what that does not settle is given), and so is the turn `grown_round` refuses
+  (`turns::whole_turn`). The tolerance over the speed at one end took an arc of 3.36e-5 at the tip of the ellipse
+  `(100 cos t, 0.01 sin t)` for less than 1e-5. This is the modelling tolerance between two existing edges: it declines to
+  supply a missing piece and never makes a full circle. It says nothing about an import's written angles (D101). The other loops
+  in `delete.rs` and `replace.rs` start from a foot on the same curve, within a turn already; they changed for one rule only.
+- An end of `grown_round`'s range that did not grow may have its foot a little inside the old range. It is that end only where
+  the arc it leaves out is proved no longer than the tolerance (`turns::grown_range`); any other foot is read outwards, so none of the old range
+  is dropped and a range of more than a turn is refused (`ExtendRefusal::Wraps`). One step of the tolerance at the end's own speed took
+  a foot 8e-4 inside at that ellipse's tip for the end, an arc of 3.36e-5. A mate's trim (`turns::trimmed`) goes anywhere inside the old range,
+  and past an end only by an arc so proved; else the edge is grown as without a mate.
+- tests: `turns.rs` (five periods: the written ends and the parameters next to them, shifts to 1e300 both ways with their
+  phase, an ellipse from its slow tip to its fast quarter); `an_open_arc_does_not_depend_on_the_turns_its_ranges_are_written_at` (a million turns
+  both ways, the pieces past the seam taken back, the ranges the other way round, empty and whole arcs, and none at 1e17); `an_open_arc_at_an_ellipse_tip_is_told_by_its_length` and `a_turn_is_whole_by_the_length_it_leaves` (the arc and what it leaves of the turn, both ways round, each side of the tolerance, up to a thousand turns off; a written full turn a million off); `tests/extend.rs`: parallels across their seam in both senses, and two picks that
+  meet at a pole or an apex, which scx refuses and the pin builds one after the other (PF6644).
+- tests, the choice of range: `a_foot_inside_the_old_range_is_its_end_only_within_the_tolerance`, `a_trim_past_an_old_end_is_held_to_the_length_it_adds` (8e-4 and 4e-4 at both ends, a thousand turns off).
+- sampled: none. retries: none. slow-downs: a division for a loop of one or two steps, and the arc's length (at most 64 pieces) where its ends lie within the
+  tolerance; not measured.
