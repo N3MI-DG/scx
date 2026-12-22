@@ -144299,6 +144299,8 @@ The whole check of the hull of two circles ended in 17 s in place and not in 30 
   alone; a rim plan with no edge used up reads one section a circle (slow-down, not measured).
 - Tests: scx-blend `arcs_used_up` (one ignored: the sizes just below the trigger), scx-lab-pin `ext`, the lab points
   `corners_collide` and `chamfer_too_big`. sampled: none new. retries: none.
+- `Sector::depth` turns its angle by the most any point of the box is from the box's stored middle (`from_mid`), which is
+  the whole width, not half, where no number lies between the ends.
 
 **Beside the touch.** The sharp lines are fits of the tori's crossing: 1.739e-6 mm off both tubes at
 most, against 3.127e-6 recorded on each, so the test holds each to its own record. Below the touch, at

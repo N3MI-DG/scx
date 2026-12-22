@@ -1049,7 +1049,7 @@ impl Sector {
         let out = (x.square() + y.square()).sqrt();
         let angle = fmath::atan2(y.mid(), x.mid()).abs();
         // the directions within the box turn from its middle's by no more than this
-        let off = fmath::hypot(half_width(x), half_width(y));
+        let off = fmath::hypot(from_mid(x), from_mid(y));
         let from = fmath::hypot(x.mid(), y.mid());
         let turn = if from > off {
             fmath::atan2(off, from - off)
@@ -1168,6 +1168,13 @@ enum Asked {
 /// Half the width of `v`.
 fn half_width(v: Ivl) -> f64 {
     round_up((v.hi - v.lo) * 0.5)
+}
+
+/// The most any point of `v` is from [`Ivl::mid`] as it is stored: more than half the width
+/// where the middle is rounded, all of it between two neighbouring numbers.
+fn from_mid(v: Ivl) -> f64 {
+    let mid = v.mid();
+    round_up((v.hi - mid).max(mid - v.lo))
 }
 
 /// The runs of picked arcs of a circle, each one round: the whole circle where every arc is
@@ -1468,6 +1475,24 @@ mod tests {
             let g = moved_generator(2.5 - deep, by);
             assert_eq!(enters_at(by, 5.0, &g, [0.0, 1e-4]), want, "far, {deep}");
         }
+    }
+
+    /// No number lies between the ends of `[1, 1.next_up()]`, so its stored middle is one of
+    /// them and the other is the whole width away, not half.
+    #[test]
+    fn a_middle_rounded_to_an_end_is_a_whole_width_from_the_other() {
+        let (one, next) = (1.0_f64, 1.0_f64.next_up());
+        for v in [
+            Ivl::new(one, next),
+            Ivl::new(next, next.next_up()),
+            Ivl::new(-next, -one),
+        ] {
+            assert!(v.mid() == v.lo || v.mid() == v.hi, "{v:?}");
+            assert!(half_width(v) < v.hi - v.lo, "{v:?}");
+            assert!(from_mid(v) >= v.hi - v.lo, "{v:?}");
+        }
+        assert!(from_mid(Ivl::new(1.0, 3.0)) >= 1.0);
+        assert_eq!(from_mid(Ivl::new(0.0, f64::INFINITY)), f64::INFINITY);
     }
 
     /// The generator of the cone `r = 10 + z` at `aside` millimetres (at the radius 10) past
