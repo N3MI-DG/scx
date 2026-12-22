@@ -40,7 +40,6 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
 use scx_num::units::Length;
-use scx_num::vector3d::Point3;
 use scx_surface::{Cylinder, Surface};
 
 use super::{
@@ -276,7 +275,7 @@ pub(super) fn close(
     let interval = Extent1d::new(0.0, 1.0).ok_or(LocalDefect::Boundary)?;
     // The two faces' reaches, against the longest gap between their mouths.
     if reach.contains_key(&m0.face) || reach.contains_key(&m1.face) {
-        let (o, surface) = (wall.frame().origin(), Surface::Cylinder(wall.clone()));
+        let (o, surface) = (wall.frame().origin(), Surface::Cylinder(wall));
         let far = o + axis * longest_gap(work, faces, &wall)?;
         let ends = [(m0.face, &surface, o), (m1.face, &surface, far)];
         if !crate::reach::ring(ends, true, faces, reach, work.tol)? {

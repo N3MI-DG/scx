@@ -6,22 +6,27 @@
 //! top and bottom close over the rims and the cross hole's wall runs on through where the bore
 //! was: the block less the cross hole alone, `60 40 20 - pi 2^2 60`, one shell, the cross
 //! hole's wall one face.
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use crate::common;
 
 use core::f64::consts::PI;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use common::{class, mm, rel, with_cx};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::{Brep, FaceId};
+use scx_brep::op::Proofs;
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
 use scx_check::Class;
+use scx_curve::Curve;
 use scx_local::{DeleteRefusal, LocalError, LocalRefusal, delete_faces, delete_faces_within};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::Surface;
 
 fn vol(b: &Brep) -> f64 {
@@ -202,27 +207,133 @@ fn a_crossed_bore_deletes_alike_whatever_its_frames() {
     }
 }
 
-/// A limit on the top, which only covers the bore's rim, or on a side the deletion does not
-/// touch, is met: neither grows past its own outer edge.
+/// A limit on a plane that only covers a rim is met, by the crossed bore as by a plain one: the
+/// loop goes and the plane's outline stays, so the plane does not grow
+/// ([`scx_local::delete_faces_within`]). A limit on a side the deletion does not touch too.
 #[test]
-fn a_crossed_bore_keeps_a_reach_on_a_face_that_only_covers_its_rim() {
-    let b = crossed();
-    let planes = b
-        .faces()
-        .filter(|f| matches!(f.surface(), Surface::Plane(_)));
-    let reach: BTreeMap<_, _> = planes.map(|f| (f.id(), mm(0.1))).collect();
-    let bore = walls(&b, 4.0);
-    let out = with_cx(|cx| delete_faces_within(&b, &bore, &reach, cx))
-        .unwrap()
-        .body;
-    assert!(rel(vol(&out), 48_000.0 - PI * 4.0 * 60.0) <= 1e-9);
+fn a_reach_on_a_face_that_only_covers_a_rim_is_met_crossed_or_not() {
+    let plain = crossed_by([-1.0, 200.0, 10.0], Vec3::X, 2.0);
+    for (b, faces, want) in [
+        (crossed(), 7, 48_000.0 - PI * 4.0 * 60.0),
+        (plain, 6, 48_000.0),
+    ] {
+        let planes = b
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Plane(_)));
+        let reach: BTreeMap<_, _> = planes.map(|f| (f.id(), mm(0.1))).collect();
+        assert_eq!(reach.len(), 6);
+        let bore = walls(&b, 4.0);
+        let out = with_cx(|cx| delete_faces_within(&b, &bore, &reach, cx))
+            .unwrap()
+            .body;
+        assert_eq!(out.faces().count(), faces);
+        assert!(rel(vol(&out), want) <= 1e-9);
+    }
 }
 
-/// A hole that only grazes the bore (r 2, its axis 3 off): the two walls it leaves in the block
-/// join beside the bore, so no mouth goes round the hole, and the gap is refused as it was.
+/// `body` with the NURBS edges of `on` run at an uneven speed: `t = k s / (1 + (k - 1) s)` over
+/// each edge's domain, which keeps every control point and scales its weight by the product of
+/// `1 + (k - 1) s` over its knots, so the edge is the same curve exactly.
+fn uneven(body: &Brep, on: &[EdgeId], k: f64) -> Brep {
+    let doc = common::doc();
+    let mut draft = body.edit();
+    for &e in on {
+        let edge = body.edge(e).unwrap();
+        let EdgeShape::Curve {
+            curve: Curve::Nurbs(old),
+            interval,
+        } = edge.shape()
+        else {
+            panic!("{:?}", edge.shape());
+        };
+        let (lo, len) = (old.domain().min(), old.domain().length());
+        let to = |u: f64| {
+            let x = (u - lo) / len;
+            x / (k - (k - 1.0) * x)
+        };
+        let p = old.degree();
+        let knots: Vec<f64> = old.knots().iter().map(|&u| to(u)).collect();
+        let weights = (0..old.points().len())
+            .map(|i| {
+                let w = old.weights().map_or(1.0, |w| w[i]);
+                w * knots[i + 1..=i + p]
+                    .iter()
+                    .map(|s| 1.0 + (k - 1.0) * s)
+                    .product::<f64>()
+            })
+            .collect();
+        let new = NurbsCurve::new(
+            KnotVector::new(p, knots).unwrap(),
+            old.points().to_vec(),
+            Some(weights),
+        )
+        .unwrap();
+        for i in 0..=8 {
+            let u = lo + len * f64::from(i) / 8.0;
+            let (a, b) = (
+                old.point(u, Approach::Below).unwrap(),
+                new.point(to(u), Approach::Below).unwrap(),
+            );
+            assert!(a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-9));
+        }
+        draft.edge_mut(e).unwrap().shape = EdgeShape::Curve {
+            interval: Extent1d::new(to(interval.min()), to(interval.max())).unwrap(),
+            curve: Curve::Nurbs(Arc::new(new)),
+        };
+    }
+    for f in body.faces() {
+        draft
+            .write_pcurves_fitting(
+                f.id(),
+                &doc,
+                Proofs::Prove,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+    }
+    draft.finish(&doc).unwrap().0
+}
+
+/// The mouths' edges run so unevenly that the first sixteenth of one's parameter goes most of the
+/// way round the hole: 87 parts in 100, over half a turn, so steps that even read its turn the
+/// wrong way. One answer, whichever mouth is uneven.
 #[test]
-fn a_hole_that_grazes_a_bore_is_no_tube_through_it() {
+fn a_crossed_bore_deletes_alike_where_a_mouth_runs_at_an_uneven_speed() {
+    // The bore's seam clear of the mouths, so each is one edge.
+    let along = [(Vec3::Z, Vec3::Y), (Vec3::X, Vec3::Y)];
+    let b = crossed_seams([-1.0, 20.0, 10.0], Vec3::X, 2.0, along);
+    let bore = walls(&b, 4.0);
+    let mouths: Vec<EdgeId> = b
+        .edges()
+        .filter(|e| {
+            let on = |r: f64| e.fins().any(|f| walls(&b, r).contains(&f.face));
+            on(4.0) && on(2.0)
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert_eq!(mouths.len(), 2, "one edge once round each");
+    for on in [&mouths[..1], &mouths[1..], &mouths[..]] {
+        let b = uneven(&b, on, 100.0);
+        assert_eq!(class(&b), Class::Solid);
+        let out = with_cx(|cx| delete_faces(&b, &bore, cx))
+            .unwrap_or_else(|e| panic!("{e}"))
+            .body;
+        assert_eq!(class(&out), Class::Solid);
+        assert_eq!((out.faces().count(), walls(&out, 2.0).len()), (7, 1));
+        assert!(rel(vol(&out), 48_000.0 - PI * 4.0 * 60.0) <= 1e-9);
+    }
+}
+
+/// A hole that only grazes the bore (r 2, its axis 3 off): the bore opens a window in its wall,
+/// which stays one face beside it, so no mouth goes round the hole. Deleted, the window closes.
+#[test]
+fn a_bore_a_hole_grazes_deletes_to_the_block_less_the_hole() {
     let b = crossed_by([-1.0, 23.0, 10.0], Vec3::X, 2.0);
-    let e = with_cx(|cx| delete_faces(&b, &walls(&b, 4.0), cx)).unwrap_err();
-    assert!(matches!(e, LocalError::Unsupported(_)), "{e:?}");
+    let out = with_cx(|cx| delete_faces(&b, &walls(&b, 4.0), cx))
+        .unwrap()
+        .body;
+    assert_eq!(class(&out), Class::Solid);
+    assert_eq!((out.faces().count(), walls(&out, 2.0).len()), (7, 1));
+    assert!(rel(vol(&out), 48_000.0 - PI * 4.0 * 60.0) <= 1e-9);
 }
