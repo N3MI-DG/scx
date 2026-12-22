@@ -142268,6 +142268,12 @@ measured from the cylinder's own origin, so one solid drawn two ways got two cor
 - tests: `spring_on/tests.rs` `a_cylinder_s_spring_does_not_follow_its_origin` (origins to 1e6 mm, the axis reversed, the ends
   swapped, ends at one height), `a_leaning_cylinder_s_spring_is_the_upright_one_s`, `a_cylinder_s_spring_shrinks_with_its_ends`;
   `curved_setback.rs` `a_set_back_corner_does_not_follow_its_cylinder_s_origin` (eleven drawings of one solid).
+- The volume of one rounded body moves with its pose: 1.54e-8 mm^3 for this corner turned rigidly to lean, over three times the
+  integrals' own stated errors (7.8e-10 and 3.7e-9) and the same at every accuracy asked. It is the measure, not the body: the
+  corner built leaning is the upright one turned, to 6e-12 mm and 6e-12 mm^3. The volume is a flux about a point, and faces that
+  meet within the resolution and record no accuracy are not closed onto their edges (`scx-mass` `closure.rs`), so what
+  passes between them counts by the point and the pose: about points 1000 mm apart the leaning body's volume moves 8.4e-6 mm^3,
+  about 8e-9 for each mm, and the unrounded disc's 6e-11. The estimate does not count it. The test measures both in one pose.
 - The case lab: `round`'s options take `setback: d` (every corner of three or more picked edges), and the new case
   `flat_disc_corner` reaches this code, which no lab case did (a run with the cylinder's spring made to fail turned no lab test
   red). `tests/ext.rs` `flat_disc_corner_is_one_body_however_it_is_drawn` holds the body to 1e-6 mm^3 over five drawings.
