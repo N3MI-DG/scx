@@ -33,10 +33,11 @@ scx-import-sc = { path = "../scx-import-sc" }
 scx-check = { path = "../scx-check" }
 # The bodies written for the viewer (scx-record's text record).
 scx-record = { path = "../scx-record" }
-# The pinned solidcore (commit bbb1e5b47b32590da6314fed0638de20104cebe2), as scx-pin-record
-# links it: a read-only worktree reached through the gitignored link `.scx-pin` at the
-# repository root (`cargo xtask link-pin`). Its application operations build the case, its
-# record crate writes the body's file, and its kernel names the fixes an application runs.
+# The pinned solidcore, as scx-pin-record links it: a read-only worktree reached through the
+# gitignored link `.scx-pin` at the repository root (`cargo xtask link-pin`). The commit is
+# the one `.github/actions/pin/action.yml` checks out. Its application operations build the
+# case, its record crate writes the body's file, and its kernel names the fixes an
+# application runs.
 solidcore = { path = "../../.scx-pin/solidcore/crates/solidcore" }
 solidcore-ops = { path = "../../.scx-pin/solidcore/crates/solidcore-ops" }
 solidcore-record = { path = "../../.scx-pin/solidcore/crates/solidcore-record" }

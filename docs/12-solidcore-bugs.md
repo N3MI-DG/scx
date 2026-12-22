@@ -1077,7 +1077,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - solidcore: builds a solid of 7 faces that its check passes, of volume 23450.619298297, which is the rounded block alone: the hook is gone. With the drop ending at z 21, above the top, it keeps the hook (23571.452460156, the closed form).
 - scx: refuses it as `Consumed` (a boss is not kept where its faces reach below the support's plane), and keeps the hook ending above the plane at the closed form (`crates/scx-blend/tests/keep_features.rs`, `a_hook_reaching_below_its_support_s_plane_is_refused_not_lost`, `an_overhanging_hook_is_kept_whole`).
 - Evidence: a run of the pin and research 88, "blend-session10 port slice 2 as built".
-- Seen: current pin (`303f928276`).
+- Seen: pin `303f928276`.
 
 ### `law-round-on-closed-rim-invalid`
 
@@ -1088,7 +1088,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - solidcore: builds a body of 4 faces and volume 8432.345644218 in all three cases, which its check does not pass (`check(CheckLevel::All)` not valid).
 - scx: the closed form to 1e-9, the feature kept (`crates/scx-blend/tests/keep_features.rs`, `features_in_a_rim_law_round_s_band_are_kept`).
 - Evidence: a run of the pin and research 88, "blend-session10 port slice 1 as built".
-- Seen: current pin (`303f928276`).
+- Seen: pin `303f928276`.
 
 ### `kept-hole-in-rim-band-loses-void`
 
@@ -1155,7 +1155,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - The current pin refuses with `Error::Status(1001)` after 43.6G instructions (a pin probe of `swept_volume`, research 88 "boolean29 port slice 1 as built").
 - scx (`scx_make::sweep_solid`, the turn route, row PF1560) builds it, `Class::Solid`, volume 1609.8818635 to 1e-7 of the truth (`scx-make sweep_turn_planes::the_creased_bar_turned_is_the_slice_truth`).
 
-Evidence: a pin probe at the current pin `303f928276`.
+Evidence: a pin probe at the pin `303f928276`.
 
 ### `ring-joined-on-its-seam-refused`
 
@@ -1164,7 +1164,7 @@ Evidence: a pin probe at the current pin `303f928276`.
 - The current pin refuses the union with `Error::Status(1001)` after 2.32G instructions (pin probe, op alone); the pin lists the case as known failing ("curve end at the singular contact, part 2").
 - scx builds it (PF3419): one solid, three faces, volume 4127166.2170418 to the float, Full check clean (`scx-difftest t_rig::rig_3437_ring_joined_on_its_seam_builds_the_closed_form`).
 
-Evidence: a pin probe at the current pin `ba1011fe0d`; research 88 "PF3419 seam-sliver-1 as built".
+Evidence: a pin probe at the pin `ba1011fe0d`; research 88 "PF3419 seam-sliver-1 as built".
 
 ### `sheet-sweep-mitre-past-line-end`
 
@@ -2192,7 +2192,7 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 
 - Input: the fillets case `21937-chamfer-slot-edge-tangent-chain-into-groove-round-1-2` call 2. A 1.2 chamfer runs along the slot wall's tangent chain (edges 29, 25 and 35). Edge 25 is the wall plane meeting an R1 convex round, and the chain's ball is 0.8817.
 - Truth: a section of the band is a ball touching both faces near the edge, continued along it. On edge 25 no ball of 0.8817 touches the wall plane and the round's cylinder near the edge. The ball's centre must lie 0.8817 inside the wall and within 0.1183 of the cylinder's axis, and that axis crosses the wall plane at the edge's end V. So the band has no section on edge 25 that cuts the part. Edges 29 and 35 keep material at every section.
-- solidcore (current pin ba1011fe0d, instrumented probe): states on edge 25 are `--------------------------CCCCCC`. The six "cut" sections are balls centred near (1.83, -10.48, 3.18), 0.8817 off the wall and 0.1183 off the axis but 3.3 to 3.6 from the edge's point, 2.6 down the axis: balls on the faces' far extensions, wholly outside the part. Its foreign-section guard (`leave_foreign_sections_unjudged`, T-4812) compares a cut only with kept sections on the same edge, and edge 25 has none, so the run stands. With edge 29 kept beyond, it refuses too large, fitting 0.9597791, a bisection on those far balls.
+- solidcore (pin ba1011fe0d, instrumented probe): states on edge 25 are `--------------------------CCCCCC`. The six "cut" sections are balls centred near (1.83, -10.48, 3.18), 0.8817 off the wall and 0.1183 off the axis but 3.3 to 3.6 from the edge's point, 2.6 down the axis: balls on the faces' far extensions, wholly outside the part. Its foreign-section guard (`leave_foreign_sections_unjudged`, T-4812) compares a cut only with kept sections on the same edge, and edge 25 has none, so the run stands. With edge 29 kept beyond, it refuses too large, fitting 0.9597791, a bisection on those far balls.
 - scx: the band check (`scx_blend` `band_cut`, row PF1258) judges a run with no kept section on its edge against the kept section of the chain's link across that end (reach about 1.25 on edge 29 here). These far balls are then not the band's, and nothing is judged a cut. scx's certified station solve does not find them anyway. The case goes on to the blend and is refused by name there (`blend_unrolled NotLine`, the crease roll over a curved edge). The pin's refusal kind and fit are not reproduced, on purpose (ruled 12-09).
 - Evidence: scx-blend `band_cut::tests::a_run_with_no_kept_section_is_judged_against_the_kept_link_across_the_chain`; fillets_count row `21937-chamfer-slot-edge-tangent-chain-into-groove-round-1-2#2`.
 - Seen: current pin.
@@ -2551,7 +2551,7 @@ Evidence: a probe of the current pin on the input above (12-06); `crates/scx-mak
 - Pin: at `c` 10.01 and 10.02 SMLib refuses the plain round as too large: the ball on the end lies within its 0.5 degree angle tolerance of the top's normal. The application layer (`fillet_removing`, SolidCraft's carry-a-blend-past-a-flat-face policy, KC-13) then carries the top on and cuts the full tangent round at x 30, leaving a lip about `e² / 2r` (about 5e-6) high. Its section is short of the rolled one by about `e² / 2` (10 e² mm3 over the 20 mm wall: 1e-3 at 10.01, 0.1 at 10.1). At `c` 12 (`e` 2) the pin rolls the ball on the end, so its answer jumps at about `e` 0.09, where the ball leaves the tolerance.
 - scx: rolls the ball on the end at every `e > 0` (90 degrees, `c` 10.01: 430.06151 added; 120 degrees: 323.15372), and matches the pin's `wall_round_on_the_tops_end` closed form to 1e-12 at `c` 12. The carry-on is SolidCraft policy and stays in SolidCraft (12-06 SWAP-ADAPTER ruling, PF1520); row `PF1798` closed by design (12-07).
 
-Evidence: the pin test above and its two closed forms (current pin, `303f928276`, `crates/kernel/src/blend.rs`); scx runs on the same bodies, and both closed forms re-derived independently (12-07).
+Evidence: the pin test above and its two closed forms (pin `303f928276`, `crates/kernel/src/blend.rs`); scx runs on the same bodies, and both closed forms re-derived independently (12-07).
 
 ### `pin-round-refuses-past-trace-domain`
 
@@ -2621,7 +2621,7 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 - Truth: the cut's top edge lies 1.4e-7 inside the panel, more than the resolution, so the difference is the panel less a 64 by 1.4e-7 strip: its outline has the notch's three sides, and its area is the panel's less 64 x 1.4e-7 (closed form).
 - solidcore: `planar_regions_boolean_with_history` (tolerance 1e-7) answers the panel unchanged, four sides, as if the two edges were one (how it reads them was not traced).
 - scx: builds the notched panel (PF2719; before it, refused `Undecided`, the cut's sides inside the panel being only 1.4e-7 long). The notch is what the input holds at the resolution asked for; an answer without it would raise the tolerance. A caller whose edges carry more error than the resolution it passes gets the slivers that error makes.
-- Seen: current pin (ba1011fe0d).
+- Seen: pin ba1011fe0d.
 
 ### `inside-round-fill-not-counted-breaks-through`
 
@@ -2631,7 +2631,7 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 - Truth: the outer round's arc (centre (25, 35) in (y, z)) runs over the hollow's corner, but the inside round's arc stays below it over the whole corner square for every wall from 1 to 3, so all the outer round would open lies in what the inside round adds, and the wall left is the crescent between the arcs, 2 thick where it meets the flat walls. Closed forms, `A = (1 - pi/4) 49`: (1) 39552 + 56 A - 343 (5/3 - pi/2) = 40107.983913061 (the two fills' union, less their common part in the corner cube); (2) 49152 - 5 A - 34.3 (5/6 - pi/4) = 49097.778373704 (the inside round runs to the oblique plane at each point of its section); (3) 39552 - 4 A = 39509.938040026, the pin's own closed form for the square hollow (`an_inside_round_holds_the_wall_an_outer_round_runs_over`).
 - solidcore: refuses all three `TooLarge { BreaksThrough }`, naming the outer round's own fit 4 + 2 sqrt2 (or 5.0028 for the turned hollow): it counts the inside round as fill only where it ends alone and square on both sides and runs beside the outer round's band, as its tests assert.
 - scx: builds all three, each within 1e-15 of its closed form (`crates/scx-difftest/tests/diff/t_fillets/oracles.rs`, `outer_and_inside_rounds_on_a_hollow_meet_their_closed_forms`; row PF1377, research 88 "blend-oracles-1 slice 1 as built").
-- Seen: current pin (ba1011fe0d). A refusal by solidcore is not a bug where it does not claim the input; this one is listed because scx answers differently on purpose.
+- Seen: pin ba1011fe0d. A refusal by solidcore is not a bug where it does not claim the input; this one is listed because scx answers differently on purpose.
 
 ### `crossing-bands-refused-ridge-valid`
 
@@ -2641,7 +2641,7 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 - Truth: each blend as it is alone, the part two of them would take taken once, so they meet at a ridge (the rounds' arcs cross 0.072 into the part): (1) the part less, on each end face, `L (1 - pi/4)` along its two loops (L = 107.6, the pin's own form for the radii that fit) less the overlap counted twice, 3839.912804287; (2) the ring less the outer chamfer by Pappus and the three mitred inner ones, plus the overlap at each corner (9.3e-7 each), 18732.785533400. The overlaps are quadratures split at every kink.
 - solidcore: refuses (1) `TooLarge { BandsOverlap }` and (2) `NoRoom`, as its tests assert.
 - scx: builds both, within 1e-15 of the truth (`oracles.rs`, `rounds_both_sides_of_the_thin_wall_meet_at_the_ridge_s_volume`, `ring_chamfers_crossing_at_the_corners_meet_the_ridge_s_volume`), under the 12-06 ruling (kept boss in a band: a valid body at the solid's closed form is SCX-BETTER where the pin refuses).
-- Seen: current pin (ba1011fe0d). A refusal by solidcore, listed because scx answers differently on purpose.
+- Seen: pin ba1011fe0d. A refusal by solidcore, listed because scx answers differently on purpose.
 - Also (row PF3011): #18563's part (the block cut by the sphere, `crates/scx-blend/tests/bands_past_end.rs`) drilled r 0.1 at (29, 15.6), its `x = 30` top edge rounded 1 and the drill's top rim 0.05 in one ask. The round's rail `x = 29` runs through the drill past the edge's end and crosses the rim's rail. Truth: the two single rounds' intersection, 59819.533745902001 (the part and the round alone from the pin's #18563 closed form less the drill, the rim alone by Pappus, what both take off, 4.400877e-5, by quadrature). solidcore: `NoRoom` (probe at ba1011fe0d; it builds each alone at scx's volumes, 59819.534076637217 and 59826.190379379877). scx: builds it Full-clean in either order, 59819.533745902016 (`a_rim_whose_rail_crosses_a_rounds_rail_past_its_edges_end_is_crease_trimmed`). A rolling ball on the round's cylinder would take 4.103018e-4 off the round alone (59819.533666335), where the ridge takes 3.307e-4; the ridge is this entry's answer, as for the other inputs.
 - Also (row PF3120): the same part with the rim and the round asked where the round's rail only crosses the rim's rail or touches the drill (r 0.9 with the drill at x = 29, r 1 at x = 28.9, r 0.85 at 29, both drill places y 15.6 and 15.3). solidcore: `NoRoom` in both orders (probe at ba1011fe0d; each round alone builds). scx: builds the two single rounds' intersection, Full clean, within 1e-11 of a quadrature truth (`a_rim_whose_rail_crosses_a_rounds_rail_builds_whether_or_not_the_rail_runs_through_the_drill`); before the row scx refused these too (`BandsCross`). The #21345 roof with a cap 4 wide at R3 and R4 likewise (the pin `BandsOverlap`): the mitred body, at its closed form (`roof_cap.rs`).
 
