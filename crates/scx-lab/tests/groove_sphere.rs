@@ -140,3 +140,31 @@ fn after_rim_chamfer_0_1_keeps_todays_volume_until_pf1992() {
         m.volume
     );
 }
+
+/// The lower rim chamfered 1 with the sphere in the groove (PF6575): the body and its volume.
+fn lower_rim_chamfer() -> f64 {
+    let (m, _) = build(&[("blend", text("chamfer")), ("rim_side", text("lower"))]);
+    assert!(m.unmet.is_empty() && m.outcome.rank >= 3, "{m:?}");
+    m.volume.map_or(f64::NAN, |(v, _)| v)
+}
+
+/// Temporary, until PF1992: each flat arc keeps the offsets of its geometric middle's wedge, so
+/// the lower rim's chamfer removes 28.33373 (half of both rims' 56.66746), 1.318 short of the
+/// truth below. The points' allowance (1e-4 relative, 0.65 here) cannot tell a change from it.
+/// Delete this test when PF1992 lands; the truth test then runs.
+#[test]
+fn the_lower_rim_chamfer_keeps_todays_volume_until_pf1992() {
+    let (v, today) = (lower_rim_chamfer(), 6_517.344_092);
+    assert!((v - today).abs() < 1e-3, "{v}, not {today}");
+}
+
+/// Ruling D59 at every station, the arcs mitred: 29.65170 removed from 6545.677824. Two
+/// derivations free of either kernel: sections square to the edge swept along it (PF5934, both
+/// rims 59.30340), and the chamfer as a height field over the torus, integrated in polar
+/// coordinates (29.64993, 29.65192, 29.65172, 29.65165 at 12, 24, 48 and 72 panels).
+#[test]
+#[ignore = "PF1992: an open chain's chamfer keeps its one-station offsets until it is held from the edge"]
+fn the_lower_rim_chamfer_holds_its_distance_at_every_station() {
+    let (v, truth) = (lower_rim_chamfer(), 6_516.026_124);
+    assert!((v - truth).abs() < 2e-4, "{v}, not {truth}");
+}

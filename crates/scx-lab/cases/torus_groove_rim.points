@@ -1,5 +1,5 @@
 points 1
-pin 784a872481
+pin 54472e42f5
 
 point unblended
   note The groove, no blend.
@@ -367,3 +367,87 @@ point junction_chamfer_1_006
   param seam 0.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":7,"outcome":"BlendFailed","rank":0,"volume":null}
   expect match
+
+point lower_rim_chamfer
+  note The lower rim chamfered 1 with the sphere in the groove (PF6575). truth=6516.026124 tol=2e-4 (D59 held at every station, the arcs mitred; derived twice). One station per flat arc: scx 1.318 over, the pin 1.734 over: docs/12 equal-chamfer-distance-held-at-one-station.
+  row PF1992
+  mode sample
+  param blend chamfer
+  param jblend none
+  param junction upper
+  param nurbs off
+  param order after
+  param overflow default
+  param rc 11.0
+  param rim_side lower
+  param rims both
+  param rj 1.0
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":2114.872702403347,"edges":81,"faces":30,"outcome":"valid","rank":4,"vertices":53,"volume":6517.7597205752545}
+  expect known
+  scx {"area":2114.6952729706577,"edges":81,"faces":30,"outcome":"warned","rank":3,"vertices":53,"volume":6517.3440918946935}
+
+point lower_rim_chamfer_nurbs
+  note NURBS twin of lower_rim_chamfer: The lower rim chamfered 1 with the sphere in the groove (PF6575). truth=6516.026124 tol=2e-4 (D59 held at every station, the arcs mitred; derived twice). One station per flat arc: scx 1.318 over, the pin 1.734 over: docs/12 equal-chamfer-distance-held-at-one-station.
+  row PF1992
+  mode sample
+  param blend chamfer
+  param jblend none
+  param junction upper
+  param nurbs on
+  param order after
+  param overflow default
+  param rc 11.0
+  param rim_side lower
+  param rims both
+  param rj 1.0
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":2116.344298666489,"edges":81,"faces":30,"outcome":"valid","rank":4,"vertices":53,"volume":6520.610821093214}
+  expect known
+  scx {"area":2114.695285650308,"edges":81,"faces":30,"outcome":"warned","rank":3,"vertices":53,"volume":6517.344090977281}
+  twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=analytic
+  equivalence required the arcs on the cylinder alone have a derived volume, which the analytic run keeps
+
+point lower_rim_cylinder_chamfer
+  note Only the lower rim's arcs on the cylinder chamfered 1 (PF6575), a constant wedge. truth=6528.773426 tol=1e-4 (D59): 6545.677824 less 16.904398, the meridian section turned through 2 pi - 8 acos(10/rho) (Simpson, 64 to 1024 steps within 2e-7). The pin's chord removes 0.0303 more.
+  mode sample
+  param blend chamfer
+  param jblend none
+  param junction upper
+  param nurbs off
+  param order after
+  param overflow default
+  param rc 11.0
+  param rim_side lower
+  param rims cylinder
+  param rj 1.0
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":2122.486246897539,"edges":67,"faces":25,"outcome":"valid","rank":4,"vertices":44,"volume":6528.743101923929}
+  expect truth 6528.773426 tol 0.0001 bug chamfer-section-chord-setback
+
+point lower_rim_cylinder_chamfer_nurbs
+  note NURBS twin of lower_rim_cylinder_chamfer: Only the lower rim's arcs on the cylinder chamfered 1 (PF6575), a constant wedge. truth=6528.773426 tol=1e-4 (D59): 6545.677824 less 16.904398, the meridian section turned through 2 pi - 8 acos(10/rho) (Simpson, 64 to 1024 steps within 2e-7).
+  mode sample
+  param blend chamfer
+  param jblend none
+  param junction upper
+  param nurbs on
+  param order after
+  param overflow default
+  param rc 11.0
+  param rim_side lower
+  param rims cylinder
+  param rj 1.0
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":2125.472992758227,"edges":67,"faces":25,"outcome":"valid","rank":4,"vertices":44,"volume":6533.184223752971}
+  expect truth 6528.773426 tol 0.0001 bug pin-chamfer-volume-changes-over-nurbs
+  twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=analytic
+  equivalence required the arcs on the cylinder alone have a derived volume, which the analytic run keeps
