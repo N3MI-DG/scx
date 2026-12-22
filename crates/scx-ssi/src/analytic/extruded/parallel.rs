@@ -138,9 +138,13 @@ pub(super) fn parallel(
                     // extreme height beside it (PF5027: a spline wall leaving the plane's
                     // side at a tangent, the plane 5e-10 inside it, crosses it 7e-5 on).
                     // Crossed more than once, or not proved once, the general method's.
-                    if let Some(t) = crossed(sweep, (n, p0), &height, [e.min(), e.max()])? {
-                        sols.push(t);
-                        continue;
+                    match crossed(sweep, (n, p0), &height, [e.min(), e.max()]) {
+                        Crossed::Once(t) => {
+                            sols.push(t);
+                            continue;
+                        }
+                        Crossed::Unproved => return None,
+                        Crossed::SameSide => {}
                     }
                     // A touch: where the height is extreme (the tangent square to `n`).
                     let flat = curve
@@ -306,16 +310,26 @@ pub(super) fn parallel(
     })
 }
 
+/// How a stretch of the generator within the tolerance of the plane passes it ([`crossed`]).
+enum Crossed {
+    /// Its ends stand on one side of the plane, or one is on it to the points' rounding.
+    SameSide,
+    /// Its ends stand on opposite sides, and it crosses once, here.
+    Once(f64),
+    /// Its ends stand on opposite sides, and a single crossing is not proved.
+    Unproved,
+}
+
 /// Where the generator of `sweep` crosses the plane `(n, p0)` between `a` and `b`, found by
-/// bisection: `Some(None)` unless its heights there have opposite signs, each past the
-/// rounding of the points. `None` where they have and the crossing is not proved the only
-/// one ([`crosses_at_most_once`]): any odd number has the same signs at the ends.
+/// bisection, where its heights there have opposite signs, each past the rounding of the
+/// points, and the crossing is proved the only one ([`crosses_at_most_once`]): any odd
+/// number has the same signs at the ends.
 fn crossed(
     sweep: &Sweep<'_>,
     (n, p0): (Vec3, Point3),
     height: &impl Fn(f64) -> f64,
     [a, b]: [f64; 2],
-) -> Option<Option<f64>> {
+) -> Crossed {
     let c = sweep.generator;
     let size = c
         .points()
@@ -324,20 +338,20 @@ fn crossed(
         .fold(0.0_f64, |m, x| m.max(x.abs()));
     let clear = |t: f64| Some(height(t)).filter(|h| h.abs() > rounding_of_copies(size).mm());
     let (Some(ha), Some(hb)) = (clear(a), clear(b)) else {
-        return Some(None);
+        return Crossed::SameSide;
     };
     let above = ha > 0.0;
     if (hb > 0.0) == above {
-        return Some(None);
+        return Crossed::SameSide;
     }
     if !crosses_at_most_once(sweep, n, p0, [a, b]) {
-        return None;
+        return Crossed::Unproved;
     }
     let (mut lo, mut hi) = (a, b);
     loop {
         let m = 0.5 * (lo + hi);
         if m <= lo || m >= hi {
-            return Some(Some(m));
+            return Crossed::Once(m);
         }
         if (height(m) > 0.0) == above {
             lo = m;

@@ -679,16 +679,16 @@ fn a_wall_flat_at_its_end_is_crossed_where_it_meets_the_plane() {
     }
 }
 
-/// A wall that weaves through the plane inside its tolerance (PF5027): `y = (x - a)(x - 2a)
-/// (x - 3a)` over `[0, 1]`, `a = 1e-3`, swept along `z`, against `y = 0`. Its ends stand on
-/// opposite sides, as a single crossing's do, but it crosses three times, 1e-3 apart and
-/// within 1e-8 of the plane between: no one directrix stands for them, so the pair is the
-/// general method's.
+/// A wall that weaves through the plane inside its tolerance (PF5027): `y = (x - c)^3 -
+/// a^2 (x - c)`, `a = 2e-4`, over `[0, 1]`, swept along `z`, against `y = 0`. It crosses at
+/// `c - a`, `c` and `c + a`, no farther than 3.1e-12 from the plane between, so all three lie in one stretch
+/// within the tolerance. Its ends stand on opposite sides, as a single crossing's do, but no
+/// one directrix stands for three 2e-4 apart: the pair is the general method's.
 #[test]
 fn a_wall_crossing_the_plane_three_times_inside_its_tolerance_is_no_single_crossing() {
-    let a = 1e-3;
+    let (a, c) = (2e-4, 257.0 / 1024.0);
     // the cubic's coefficients in x, then its Bezier heights
-    let k = [-6.0 * a * a * a, 11.0 * a * a, -6.0 * a, 1.0];
+    let k = [a * a * c - c * c * c, 3.0 * c * c - a * a, -3.0 * c, 1.0];
     let y = [
         k[0],
         k[0] + k[1] / 3.0,
