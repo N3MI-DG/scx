@@ -1219,7 +1219,9 @@ impl Revolution {
             })
         };
         let place = |p: Point3| Point3::from_array(to(p - self.origin).to_array());
-        let sum = |a: [f64; 3], b: [f64; 3], k: f64| [0, 1, 2].map(|i| a[i] + k * b[i]);
+        let sum = |[a0, a1, a2]: [f64; 3], [b0, b1, b2]: [f64; 3], k: f64| {
+            [a0 + k * b0, a1 + k * b1, a2 + k * b2]
+        };
         let (local, most) = match self.profile.generator() {
             Generator::Line { origin, direction } => {
                 let t = self.range().min().abs().max(self.range().max().abs());
@@ -1242,9 +1244,9 @@ impl Revolution {
             Generator::Nurbs(n) => {
                 let points: Vec<Point3> =
                     n.points().iter().map(|&p| Point3::from_array(p)).collect();
-                let most = points.iter().fold([0.0_f64; 3], |m, &p| {
-                    let s = size(p - self.origin);
-                    [0, 1, 2].map(|i| m[i].max(s[i]))
+                let most = points.iter().fold([0.0_f64; 3], |[m0, m1, m2], &p| {
+                    let [s0, s1, s2] = size(p - self.origin);
+                    [m0.max(s0), m1.max(s1), m2.max(s2)]
                 });
                 let c = NurbsCurve::new(
                     KnotVector::new(n.degree(), n.knots().to_vec()).ok()?,
