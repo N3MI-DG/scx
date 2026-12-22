@@ -156,8 +156,7 @@ point round_dip_3e5_nurbs
   expect match
 
 point flat_touch
-  note The round sheet touches the flat along a line: nothing passes through, so nothing is to be cut and the answer is a refusal; the cut made keeps a side.
-  row PF6582
+  note The round sheet touches the flat along a line: nothing passes through, so nothing is to be cut and the answer is a refusal; the pin cuts and keeps a side.
   mode sample
   param dip 0.0
   param keep side
@@ -165,12 +164,11 @@ point flat_touch
   param op trim
   param sheet flat
   pin {"area":79.99999999999999,"edges":4,"faces":1,"outcome":"valid","rank":4,"vertices":4,"volume":0.0}
-  expect known
-  scx {"area":80.0,"edges":4,"faces":1,"outcome":"clean","rank":4,"vertices":4,"volume":0.0}
+  expect refused refused trim_only_touches at 2 bug trim-cuts-at-a-touch
 
 point flat_touch_nurbs
-  note NURBS twin of flat_touch: The round sheet touches the flat along a line: nothing passes through, so nothing is to be cut and the answer is a refusal; the cut made keeps a side.
-  row PF6582
+  note NURBS twin of flat_touch: The round sheet touches the flat along a line: nothing passes through, so nothing is to be cut and the answer is a refusal; the pin cuts and keeps a side.
+  row PF6666
   mode sample
   param dip 0.0
   param keep side
@@ -179,11 +177,10 @@ point flat_touch_nurbs
   param sheet flat
   pin {"area":79.99999999999997,"edges":4,"faces":1,"outcome":"valid","rank":4,"vertices":4,"volume":0.0}
   expect known
-  scx {"area":80.00000000000007,"edges":4,"faces":1,"outcome":"clean","rank":4,"vertices":4,"volume":0.0}
+  scx {"area":null,"kind":"unsupported","name":"touch_depth","node":2,"outcome":"touch_depth","rank":0,"volume":null}
 
 point flat_touch_split
-  note As flat_touch, by the split: nothing passes through, so nothing is to be cut and the answer is a refusal; the cut made keeps a side.
-  row PF6582
+  note As flat_touch, by the split: nothing passes through, so nothing is to be cut and the answer is a refusal; the pin cuts and keeps a side.
   mode sample
   param dip 0.0
   param keep side
@@ -191,12 +188,11 @@ point flat_touch_split
   param op split
   param sheet flat
   pin {"area":79.99999999999999,"edges":4,"faces":1,"outcome":"valid","rank":4,"vertices":4,"volume":0.0}
-  expect known
-  scx {"area":80.0,"edges":4,"faces":1,"outcome":"clean","rank":4,"vertices":4,"volume":0.0}
+  expect refused refused trim_only_touches at 2 bug trim-cuts-at-a-touch
 
 point flat_touch_split_nurbs
-  note NURBS twin of flat_touch_split: As flat_touch, by the split: nothing passes through, so nothing is to be cut and the answer is a refusal; the cut made keeps a side.
-  row PF6582
+  note NURBS twin of flat_touch_split: As flat_touch, by the split: nothing passes through, so nothing is to be cut and the answer is a refusal; the pin cuts and keeps a side.
+  row PF6666
   mode sample
   param dip 0.0
   param keep side
@@ -205,11 +201,10 @@ point flat_touch_split_nurbs
   param sheet flat
   pin {"area":79.99999999999997,"edges":4,"faces":1,"outcome":"valid","rank":4,"vertices":4,"volume":0.0}
   expect known
-  scx {"area":80.00000000000007,"edges":4,"faces":1,"outcome":"clean","rank":4,"vertices":4,"volume":0.0}
+  scx {"area":null,"kind":"unsupported","name":"touch_depth","node":2,"outcome":"touch_depth","rank":0,"volume":null}
 
 point round_touch
-  note The round sheet touched by the flat along a line: nothing passes through, so nothing is to be cut and the answer is a refusal; the cut made keeps a side.
-  row PF6582
+  note The round sheet touched by the flat along a line: nothing passes through, so nothing is to be cut and the answer is a refusal; the pin cuts and keeps a side.
   mode sample
   param dip 0.0
   param keep side
@@ -217,12 +212,11 @@ point round_touch
   param op trim
   param sheet round
   pin {"area":52.35987755982987,"edges":4,"faces":1,"outcome":"valid","rank":4,"vertices":4,"volume":0.0}
-  expect known
-  scx {"area":52.35987755982989,"edges":4,"faces":1,"outcome":"clean","rank":4,"vertices":4,"volume":0.0}
+  expect refused refused trim_only_touches at 2 bug trim-cuts-at-a-touch
 
 point round_touch_nurbs
-  note NURBS twin of round_touch: The round sheet touched by the flat along a line: nothing passes through, so nothing is to be cut and the answer is a refusal; the cut made keeps a side.
-  row PF6582
+  note NURBS twin of round_touch: The round sheet touched by the flat along a line: nothing passes through, so nothing is to be cut and the answer is a refusal; the pin cuts and keeps a side.
+  row PF6666
   mode sample
   param dip 0.0
   param keep side
@@ -231,11 +225,10 @@ point round_touch_nurbs
   param sheet round
   pin {"area":52.35987755982987,"edges":4,"faces":1,"outcome":"valid","rank":4,"vertices":4,"volume":0.0}
   expect known
-  scx {"area":52.35987755982996,"edges":4,"faces":1,"outcome":"clean","rank":4,"vertices":4,"volume":0.0}
+  scx {"area":null,"kind":"unsupported","name":"touch_depth","node":2,"outcome":"touch_depth","rank":0,"volume":null}
 
 point round_dip_9e6
-  note The round sheet 9e-6 past the flat, within the coincidence: one place with a touch, nothing passes through, so nothing is to be cut and the answer is a refusal; the cut made keeps a side.
-  row PF6582
+  note The round sheet 9e-6 past the flat, within the coincidence: one place with a touch, nothing passes through, so nothing is to be cut and the answer is a refusal; the pin cuts and keeps a side.
   mode sample
   param dip 9e-6
   param keep side
@@ -243,12 +236,11 @@ point round_dip_9e6
   param op trim
   param sheet round
   pin {"area":52.407311731848566,"edges":4,"faces":1,"outcome":"valid","rank":4,"vertices":4,"volume":0.0}
-  expect known
-  scx {"area":52.35987755982989,"edges":4,"faces":1,"outcome":"clean","rank":4,"vertices":4,"volume":0.0}
+  expect refused refused trim_only_touches at 2 bug trim-cuts-at-a-touch
 
 point round_dip_9e6_nurbs
-  note NURBS twin of round_dip_9e6: The round sheet 9e-6 past the flat, within the coincidence: one place with a touch, nothing passes through, so nothing is to be cut and the answer is a refusal; the cut made keeps a side.
-  row PF6582
+  note NURBS twin of round_dip_9e6: The round sheet 9e-6 past the flat, within the coincidence: one place with a touch, nothing passes through, so nothing is to be cut and the answer is a refusal; the pin cuts and keeps a side.
+  row PF6666
   mode sample
   param dip 9e-6
   param keep side
@@ -257,11 +249,10 @@ point round_dip_9e6_nurbs
   param sheet round
   pin {"area":52.26500921578592,"edges":4,"faces":1,"outcome":"valid","rank":4,"vertices":4,"volume":0.0}
   expect known
-  scx {"area":52.35987755982996,"edges":4,"faces":1,"outcome":"clean","rank":4,"vertices":4,"volume":0.0}
+  scx {"area":null,"kind":"unsupported","name":"touch_depth","node":2,"outcome":"touch_depth","rank":0,"volume":null}
 
 point flat_dip_9e6
-  note Dips 9e-6, within the coincidence (1e-5): one place with a touch, nothing passes through, so nothing is to be cut and the answer is a refusal; the cut made keeps a side.
-  row PF6582
+  note Dips 9e-6, within the coincidence (1e-5): one place with a touch, nothing passes through, so nothing is to be cut and the answer is a refusal; the pin cuts and keeps a side.
   mode sample
   param dip 9e-6
   param keep side
@@ -269,12 +260,11 @@ point flat_dip_9e6
   param op trim
   param sheet flat
   pin {"area":80.0,"edges":4,"faces":1,"outcome":"valid","rank":4,"vertices":4,"volume":0.0}
-  expect known
-  scx {"area":80.0,"edges":4,"faces":1,"outcome":"clean","rank":4,"vertices":4,"volume":0.0}
+  expect refused refused trim_only_touches at 2 bug trim-cuts-at-a-touch
 
 point flat_dip_9e6_nurbs
-  note NURBS twin of flat_dip_9e6: Dips 9e-6, within the coincidence (1e-5): one place with a touch, nothing passes through, so nothing is to be cut and the answer is a refusal; the cut made keeps a side.
-  row PF6582
+  note NURBS twin of flat_dip_9e6: Dips 9e-6, within the coincidence (1e-5): one place with a touch, nothing passes through, so nothing is to be cut and the answer is a refusal; the pin cuts and keeps a side.
+  row PF6666
   mode sample
   param dip 9e-6
   param keep side
@@ -283,6 +273,6 @@ point flat_dip_9e6_nurbs
   param sheet flat
   pin {"area":79.90513171288369,"edges":4,"faces":1,"outcome":"valid","rank":4,"vertices":4,"volume":0.0}
   expect known
-  scx {"area":80.00000000000007,"edges":4,"faces":1,"outcome":"clean","rank":4,"vertices":4,"volume":0.0}
+  scx {"area":null,"kind":"unsupported","name":"touch_depth","node":2,"outcome":"touch_depth","rank":0,"volume":null}
   twin pin PF6582 undecided-shape right=undecided
   equivalence required Nothing is to be cut on either: both are to refuse. The pin cuts at 80 off and at 79.905 on, two lines 9.5e-3 apart within the dip.

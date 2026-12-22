@@ -143514,6 +143514,7 @@ intersectors and both orders, finds two curves, 0.390588 long at 0.05 and 0.7893
 - Lab: `all_in` and `mixed` (all six edges) pass this end and refuse at the six-edge vertex now (`blend_setback_fill`, row PF6121).
 - Tests: `wing_cap.rs`, the closed form in both proof modes, on planes and on their NURBS twin.
 - sampled: none. retries: none. slow-downs: none known; the change adds two edge reads at a crowded end.
+
 ## PF6253 as built, slice 1 (2026-12-22): a cylinder's seam between the two lines its wall crosses another in
 
 Two parallel cylinders sunk a hair into each other cross in two lines, and between them each wall stands within the
@@ -144903,3 +144904,45 @@ every face its NURBS image, geometry promotion disabled. scx refused `RibNeedsGe
   vertex, split (square, or refused `Crowded`); the same wall over a fan of planes (refused, the pin builds).
 - pin-shape: none. sampled: none new. retries: none. slow-downs: at an end with four or more other edges between two cliffs, one of its end
   faces curved, one face-holds-edge check; with three other edges that check is now made once, not each time the end is read.
+
+
+
+
+## PF6582 as built (2026-12-22)
+
+A tool that only touches a sheet does not cut it, in `trim`, `trim_by` and `split_sheet` (beyond
+the pin, docs/12 `trim-cuts-at-a-touch`).
+
+- `trim::cut_regions` takes the sections once (`split_faces::cuts_of`), imprints them and asks
+  `grazing::crossing` which of the tool's faces pass through at each. Where none does anywhere:
+  `TrimRefusal::OnlyTouches`, the target untouched. Where some lines go, the rest are imprinted
+  afresh (`split_faces::imprinted`), so no edge or face split of a touch is left; a crossing a touch
+  ended on is one line again (`rejoin`), and a line one face crosses at and another touches along
+  names the first alone. A cut that parted nothing stays `DoesNotCut`. `split_faces` itself is
+  unchanged: an imprint.
+- `grazing` judges each cut against its own tool face, never the tool's nearest: two walls of one
+  tool 3.5 coincidences apart are two cuts. The tool goes on past that face only over its joins, the
+  faces turned to agree. The target is walked away from the cut on both sides until it stands past
+  the coincidence (`coincident` of the resolution and the two faces' accuracies, and the
+  coordinates' rounding) from that patch. Opposite sides: a cut. One side: a touch or a dip, once it
+  is proved that nothing beside it is past the coincidence on the other side; a point seen deeper
+  makes it a cut. The walk goes from face to face only over the edge it comes to, found where the
+  plane across the cut meets the face's edges (`seam::plane_crossings_at`), bending with the target
+  there. At a free edge it ends: a leaf of the target past the rim, in another shell or folded back
+  in the same one, is not where the target goes on. An edge of three faces, a corner whose edges lead
+  to different faces, or an unproved crossing leaves the way on untold: no answer is read from that
+  walk, and `TouchDepth` where none of the three places along the cut tells. A walk that ends at the
+  target's rim within the coincidence did not come back, so
+  there the side of the end strip decides, and a shallow crossing beside the rim cuts.
+- The proof halves uv boxes and encloses each one's distance from a plane, cylinder, cone, sphere or
+  torus to second order (`heights`), widened by what the rounded directions are from orthonormal;
+  none about an axis or centre, or on a cone's far half.
+- `BooleanUnsupported::TouchDepth`, with a point of the line, where neither shows: a NURBS or
+  procedural tool on a NURBS or procedural target.
+- `trim_to` is `trim_by` for a target that runs up to the tool: an extension (`scx_surfacing`
+  `law_up_to`) stops where it first comes to its target, so there a touch is still an end, as in
+  the pin.
+- A tool's open edge lying in the target stays a cut (PF5167). A fold is read on both its faces.
+- A cut along one of the target's own joins makes no new edge and is no cut, as before.
+- `// perf:` a few feet a cut on every trim and split; a second stage 5 where a touch goes and a
+  crossing stays.
