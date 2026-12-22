@@ -36,14 +36,15 @@
 use std::collections::BTreeSet;
 
 use scx_brep::{
-    Brep, FaceId,
+    Brep, Entity, FaceId, Origin, Origins,
     op::{Cx, Done},
 };
 use scx_local::{LocalRefusal, Motion, Moved, ReplaceRefusal};
-use scx_num::{math::Affine, vector3d::Vec3};
+use scx_num::{math::Affine, units::Length, vector3d::Vec3};
 use scx_surface::Surface;
 
 use crate::OffsetError;
+use crate::breakthrough::Read;
 
 mod end;
 mod feature;
@@ -570,7 +571,7 @@ fn construct(
         return Ok(include(own(made), prior));
     }
     let prior = remaining.used();
-    stage(
+    let mut made = stage(
         cx,
         &mut remaining,
         |cx| {
@@ -581,8 +582,39 @@ fn construct(
             .map_err(OffsetError::Local)
         },
         |d| Some(&d.report),
-    )
-    .map(|made| include(made, prior))
+    )?;
+    // The local edit keeps the topology it is given, so a moved face can pass through a face
+    // it shares no edge with (row PF6377: a chamfer moved past the rim of a spherical recess
+    // cuts the recess behind it). A level move into the material is read for that first, as
+    // the pin reads its stitched body, and opened by winding number where it does
+    // (`crate::breakthrough`). What the edit changed is then gated (the pin's
+    // `refuse_unsound`), and the gate's refusal is final.
+    let edited = remaining.used();
+    let mut clear = BTreeSet::new();
+    if let Some(asks) = levels(body, faces, request) {
+        match cx.metered(&mut remaining, |cx| {
+            crate::breakthrough::read(body, &asks, &made, cx)
+        })? {
+            Read::Clear(pairs) => clear = pairs,
+            Read::Through(through) => {
+                // The searches that declined, the local edit and the reading are spent beside
+                // the route's own report.
+                let prior = remaining.used();
+                let opened = stage(
+                    cx,
+                    &mut remaining,
+                    |cx| crate::breakthrough::opened(body, &asks, through, cx),
+                    |d| Some(&d.report),
+                )?;
+                return Ok(include(followed(opened.kind()), prior));
+            }
+        }
+    }
+    cx.metered(&mut remaining, |cx| {
+        crate::join::gate_since(body, &mut made.body, &clear, cx)
+    })?;
+    let gate = remaining.used() - edited;
+    Ok(include(made, prior + gate))
 }
 
 /// Replacement faces already name their original supports. The tool
@@ -659,6 +691,59 @@ fn parallel_target(b: &Brep, source: &Surface, target: &Surface, shift: Vec3) ->
     })
 }
 
+/// The winding route names a moved face an offset of the old one, as a shell's faces are. A
+/// direct edit moves the face itself: `changes.faces.kept(old)` follows it.
+fn followed(mut made: Done<Moved>) -> Done<Moved> {
+    let own = |os: &mut Origins| {
+        if os.iter().any(|o| matches!(o, Origin::Offset(_))) {
+            let list = os.iter().map(|&o| match o {
+                Origin::Offset(Entity::Face(f)) => Origin::Face(f),
+                Origin::Offset(Entity::Edge(e)) => Origin::Edge(e),
+                Origin::Offset(Entity::Vertex(v)) => Origin::Vertex(v),
+                o => o,
+            });
+            *os = Origins::new(list.collect());
+        }
+    };
+    let changes = &mut made.changes;
+    for (_, os) in &mut changes.faces.created {
+        own(os);
+    }
+    for (_, os) in &mut changes.edges.created {
+        own(os);
+    }
+    for (_, os) in &mut changes.vertices.created {
+        own(os);
+    }
+    made
+}
+
+/// The request as offsets along the faces' outward normals, or `None` where it is not one: an
+/// offset itself, or planes translated or given parallel supports.
+fn levels(b: &Brep, faces: &[FaceId], request: Request<'_>) -> Option<Vec<(FaceId, Length)>> {
+    let plane = |id| crate::thin::outward_plane(b.face(id)?);
+    match request {
+        Request::Motion(Motion::Offset(d)) => Some(faces.iter().map(|&f| (f, d)).collect()),
+        Request::Motion(Motion::Translate(v)) => faces
+            .iter()
+            .map(|&f| Some((f, Length::from_mm(plane(f)?.1.dot(v)))))
+            .collect(),
+        Request::Motion(_) => None,
+        Request::Supports(with) => with
+            .iter()
+            .map(|(f, new)| {
+                let (at, n) = plane(*f)?;
+                let Surface::Plane(to) = new else {
+                    return None;
+                };
+                let d = n.dot(to.frame().origin() - at);
+                parallel_target(b, b.face(*f)?.surface(), new, n * d)
+                    .then_some((*f, Length::from_mm(d)))
+            })
+            .collect(),
+    }
+}
+
 fn topology(faces: &[FaceId]) -> OffsetError {
     OffsetError::Unsupported(crate::OffsetUnsupported::TopologyChanges {
         faces: faces.to_vec(),
@@ -685,7 +770,7 @@ mod post;
 
 /// Inspect the report before evaluate replaces it with the scratch delta.
 #[test]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::panic)]
 fn a_declined_strip_is_charged_before_the_local_edit() {
     use scx_brep::{Document, op::PlainCx};
     use scx_num::units::Length;
@@ -726,8 +811,22 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
     // the local edit fits, even one unit below the combined spend.
     let only = total - 1;
     let mut alone = PlainCx::with_budget(only);
-    let local = scx_local::move_faces(&cut, &[id], small, &mut alone.cx(&doc)).unwrap();
-    assert_eq!(report, &local.report.plus_work(prior));
+    let mut local = scx_local::move_faces(&cut, &[id], small, &mut alone.cx(&doc)).unwrap();
+    // The gate on what the edit touched is charged after it (row PF6377).
+    let mut gate = PlainCx::new();
+    let read = crate::breakthrough::read(
+        &cut,
+        &levels(&cut, &[id], request).unwrap(),
+        &local,
+        &mut gate.cx(&doc),
+    )
+    .unwrap();
+    let Read::Clear(clear) = read else {
+        panic!("the small move breaks through nothing");
+    };
+    crate::join::gate_since(&cut, &mut local.body, &clear, &mut gate.cx(&doc)).unwrap();
+    assert!(gate.charged() > 0);
+    assert_eq!(report, &local.report.plus_work(prior + gate.charged()));
     let mut tight = PlainCx::with_budget(only);
     assert!(matches!(
         bare(&cut, &[id], request, &mut tight.cx(&doc)),

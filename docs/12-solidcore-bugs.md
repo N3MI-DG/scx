@@ -6200,3 +6200,11 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 784a872481): `Geom2::Arc` from 30 to 30 in 2-D (`whole_turns`: "equal angles are not a turn"), two half circles in 3-D. An `ARC` from 360 to 0 is a circle in 2-D and nothing at all in 3-D; that one is a whole turn as written.
 - scx (PF6537, PF5077): no length in both, reported as skipped (`SkipReason::Degenerate`, `NoArc::Degenerate`), so is 0 to 1e-11; 360 to 0 is a circle in both, its angles being a turn apart as written. Two results of the rule: 179.9999999999 to 180.0000000001 is skipped, where the pin's own 2-D test (`sketch_import_reads_a_whole_turn_arc_as_its_circle`, ported with this answer changed) keeps an arc 5e-12 long; 359.9999999999 to 0.0000000001 is as short and stays an arc, its angles being written far apart. `crates/scx-dxf/tests/entities.rs` `an_arc_of_equal_angles_is_skipped_as_no_length`, `an_arc_of_a_whole_turn_is_its_circle`.
 - Row: none. Seen: pin 784a872481.
+### `chamfer-offset-grazing-ball-recess-refused`
+
+**solidcore refuses two thin bands of a chamfer's inward offset where it grazes the rim of a ball recess. scx builds the closed form in both.**
+- Input: block 21 x 23.5 x 20 at (-10.5, -11.75, -10) less the ball of radius 3 at (8, 7, -2), the vertical edge at (10.5, 11.75) chamfered 1, then the chamfer face offset by `d`. The moved plane reaches the recess circle on x = 10.5 at `d` = -1.4790465.
+- Truth: the block less the corner prism (legs `1 - d√2`, height 20) less the ball's part inside, whose two caps are disjoint above that `d`: 9663.576831 at -1.479036, 9663.493596 at -1.48.
+- solidcore (pin 784a872481, fixes on, offset_faces): refuses `d` = -1.479036, 1e-5 short of the rim (`Unsound`, 2 check failures), and `d` = -1.48, 1e-3 past it (`LoopsCross { crossing: Unmerged }`). It builds -1.43, -1.478946, -1.479146, -1.485 and beyond at the truth.
+- scx (row PF6377): builds both, Full clean, at the truth. Before PF6377 `scx_offset::direct` left the chamfer whole through the ball from about -1.4194 to the rim (`FacesCross`), and `offset_faces` refused there.
+- Row: none (scx right). Evidence: crates/scx-offset/tests/recess_breakthrough.rs. Seen: pin 784a872481.

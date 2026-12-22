@@ -1073,6 +1073,19 @@ pub fn pairs_since(body: &Brep, base: &Brep) -> Vec<(FaceId, FaceId)> {
     split_since(body, body.changed_since(base).as_ref(), false).0
 }
 
+/// The faces of `body` the edit from `base` could have moved, in id order: a face that
+/// differs ([`Brep::changed_since`]), or one at an edge or at the edges of a vertex that
+/// differs. Every other face is `base`'s, its loops and the records round them bit for bit.
+/// Every face when the two bodies have different resolutions. Each of [`pairs_since`]'s
+/// pairs has one of these.
+#[must_use]
+pub fn faces_since(body: &Brep, base: &Brep) -> Vec<FaceId> {
+    match body.changed_since(base) {
+        Some(since) => crate::touched_faces(body, &since),
+        None => body.faces().map(|f| f.id()).collect(),
+    }
+}
+
 /// A proved check only needs pairs touching a changed face. Where
 /// skipped pairs must be reported as owed, partition the full set.
 fn split_since(body: &Brep, since: Option<&Since>, owes: bool) -> (Vec<FacePair>, Vec<FacePair>) {
@@ -1112,6 +1125,42 @@ pub fn faces_cross_since(
         let (class, _) = classify(body);
         let pairs = pairs_since(body, base);
         let crossed = cross::run_pairs(body, &pairs, true, budget, cx.stop)?;
+        let mut list = crossed.list;
+        let mut undecided = crossed.undecided;
+        list.sort_by_key(gaps::finding_key);
+        undecided.sort_by_key(gaps::undecided_key);
+        Ok(Findings {
+            list,
+            undecided,
+            class,
+            spent: Spent {
+                work: budget.used(),
+            },
+            knees: Vec::new(),
+            vanishing_touches: crossed.touches,
+            unchecked: Vec::new(),
+        })
+    })
+}
+
+/// [`faces_cross`] on the pairs of `body` in `pairs` (each asked the lower id first) and no
+/// other: for a caller that chose them up front ([`pairs_since`], less the pairs its own
+/// construction decided). Reads only; the work is charged to a fresh budget of `cx`'s
+/// settings as [`faces_cross`] charges it.
+///
+/// # Errors
+///
+/// As [`faces_cross`].
+pub fn faces_cross_of(
+    body: &Brep,
+    pairs: &BTreeSet<FacePair>,
+    cx: &mut Cx<'_>,
+) -> Result<Findings, CheckError> {
+    cx.stop.check().map_err(|_| CheckError::Cancelled)?;
+    charged(cx, |cx, budget| {
+        let (class, _) = classify(body);
+        let pairs: Vec<FacePair> = pairs.iter().copied().collect();
+        let crossed = cross::run_pairs(body, &pairs, false, budget, cx.stop)?;
         let mut list = crossed.list;
         let mut undecided = crossed.undecided;
         list.sort_by_key(gaps::finding_key);
