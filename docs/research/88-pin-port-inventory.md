@@ -147201,12 +147201,12 @@ is without the sampled knots' change, the fourth with it:
   plane, a cylinder or a cone, so its least on the face is at an edge, or at a cone's apex where the face holds it. The edges of the footprint lie on the plane; the others are read in closed form (`Framed::whole_along`). It is a proof in both modes.
 - How far below the plane still counts as on it: the resolution and the footprint's edges' own records (t2's 1222nO). Before, it was as far as the footprint's world box reached below the plane, which in a turned part is
   as far as the footprint is wide: a boss with an arm hanging 1 below the support could be read as standing above it.
-- What stays is today's rule for a free boss, straight down from its foot: 0.181414 and 2.719878. If row PF6778 changes the rule, these four cases' expected values change with it (0.725655 and 8.238269 for the
-  one leaning back). A builder of that rule must follow the whole contact: at round 3 the cylinder's near side touches the round at depth 1.2 with equal slope and parts from it again, and a stop at the first hit loses the lower piece.
+- What is then left under the boss is row PF6778's rule, below: 0.725655 and 8.238269 for the one leaning back.
 - Not covered: a boss whose dipping face is no plane, cylinder or cone (a sphere, a torus, an oblique NURBS wall) is still passed over, and cut under with Stop asked.
   A round with cut under asked is refused (`TooLarge`, naming 1.49) where the leaning cylinder stands off the edge's middle, and builds at the middle; this row does not touch that.
 - sampled: none. retries: none. slow-downs: where a box dips, one read of each edge of the face; not measured.
-- Tests: `wall_foot_setting` `a_blend_stops_under_a_leaning_cylinder`.
+- Tests: `wall_foot_setting` `a_blend_stops_under_a_leaning_cylinder` and `a_boss_whose_arm_hangs_below_...` (the old allowance took 36 too much of the turned part: 115.25 for 79.25 and 209.25 for 173.25); `keep_features` unit test `a_boss_below_its_support_...`.
+
 ## PF6690 slice 3 as built (12-22): a loop knows which given segment each of its pieces came from
 
 - `Region::new` and `Polycurve::new` split an ellipse arc that no single conic holds at its joint, as `Region::drawn` did (slice 2). Each loop
@@ -147458,3 +147458,27 @@ as the analytic body does (PF6346), in Sample and Prove.
   (3.86 / 17.0), so the post stays behind the pin.
 - Tests: `capped_foot_twin.rs` (nine), scx-boolean `src/tests/touch_beside_corner.rs` (six: the corner's touch, both ends
   on the face, a real return, false facts, the cubic's two trims, the split seam; both orders) and `tests/touch_beside_corner.rs`.
+
+## PF6778 (window-ends-7) as built (12-22): a boss's leaning sides go on below its foot on their own surfaces
+- Rule (Brett, D113): with `WallFoot::Stop`, what a convex round or chamfer leaves under a free boss is the part's material inside the boss's own sides carried on, clipped to the part. The same for walls that run off the part
+  (PF6516, unchanged). `CutUnder` is unchanged, and so is a concave round, which only adds material.
+- Now (`keep_features`): where a wall at the foot does not run along the support's normal, the column is the boss itself (body less the body without its features) with the face it was cut off by moved down past the blend by
+  `scx_local::move_faces`, so every wall is extended on its own surface. Upright bosses keep the extruded column.
+- The whole contact is followed: the Boolean of the carried boss with the blend finds every piece, so the cylinder touching the round of 3 at depth 1.2 needs no special case (rounds 2.9, 3 and 3.1 tested).
+- Refused by name (`KeepError::SidesDoNotClose`): the sides meet before the blend closes them, or they are not carried on. How deep they may go is read in closed form for a cone's apex, a sphere and straight foot edges between
+  straight side edges; the refusal itself is read from the result: something is left of the moved face.
+- Which walls are upright (review 1222qX): read over the longest way a wall runs from the foot in the body, up or down. Read over the foot's own width, a wall leaning 4e-6 passed on a foot 2 deep and the prism under it shaved
+  a tall post.
+- A bore down to the support (`foot_filled`): its wall is deleted from the carried boss first, so what lies below its floor stays, as under an upright tube; the filled boss is proved to hold the whole boss (nothing is left of the
+  boss less it), else `SidesNotTold`.
+- Which piece stays: the solid regions of the body inside the column that border a face the boss has at its foot. There must be exactly one, for upright and leaning bosses alike; else `KeepError::SidesNotTold`. A piece past a slot
+  through the part goes with the cut.
+- Sides that meet early on any surface: the carried boss's sides are proved clear of each other but at the edges they share, and none of their outlines to cross itself (`sides_clear`, scx-check's own search). Two that meet are
+  `SidesDoNotClose`; a pair left undecided is `SidesNotTold`.
+- The pin has two answers (docs/12 `round-under-a-leaning-boss-jumps-with-its-size`). Leaves the pin on four cones in a round's band: r 2 to 1 and 5 high 18.623 for 14.714, 2.9 high 25.478, r 2 to 2.5 13.369, to 3 12.253.
+- pin-shape: the pin's `round_into_wall` carries a plane on as a half-space; here one move of the cut-off face carries every wall whatever its surface.
+- sampled: none. retries: none. slow-downs: only bosses with a leaning side pay for the Boolean that parts the boss and the move of its face (`// perf:` SD92's two Booleans are as before).
+  Op only, instructions (scx optimised, no debug checks, Sample; pin 6fc7c8262c release): cone r 2 to 1 under a round of 8: 461M, pin 343M; lug leaning 1 in 10 under a round of 3: 47M, pin 323M;
+  cylinder leaning 3 in 4 under a chamfer of 2: 59M, pin 241M; an upright lug, whose route is as before: 28M, pin 253M.
+- Tests: `wall_foot_setting` `a_leaning_lug_s_sides_go_on_below_its_foot`, `a_drafted_boss_s_sides_go_on_...`, `a_leaning_boss_with_round_ends_...`, `a_tall_post_that_leans_a_little_...`, `a_slot_before_a_boss_parts_...`, `a_leaning_tube_keeps_...`, and the changed values of `a_blend_stops_under_a_leaning_cylinder`,
+  `a_blend_beside_a_leaning_wall_...`, `a_wall_is_stopped_on_whatever_...` and `keep_features`' cones.
