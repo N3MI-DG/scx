@@ -165,7 +165,7 @@ fn sound(b: &Brep, what: &str) {
 /// 0.42 to 0.425, centroid (0, y, 7) with x within 1e-6 of 0 and z of 7. The pin counts 11 or
 /// 12 merged faces; scx counts its own faces, so the count is asserted loosely (9 to 16).
 #[test]
-#[ignore = "PF5043 #28779 Unsupported Nurbs"]
+#[ignore = "PF5043 #28779 the cut refuses the pocket's wrapped wall, whose uv box is 5e-15 past its net (Unsupported Nurbs, Traced)"]
 fn probe3_band_cut_by_chamfer_meeting_the_rim() {
     let p = Point2::new;
     let slot = || {
@@ -212,7 +212,7 @@ fn probe3_band_cut_by_chamfer_meeting_the_rim() {
 /// the pin's cut with two quarter arcs failed in the merge ("the radial sector search at a
 /// common edge found no face use of the other operand").
 #[test]
-#[ignore = "PF5044 #29445 SsiRefused Procedural"]
+#[ignore = "PF5044 #29445 the cut refuses the pocket's wrapped wall, whose uv box is 5e-15 past its net (Unsupported Nurbs, Traced)"]
 fn probe3_band_cut_by_full_depth_chamfered_slot_split_at_an_arc() {
     const R: f64 = 30.0;
     const HEIGHT: f64 = 40.0;
@@ -350,7 +350,7 @@ fn holds_the_pocket(tag: &str, band: f64, sleeve: f64, c: Point3) {
 /// Pin #29753, `a_band_cut_by_a_cylinder_with_a_full_depth_chamfered_round_pocket_builds`: the
 /// band's flat ends touch the pocket's rim at its lowest and highest points.
 #[test]
-#[ignore = "PF5098 #29753 the chamfered pocket has edges off their faces"]
+#[ignore = "PF5098 #29753 the cut refuses the pocket's wrapped wall, whose uv box is 5e-15 past its net (Unsupported Nurbs, EdgeSurface)"]
 fn a_band_whose_ends_touch_a_full_depth_chamfered_round_pocket_is_cut() {
     let (band, c, _, sleeve) = round_pocket(ZC - RADIUS, ZC + RADIUS, POCKET);
     holds_the_pocket("touching", band, sleeve, c);
@@ -358,7 +358,7 @@ fn a_band_whose_ends_touch_a_full_depth_chamfered_round_pocket_is_cut() {
 
 /// The same pocket in a band wider than it: the same solid.
 #[test]
-#[ignore = "PF5098 #29753 the chamfered pocket has edges off their faces"]
+#[ignore = "PF5098 #29753 the cut refuses the pocket's wrapped wall, whose uv box is 5e-15 past its net (Unsupported Nurbs, Traced)"]
 fn a_wider_band_keeps_the_same_full_depth_chamfered_round_pocket() {
     let (band, c, _, sleeve) = round_pocket(14.5, 15.5, POCKET);
     holds_the_pocket("wide", band, sleeve, c);
@@ -367,7 +367,7 @@ fn a_wider_band_keeps_the_same_full_depth_chamfered_round_pocket() {
 /// The same pocket chamfered half its depth, so a strip of its wall stays at the rim, the
 /// band's ends touching that wall along a line.
 #[test]
-#[ignore = "PF5098 #29753 the check does not decide the chamfered pocket"]
+#[ignore = "PF5098 #29753 the cut refuses the pocket's wrapped wall, whose uv box is 5e-15 past its net (Unsupported Nurbs, EdgeSurface)"]
 fn a_band_whose_ends_touch_a_half_depth_chamfered_round_pocket_is_cut() {
     let (band, c, _, sleeve) = round_pocket(ZC - RADIUS, ZC + RADIUS, POCKET / 2.0);
     holds_the_pocket("half", band, sleeve, c);
