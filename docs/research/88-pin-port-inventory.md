@@ -144885,3 +144885,15 @@ every face its NURBS image, geometry promotion disabled. scx refused `RibNeedsGe
   cavity, both ends on one face, so two branches lie in each end's box; an arc 0.354 from the pole, clear of the
   seam. An arc through the pole, or beside it across the net's seam, is only held to be right where it builds.
 - sampled: no new site. retries: none new (the march after a refused cut is as before).
+
+## PF6392 as built (2026-12-22): the hull of two circles
+
+`scx_make::hull_of_circles(&[Circle; 2], tolerance, cx)` (`scx-make/src/circle_hull/`). Beyond the pin, which has no such op.
+
+- **Made:** the line common to the two planes cuts both discs and neither chord holds the other, interleaved or apart: four ruled panels, 8 edges, 6 vertices, no flat face. The oloid is one.
+- **Refused, by shape and place** (`Unsupported::CircleHull`): both discs flat, one disc flat, a chord inside the other, a circle touching the line, chords ending at one point, parallel planes (`loft_hull` makes those). `Refusal::CircleHull`: a circle not above the resolution, one plane, a tolerance not proved.
+- **Matching:** every direction in which the two supports are equal, in closed form. The origin is halfway between the hull's ends on the line, so one sweep covers the whole band; the module doc proves that the support is positive and that each contact runs one way.
+- **Faces:** rational of degree 6 by 1. Each rim lies on its circle; the pairing is fitted by cubics, bounded over every span by Taylor models with outward rounding (`HullFit::within`).
+- **Oloid, r = 10, tolerance 1e-6 mm:** volume 3052.418468424374 (closed form 3052.4184684243749), area 1256.637061435917 (400 pi).
+- **Tips:** a rim's contact stands still where the ruling is tangent to its circle, and its edge has zero speed there. A small slope instead makes the panel's corner a `FlatCorner` finding as soon as it passes the section tolerance (measured).
+- **sampled:** none. **retries:** none (spans are halved by their own proved bound). **slow-downs:** none, a new op; the whole check of the oloid takes seconds.

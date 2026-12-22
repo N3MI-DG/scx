@@ -6,6 +6,7 @@ mod band_cross;
 mod bead_on_bead;
 mod blended_revolve;
 mod block;
+mod circle_hull;
 mod circle_seam;
 mod closed_form;
 mod closed_solids;

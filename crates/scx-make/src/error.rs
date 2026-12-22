@@ -16,6 +16,7 @@ use scx_surface::SurfaceError;
 
 use crate::blended_revolve::BlendedFault;
 use crate::cavity::CavityFault;
+use crate::circle_hull::{CircleHullRefusal, CircleHullShape};
 use crate::frames::FrameError;
 use crate::loft::LoftError;
 use crate::nurbs_solid::NurbsSolidFault;
@@ -151,6 +152,8 @@ pub enum Refusal {
     NurbsSolid(NurbsSolidFault),
     /// A cavity is refused: it has holes, or is not inside the block.
     Cavity(CavityFault),
+    /// Two circles have no hull to make ([`hull_of_circles`](crate::hull_of_circles)).
+    CircleHull(CircleHullRefusal),
     /// A sweep's laws or rails are out of range, or do not place the profile.
     Law(LawFault),
     /// A screw's motion is refused.
@@ -376,6 +379,9 @@ pub enum Unsupported {
         /// The route.
         route: JoinedRoute,
     },
+    /// The hull of two circles has walls or flat faces
+    /// [`hull_of_circles`](crate::hull_of_circles) does not make yet.
+    CircleHull(CircleHullShape),
     /// An arc whose circle crosses the axis outside the arc, where its revolution is not
     /// made: a whole spindle torus, or (a sweep) an arc that ends on the axis.
     SpindleTorus {
@@ -598,6 +604,8 @@ impl MakeError {
             Self::Refused(Refusal::Polyhedron(_)) => "polyhedron",
             Self::Refused(Refusal::NurbsSolid(_)) => "nurbs_solid",
             Self::Refused(Refusal::Cavity(_)) => "cavity",
+            Self::Refused(Refusal::CircleHull(_)) => "circle_hull",
+            Self::Unsupported(Unsupported::CircleHull(_)) => "circle_hull_shape",
             Self::Refused(Refusal::Law(_)) => "sweep_law",
             Self::Refused(Refusal::Screw(_)) => "screw",
             Self::Refused(Refusal::Blended(_)) => "blended_revolve",
@@ -748,6 +756,10 @@ impl fmt::Display for MakeError {
             Self::Refused(Refusal::Polyhedron(e)) => write!(f, "the polyhedron: {e}"),
             Self::Refused(Refusal::NurbsSolid(e)) => write!(f, "the NURBS solid: {e}"),
             Self::Refused(Refusal::Cavity(e)) => write!(f, "the cavity: {e}"),
+            Self::Refused(Refusal::CircleHull(e)) => write!(f, "the hull of two circles: {e}"),
+            Self::Unsupported(Unsupported::CircleHull(e)) => {
+                write!(f, "the hull of two circles is not made yet: {e}")
+            }
             Self::Refused(Refusal::Law(e)) => write!(f, "the sweep's laws: {e}"),
             Self::Refused(Refusal::Screw(e)) => write!(f, "the screw: {e}"),
             Self::Refused(Refusal::Blended(e)) => write!(f, "the blended revolve: {e}"),
@@ -1046,6 +1058,7 @@ impl scx_brep::Located for MakeError {
             Self::Unsupported(c0) => c0.loci(),
             Self::Defect(c0) => c0.loci(),
             Self::SplineBody(c0) => c0.loci(),
+            Self::Refused(Refusal::CircleHull(c0)) => c0.loci(),
             Self::Refused(..)
             | Self::Full(..)
             | Self::Stopped(..)
@@ -1060,6 +1073,7 @@ impl scx_brep::Located for Unsupported {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
             Self::EndsJoin(c0) | Self::SkinHole(c0) | Self::CornerJoin(c0) => c0.loci(),
+            Self::CircleHull(c0) => c0.loci(),
             Self::Profile(..)
             | Self::Segment(..)
             | Self::ObliqueTrim(..)
