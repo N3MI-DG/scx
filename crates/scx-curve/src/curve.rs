@@ -590,6 +590,15 @@ impl Curve2 {
         }
     }
 
+    /// [`Curve2::enclose_over`], an [`OnChart`]'s by [`OnChart::enclose_boxed_over`].
+    #[must_use]
+    pub fn enclose_boxed_over(&self, a: f64, b: f64) -> Point2<Ivl> {
+        match self {
+            Self::OnChart(c) => c.enclose_boxed_over(a, b),
+            _ => self.enclose_over(a, b),
+        }
+    }
+
     /// An enclosure of the points and first derivatives over `[a, b]`, `a < b`, each
     /// apart, as [`Curve2::enclose_over`]: else [`Curve2::jet_over`]'s from above.
     #[must_use]
