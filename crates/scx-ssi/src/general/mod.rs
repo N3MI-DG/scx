@@ -77,7 +77,7 @@ mod valley;
 mod zeros;
 
 pub use implicit::Implicit;
-pub use loops::{Critical, CriticalKind, Loops, Plan, Seed, Side, Site, Survey};
+pub use loops::{Critical, CriticalKind, Loops, Plan, SURVEY_WORK, Seed, Side, Site, Survey};
 pub use pieces::{Candidates, Piece, PiecePair};
 pub use rim_curves::crossing_reach;
 pub use sampled::{
