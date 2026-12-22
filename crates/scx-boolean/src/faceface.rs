@@ -9199,7 +9199,7 @@ fn corner_of(
     touches.iter().find_map(|vt| {
         let mine = of.iter().find(|o| o.side == vt.side)?;
         let other = of.iter().find(|o| o.side != vt.side)?;
-        if other.face.id() != vt.face || vt.at.distance(p) > reach {
+        if !vt.faces.contains(&other.face.id()) || vt.at.distance(p) > reach {
             return None;
         }
         // The edge is a seam of the section's face (both its uses in the face's loops): past
@@ -14397,5 +14397,68 @@ mod asked_tests {
         stop.set();
         let stopped = asked.answer(ask(1e-5), &mut budget, &stop, |b| traced(&mut calls, 30, b));
         assert!(matches!(stopped, Err(SsiError::Stopped)), "{stopped:?}");
+    }
+}
+
+/// Row `PF6816`: a seam's crossing of a rim, read as the touch of the seam's start
+/// ([`corner_of`]), ends the section of either of the rim's faces, whichever has the lower
+/// number.
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+mod seam_corner_tests {
+    use scx_brep::Document;
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::vector3d::Point3;
+    use scx_surface::Surface;
+
+    use super::{Of, corner_of};
+    use crate::boolean::interfere;
+    use crate::contact::On;
+    use crate::geom::{Operands, Side};
+    use crate::tests::seam_on_rim::{tilted, wedge};
+
+    #[test]
+    fn a_seams_touch_on_a_rim_ends_the_section_of_either_face() {
+        let doc = Document::default();
+        let cylinder = tilted(doc);
+        let wall = cylinder
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap();
+        for upper_first in [true, false] {
+            let (wedge, faces) = wedge(upper_first, doc);
+            let ops = Operands {
+                a: &wedge,
+                b: &cylinder,
+            };
+            let met = interfere(ops, &mut Budget::unlimited(), &Stop::new()).unwrap();
+            let near: Vec<usize> = (0..met.points.len()).collect();
+            // the seam crosses the rim 5e-5 from its start, on the x axis
+            let crossing = met.touches.first().unwrap().at;
+            assert!(crossing.distance(Point3::new(5e-5, 0.0, 0.0)) < 1e-7);
+            let ends = faces.map(|f| {
+                let of = [
+                    Of {
+                        side: Side::A,
+                        face: wedge.face(f).unwrap(),
+                    },
+                    Of {
+                        side: Side::B,
+                        face: wall,
+                    },
+                ];
+                corner_of([&met.points, &[]], &near, &of, crossing, 1e-6, &met.touches)
+            });
+            let [Some((i, by)), Some((j, _))] = ends else {
+                panic!("upper first {upper_first}: {ends:?}");
+            };
+            assert_eq!(i, j, "upper first {upper_first}");
+            assert!((by - 5e-5).abs() < 2e-6, "upper first {upper_first}: {by}");
+            let on = met.points.get(i).map(|q| q.on[1].as_slice());
+            assert!(
+                matches!(on, Some([On::Vertex(_), ..])),
+                "upper first {upper_first}: {on:?}"
+            );
+        }
     }
 }

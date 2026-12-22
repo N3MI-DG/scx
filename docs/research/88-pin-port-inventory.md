@@ -144471,13 +144471,14 @@ it and from R 14.1422 up round 1 builds. In between some sizes are refused (`ble
   nothing, or for a station or a span that is not proved there. A spent budget, a stop, a turn proved at the least step
   and any other refusal come out as themselves; the first two also from a step past the edge's end, which read them as
   the rails running out. A turn proved by a longer try is cut for as before (the rails or the edge may end short of it)
-  and is the answer where no shorter span settles the wedge. Tests `a_kept_span_does_not_answer_for_a_hard_error`,
+  and is the answer in place of a refusal that leaves the wedge unsettled; a later refusal of another kind (no foot, no
+  box) is still the answer as it is, so not every longer turn is reported. Tests `a_kept_span_does_not_answer_for_a_hard_error`,
   `a_march_past_the_edges_end_passes_on_a_spent_budget` (every budget short of the march's own).
 - Results (Prove, slit cut under Prove; truths by `wrap_truth.py`): 1.2 69036.954404 (69036.95441), 1.41 69019.201662
-  (69019.201669), 1.42 69018.243192 (69018.243199), 1.5 69010.152428 (69010.15243). Test
+  (69019.201669), 1.42 69018.243192 (69018.243199), 1.5 69010.152428 (69010.15243). At s 0.3 the reference is
+  69073.76064, itself good to 1e-5; the test asks a volume within 3.9e-4 of it (its rail allowance). Test
   `a_slit_torus_is_chamfered_at_option_f_under_prove`, the slit cut both ways.
-- Open: the slit cut under Prove and chamfered in Sample at 1.41 (`a piece the imprint needs is missing`, PF6109): both
-  operands of the last subtract hold the same rail on x = 0, fitted twice.
+- The slit cut under Prove and chamfered in Sample at 1.41: row PF6816, below.
 - Pin route: none to port (the certified march and its bound are ours).
   `a_lead_inside_another_supports_surface_is_read_by_the_same_rule`.
 
@@ -146402,3 +146403,45 @@ Test: `a_packer_in_two_parts_is_told_from_one_the_plates_notch_splits`. sampled:
   pairs one part at a time. A segment with a coordinate a region does not take is undecided, not passed over.
 - Lofts made inside sweeps and blends (`sweep/skin.rs`, `path_sweep.rs`, `crease_trim.rs`) still drop both warnings: a row of its own.
 - Tests: scx-planar `loop_crossing.rs`, scx-make `loft_section_crosses.rs`. sampled: none. retries: none.
+
+## PF6816 as built (12-22): a crossing read on a rim edge is the touch its edge's end makes
+
+- Case: the torus slit (zA 6.15, half 5) cut under Prove, both rims chamfered 1.41 in Sample: refused at option F's last
+  subtract (`a piece the imprint needs is missing`).
+- Traced: both operands hold the bevels' cut edge on x = 0 (e30, e71, `6.8e-7` apart at the corner), and that is not the
+  fault: the two are read as lying along each other, corner to corner. The bevels' rails on the torus meet at that corner
+  at `1.4e-2` radians, so one operand's rail crosses the other's bevel `4.3e-5` along (`6.8e-7 / 1.4e-2`) and not at the
+  corner. Stage 2 reads that crossing on the rim edges it lies within coincidence of (e22 and e30). Stage 3 made it a
+  point of its own, past the reach of the corner, which cut e30 and not e71: no piece of one matched the other's.
+- Rule: `face_touch_of_vertex` (PF3279) already takes a crossing with a face as the end vertex's touch where the piece
+  between is proved within reach and within the crossing's own uncertainty. It read contacts with a face only. A contact
+  read on an edge of the face now asks the same, against each face the edge bounds and against the edge itself
+  (`within_edge_crossing`, `piece_near_edge`). No tolerance is wider.
+- PF6279, the R 9.2 dimple rounded 2 under Prove (`wide_round_2_prove`): refused in every order of the picks before, and
+  the pin's 17 faces and volume in all six with this rule. That is what was run; why the rule builds it was not traced.
+- What is kept (`rim_touch_tests`): an edge that starts on the rim and crosses it again `5e-4` on, `1.3e-6` off it
+  between. At a slope of 0.0105 the piece times the sine of the edges' angle is `5.25e-6`, past the approximation
+  tolerance of `5e-6`, and the crossing is kept; at 0.0095 it is `4.75e-6` and the crossing is the touch. Each face
+  sees `1 / sqrt 2` of that sine, so the faces' readings and the rim's reach accept both: the edges' own angle alone
+  keeps the first.
+- The touch names every face it was proved on (`VertexTouch::faces`), the crossed rim's two or the one face crossed:
+  one crossing left out and one sliver recorded, whichever face a section is of. Named by one face only, as first
+  built, which of the rim's faces could end its section at the vertex (`corner_of`, a seam's crossing) hung on their
+  numbers: `seam_corner_tests` asks both, with the faces numbered either way. No body was seen to go wrong by it: a
+  tilted cylinder whose seam touches a wedge's rim (`seam_on_rim`) is the closed form's in every operation and order
+  with one face named too.
+- Counted once: stage 2 can find the same crossing more than once (three contacts in `seam_on_rim`, each read on the
+  rim), a touch each, and each touch recorded the same sliver. The removal is now
+  one per edge and parameter end (`end_cuts`), running to the crossing farthest along the edge by its parameter: such
+  slivers lie one in the other from that end, and along a curved edge the farther one can be the nearer to the vertex.
+  A closed edge has one vertex at both ends and may lose a sliver at each: two records (`tests/end_cuts.rs`: a chord
+  tool with its corner on the seam of a cylinder's rim). Every crossing a record covers still names the pieces that
+  hold it, and still holds a shortened piece beside it (PF3794) from a second record.
+- perf: the edges' angle is read before any foot, so edges that cross at an open angle charge nothing more.
+- Open, not this row's (PF6901): at 1.42 in Sample the body is built (69018.243130 cut under Prove, 69018.243044 under
+  Sample, truth 69018.243199) with this rule or without it, and the Full check cannot decide it (`SsiRefused`,
+  `Unresolved`, two face pairs), so the test asserts 1.41 only. Of the sizes tried past s* (1.412942), 1.413, 1.414,
+  1.415, 1.418, 1.42, 1.422, 1.425, 1.43 and 1.44 are undecided and 1.46 and 1.48 clean. Both pairs are the torus and a bevel, which share
+  the bevel's closed rail (a whole turn, 62.83 mm, and a piece of 0.124 mm). At 1.413 the check also finds a pcurve
+  1.35e-5 off its edge, 1e-5 allowed.
+- sampled: none new. retries: none. Pin: `is_same_edge_face_crossing` proves a piece in the band the same way (#17595).
