@@ -141931,6 +141931,7 @@ or new external dependency; determinism by plain f64 and `fmath`.
   absolute error of an ulp of 1); these do not. Elsewhere the last bits move.
 - tests: `open_conic`'s `inverse_hyperbolics_are_accurate_and_odd` goes with the copies it tested; scx-num
   `fmath.rs` and `fmath_worst.rs` hold the functions to correct rounding.
+
 ## repin-c25 slice 3 as built (12-22): `plane_geom` at pin 54472e42f5
 - #32724: the pin's new `PlaneGeom::dir_to_local` is `scx_num::frame::Frame::dir_to_local`, already here; its test is
   ported (`frame.rs` `a_directions_parts_are_its_parts_along_the_axes`).
@@ -143382,12 +143383,13 @@ arc of an ellipse) the rolling ball's path is not along the edge. The pin builds
 - Checked against the pin before porting (784a872481, the disc of radius 10 less the half-space past a flat through (4, 0, 0),
   three rounds of 1, setbacks 3, 2 and 1.5): at leans 0.01, 0.1, 1, 2, 5, 10, 20 and 30 degrees its body passes its check, is
   tangent to 7e-12 degrees along its edges, stays within 1e-14 mm of the disc's faces, and its volume runs smoothly into the
-  upright's. scx's volumes at setback 3 agree with it to 5e-9 mm^3 at each lean, and to 4e-8 upright.
+  upright's. scx's volumes at setback 3 agreed with it to 5e-9 mm^3 at each lean, and to 4e-8 upright, until row PF6565
+  moved the edge on the cylinder on purpose; its section has the figures since.
 - A flat leaning the other way is refused by both: the pin at -0.01, -1, -5 and -20 degrees, scx (`NotCertified`) at -5 and
   -20.
 - Tests: `curved_setback.rs` `a_slanted_flat_s_round_ends_at_its_ball_s_feet` (was `..._ends_oblique_and_is_refused`; the feet
   from a construction apart from the kernel), `a_slanted_corner_set_back_is_filled_at_every_lean` (five leans against the
-  pin's volumes, the fill tangent, Full clean); `general/tests.rs` `a_path_needs_two_contact_normals`.
+  pin's volumes, since PF6565 with its cylinder's origin at the edge's middle; the fill tangent, Full clean); `general/tests.rs` `a_path_needs_two_contact_normals`.
 - sampled: none new. retries: none. slow-downs: none.
 
 ## PF4912 as built (2026-12-22)
@@ -144160,3 +144162,62 @@ code that wrote it, which the record does not name.
   `a_support_of_version_23_reads_a_lead_that_no_other_followed`,
   `naming_the_writer_skips_no_other_check`,
   `a_lead_inside_another_supports_surface_is_read_by_the_same_rule`.
+
+## PF6565 as built (12-22, area-lab-setback-spring-1): a set-back corner's edge on a cylinder is its ends' alone
+
+A setback corner beside a cylinder leaves an edge (a spring) on it. The port took the pin's formula, whose heights are
+measured from the cylinder's own origin, so one solid drawn two ways got two corners (docs/12
+`cylinder-spring-follows-its-origin`). t2 review 1221zzYV.
+
+- The law: the height along the spring is `m + Q((h - m) W) / W`, `m` the middle of the two ends' heights, `W = 1 + t^2`,
+  `Q` the reduction from degree 6 to the quartic with the ends' values and derivatives and its middle coefficient its
+  neighbours' mean. `Q` is linear but does not keep `W`, hence the dependence without `m`. In code `FacePlane::new`
+  puts a cylinder's plane at the point of the axis between the ends, so no large height is formed or added back.
+- Unchanged: the curve lies on the cylinder, keeps both end tangents, and refuses as before. A cone's spring is exact at
+  degree 6 and a sphere's has no axis, so neither depended on an origin.
+- What moves (origin at the body's bottom, before and after; the fill's degree is 5 in all, before and after):
+
+  | case (rounds, setback) | before | after | edge on the cylinder moves |
+  |---|---|---|---|
+  | r 10, x 4 (1, 3) | 2335.398225 | 2335.399115 | 0.0026 mm |
+  | r 10, x 4 (2, 4) | 2296.972691 | 2296.974824 | 0.0026 |
+  | flat leaning 20 degrees (1, 3) | 1990.325413 | 1990.323203 | 0.0031 |
+  | acute, x -4 (1, 3) | 777.100065 | 777.097155 | 0.0006 |
+  | r 5, x 2 (1, 3) | 579.863940 | 579.867335 | 0.0096 |
+  | D prism (2/2.5/3; 3/3.75/4.5) | 2256.112366 | 2256.125240 | 0.0029 |
+
+- The D prism's 0.0129 mm^3 is not a change of degree: held at degree 5 it is the same, and at degree 6 0.0115. The volume
+  moves in a straight line with the origin, 0.0019 mm^3 for each mm; the ends' middle is 6.625 mm above the old origin.
+- The pin (784a872481), drawn from the body's bottom, gives the "before" column where it builds, to 4e-8 mm^3; it refuses the acute corner
+  (docs/12 `acute-cylinder-corner-set-back-refused`).
+- An independent check of the volumes after: the pin's formula, its heights measured from the middle of the edge's ends, is this
+  law. So the pin itself (54472e42f5) was given each solid with its cylinder's frame origin at that height (a record of the plain
+  body with the origin moved along the axis, the net and the trims kept) and rounded it. The heights are by construction,
+  not read from scx. As controls, the origin put at -10 and -100 this way gives the volumes of the cylinders drawn from there.
+
+  | case (rounds, setback) | the pin from z 0 | origin put at | the pin from there | scx |
+  |---|---|---|---|---|
+  | flat leaning 30 degrees (1, 3) | 1780.439654906 | 7.946622528 | 1780.434578930 | 1780.434578930 |
+  | 20 | 1990.325413424 | 7.940708989 | 1990.323202733 | 1990.323202733 |
+  | 5 | 2254.996823216 | 7.974237189 | 2254.997379745 | 2254.997379745 |
+  | 0.01 | 2335.239956317 | 7.999938649 | 2335.240845719 | 2335.240845719 |
+  | upright | 2335.398225097 | 8 | 2335.399114857 | held to 1e-8, in eleven drawings |
+  | r 10, x 4 (2, 4) | 2296.972691134 | 7 | 2296.974823815 | 2296.974824 |
+  | r 5, x 2 (1, 3) | 579.863939901 | 8 | 579.867334787 | 579.867334751 (before row PF6670) |
+  | D prism | 2256.112366401 | 6.625 | 2256.125239638 | 2256.125239638 |
+  | lab `flat_disc_corner`, two corners (1, 3) | 2334.002990582 | 8 | 2334.004770101 | held to 1e-6 |
+
+- The volumes measured another way, on the first row's bodies: the triangles of a mesh, no surface integral. At chords 4e-3, 1e-3
+  and 2.5e-4 mm the mesh falls short by 0.24416, 0.06119 and 0.01561 (the same before), a quarter each
+  time, and its rise from before to after is 0.000889, as the integrals' is.
+- The normals either side of the fill's edges agree to 5.6e-10 degrees on the cylinder and 3.8e-9 elsewhere, under both.
+- tests: `spring_on/tests.rs` `a_cylinder_s_spring_does_not_follow_its_origin` (origins to 1e6 mm, the axis reversed, the ends
+  swapped, ends at one height), `a_leaning_cylinder_s_spring_is_the_upright_one_s`, `a_cylinder_s_spring_shrinks_with_its_ends`;
+  `curved_setback.rs` `a_set_back_corner_does_not_follow_its_cylinder_s_origin` (eleven drawings of one solid).
+- Before row PF6670 the volume of one rounded body moved with its pose, 1.54e-8 mm^3 for this corner turned to lean: a gap at the
+  other corner, not recorded. With that row in, the leaning drawings are held to the same volume as the upright ones.
+- The case lab: `round`'s options take `setback: d` (every corner of three or more picked edges), and the new case
+  `flat_disc_corner` reaches this code, which no lab case did (a run with the cylinder's spring made to fail turned no lab test
+  red). `tests/ext.rs` `flat_disc_corner_is_one_body_however_it_is_drawn` holds the body to 1e-6 mm^3 over four drawings.
+- sampled: none new. retries: none. slow-downs: a few additions a spring, not measured.
+- Apart: the least fill degree that certifies jumps by about 0.13 mm^3 as an input crosses its line (row PF6595).
