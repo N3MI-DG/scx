@@ -5344,7 +5344,8 @@ pub(crate) fn two_end_faces(
 /// face across its own seam (row `PF5293`) is taken as two only where the round meets that face
 /// across the vertex: at a cusp, where a side edge leaves along `e`, the turn is refused with
 /// the seam in place (`bug:turned-over-chamfers-at-a-seam-built-together`: the pin builds a
-/// wrong corner there).
+/// wrong corner there). An edge there with no tangent to read is not known to leave across
+/// `e`, so the end is not said to be cut (row `PF6562`).
 pub(crate) fn cut_by_two(
     body: &Brep,
     others: &[EdgeId],
@@ -5354,9 +5355,10 @@ pub(crate) fn cut_by_two(
 ) -> Option<(EdgeId, [FaceId; 2])> {
     two_end_faces(body, others, supports).filter(|&(x, [f, g])| {
         f != g
-            || !others
+            || others
                 .iter()
-                .any(|&o| o != x && crate::chain::touch(body, e, o, v).unwrap_or(true))
+                .filter(|&&o| o != x)
+                .all(|&o| matches!(crate::chain::touch_read(body, e, o, v), Ok(Some(false))))
     })
 }
 

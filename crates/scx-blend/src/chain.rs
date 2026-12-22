@@ -416,6 +416,11 @@ impl Turns {
 }
 
 impl Tangent {
+    /// Whether the edge has a direction here: its derivative is finite and not 0.
+    fn is_read(self) -> bool {
+        self.unit.length().is_finite()
+    }
+
     /// Whether `self` and `other` are parallel (either sense) to rounding: the sine of the
     /// angle between them within [`ROUNDING`] and both directions' own rounding.
     fn parallel(self, other: Self) -> bool {
@@ -655,8 +660,21 @@ pub(crate) fn rolls_on(
 }
 
 /// Whether edges `a` and `b` touch at their shared vertex `v`: their tangents there are
-/// parallel, by [`Chain::new`]'s joint test, whether `b` runs on from `a` or turns back.
+/// parallel, by [`Chain::new`]'s joint test, whether `b` runs on from `a` or turns back. A
+/// tangent that cannot be read is parallel to none; a caller that acts on `false` asks
+/// [`touch_read`].
 pub(crate) fn touch(body: &Brep, a: EdgeId, b: EdgeId, v: VertexId) -> Result<bool, TraceError> {
+    Ok(touch_read(body, a, b, v)?.unwrap_or(false))
+}
+
+/// [`touch`], or `None` where either edge has no tangent to read at `v` (its first derivative
+/// is 0 there, as at a repeated end control point): neither parallel nor not (row `PF6562`).
+pub(crate) fn touch_read(
+    body: &Brep,
+    a: EdgeId,
+    b: EdgeId,
+    v: VertexId,
+) -> Result<Option<bool>, TraceError> {
     let ea = body.edge(a).ok_or(TraceError::NoEdge { edge: a })?;
     let eb = body.edge(b).ok_or(TraceError::NoEdge { edge: b })?;
     let ta = chain_tangent(
@@ -675,7 +693,7 @@ pub(crate) fn touch(body: &Brep, a: EdgeId, b: EdgeId, v: VertexId) -> Result<bo
         },
         false,
     )?;
-    Ok(ta.parallel(tb))
+    Ok((ta.is_read() && tb.is_read()).then(|| ta.parallel(tb)))
 }
 
 /// The edge read at one of its points: the faces in fin order, each one's foot of the
@@ -2055,7 +2073,7 @@ mod tests {
             .id();
         let near = |p: Point3| {
             body.edges()
-                .filter(|e| e.ends().iter().any(|w| w.id() == v))
+                .filter(|e| e.ends().contains(&v))
                 .find(|e| {
                     matches!(e.shape(), EdgeShape::Curve { curve, interval }
                         if (curve.point(interval.mid()) - p).length() < 1e-6)
@@ -2069,30 +2087,46 @@ mod tests {
     }
 
     /// `body` with the end of `arc`'s curve at `v` a repeated control point: its first
-    /// derivative there is 0, so no tangent is read (a cubic from the arc's own points and
-    /// legs, the leg at `v` of no length).
+    /// derivative there is 0, so no tangent is read. The curve is the arc's cubic Hermite in
+    /// [`STEPS`] even spans, with a span [`STALL`] of the interval long beside `v` whose leg at
+    /// `v` has no length: it leaves the arc by no more than that span's length, well within the
+    /// resolution.
     fn stalled_at(body: &Brep, arc: EdgeId, v: VertexId) -> Brep {
         use scx_num::extent1d::Extent1d;
-        let e = body.edge(arc).unwrap();
+        const STEPS: u32 = 64;
+        const STALL: f64 = 1e-7;
+        let at_start = body.edge(arc).unwrap().start().id() == v;
         let (exact, [a, b]) = curve_of(body, arc).unwrap();
-        let (s, t) = (
-            exact.jet::<1>(a, Approach::Above),
-            exact.jet::<1>(b, Approach::Below),
-        );
-        let leg = (b - a) / 3.0;
-        let mut pts = [
-            s.point,
-            s.point + s.d[0] * leg,
-            t.point - t.d[0] * leg,
-            t.point,
-        ];
-        if e.start().id() == v {
-            pts[1] = pts[0];
+        let mut ts: Vec<f64> = (0..STEPS)
+            .map(|k| a + (b - a) * f64::from(k) / f64::from(STEPS))
+            .collect();
+        ts.push(b);
+        if at_start {
+            ts.insert(1, a + (b - a) * STALL);
         } else {
-            pts[2] = pts[3];
+            ts.insert(ts.len() - 1, b - (b - a) * STALL);
         }
-        let k = KnotVector::new(3, vec![a, a, a, a, b, b, b, b]).unwrap();
-        let points = pts.map(Point3::to_array).to_vec();
+        let (mut points, mut knots) = (vec![exact.point(a)], vec![a; 4]);
+        for w in ts.windows(2) {
+            let (s, t) = (
+                exact.jet::<1>(w[0], Approach::Above),
+                exact.jet::<1>(w[1], Approach::Below),
+            );
+            let leg = (w[1] - w[0]) / 3.0;
+            points.push(s.point + s.d[0] * leg);
+            points.push(t.point - t.d[0] * leg);
+            points.push(t.point);
+            knots.extend([w[1]; 3]);
+        }
+        knots.push(b);
+        let n = points.len();
+        if at_start {
+            points[1] = points[0];
+        } else {
+            points[n - 2] = points[n - 1];
+        }
+        let k = KnotVector::new(3, knots).unwrap();
+        let points = points.into_iter().map(Point3::to_array).collect();
         let mut draft = body.clone().into_draft();
         draft.edge_mut(arc).unwrap().shape = EdgeShape::Curve {
             curve: Curve::Nurbs(Arc::new(NurbsCurve::new(k, points, None).unwrap())),
@@ -2118,7 +2152,7 @@ mod tests {
                 .vertex(v)
                 .unwrap()
                 .edges()
-                .map(|e| e.id())
+                .map(scx_brep::Edge::id)
                 .filter(|&e| e != rim)
                 .collect();
             crate::corner::cut_by_two(b, &others, supports.try_into().unwrap(), rim, v)

@@ -535,3 +535,52 @@ fn a_line_off_a_nurbs_patch_is_refused_not_clamped() {
         assert!(matches!(e, PcurveFitError::OffSurface { .. }), "{e:?}");
     }
 }
+
+/// Row PF6562: the two curves above that need a fit on a twisted patch, on the flat one: the line
+/// that slows down at a knot and the curve along the side at a pace that is not affine have
+/// their exact pcurves there, at their own pace, with nothing fitted.
+#[test]
+fn an_uneven_pace_has_its_exact_pcurve_on_a_flat_patch() {
+    let face = nurbs_square();
+    let spline = |p: usize, knots: Vec<f64>, points: Vec<[f64; 3]>| {
+        let k = KnotVector::new(p, knots).unwrap();
+        Curve::Nurbs(Arc::new(NurbsCurve::new(k, points, None).unwrap()))
+    };
+    let slowing = spline(
+        1,
+        vec![0.0, 0.0, 0.2, 1.2, 1.2],
+        vec![[0.0, 0.5, 0.0], [1.0, 0.5, 0.0], [2.0, 0.5, 0.0]],
+    );
+    let along_a_side = spline(
+        2,
+        vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        vec![[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [2.0, 0.0, 0.0]],
+    );
+    let slows = |t: f64| if t <= 0.2 { 5.0 * t } else { 0.8 + t };
+    let runs = |t: f64| t + t * t;
+    let check = |edge: &Curve, end: f64, x: &dyn Fn(f64) -> f64, y: f64| {
+        let fit = fit_pcurve(
+            edge,
+            &face,
+            span(0.0, end),
+            PcurveAim::within(1e-6),
+            res(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let PcurveFit::Exact(pc) = fit else {
+            panic!("a flat patch has the curve's exact pcurve: {fit:?}");
+        };
+        for i in 0..=1000 {
+            let t = end * f64::from(i) / 1000.0;
+            let p = pc.point(t);
+            assert!(
+                (p.x - x(t)).abs() <= 1e-14 && (p.y - y).abs() <= 1e-14,
+                "{t}: {p:?}"
+            );
+        }
+    };
+    check(&slowing, 1.2, &slows, 0.5);
+    check(&along_a_side, 1.0, &runs, 0.0);
+}

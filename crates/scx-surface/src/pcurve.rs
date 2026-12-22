@@ -5,7 +5,9 @@
 //! [`pcurve_of`] gives a closed form where one exists and refuses with a typed
 //! [`PcurveError`] otherwise; it never fits or approximates (that is the writer's, BR9).
 //! Every answer is checked by lifting: at sample parameters across the interval, the
-//! surface's point at the pcurve's point lies within the tolerance of the curve's point.
+//! surface's point at the pcurve's point lies within the tolerance of the curve's point. A
+//! NURBS curve on a NURBS surface that is no iso line of it is held instead by a bound over the
+//! whole interval (`on_net`, row PF6562).
 //!
 //! | curve on surface | pcurve |
 //! |---|---|
@@ -22,7 +24,7 @@
 //! | such a curve meeting the axis at an end, or whose angle spans a band half a period wide or more about the straight line between its ends' | [`PcurveError::NoClosedForm`] |
 //! | a curve within the tolerance of a NURBS surface's iso curve at every parameter (certified: a side row, or an iso inside the domain) on that surface | [`Line2`]: `t -> (f, t)` or `(t, f)`, at the surface's own parameter |
 //! | a line within the tolerance of a NURBS surface's straight iso curve, at a parameter affine in the surface's (certified the same way, PF1794) | [`Line2`]: `t -> (f, a + s t)` or `(a + s t, f)` |
-//! | a NURBS curve on a flat NURBS surface whose map is affine (a plane's exact net, a flat face of a read file) | the NURBS curve of its control points through the inverse map |
+//! | a NURBS curve within the tolerance of a NURBS surface over the whole interval, by the bound of `on_net` (nets close to linear in `(u, v)`) | the NURBS curve of its control points carried into `uv` |
 //! | any other curve on a NURBS surface | [`PcurveError::NoClosedForm`] |
 //! | a NURBS curve within the tolerance of a procedural surface's net iso curve (a screw wall's row), as it runs or reversed, lifting onto it through the definition | [`Line2`] on the net's uv, which is the surface's: `t -> (t, f)`, or `(-t, f)` reversed |
 //! | circle about a procedural revolution's axis at a generator parameter that turns to it (a rim: the range's ends, or a line generator's exact root) | [`AngleLine2`] in `u`, the turn parameter's arc map, `v` fixed (row PF1135) |
@@ -71,6 +73,7 @@ use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Frame2, Sense};
+use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -729,9 +732,10 @@ fn span_at(iso: &NurbsCurve<3>, at: f64) -> Option<NurbsCurve<3>> {
 /// How a pcurve [`pcurve_standing`] gives stands to its curve.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Standing {
-    /// On it at every sample, to the rounding of the points compared.
+    /// On it at every sample (over the whole interval, for a NURBS curve on a NURBS surface
+    /// that is no iso line of it), to the rounding of the points compared.
     Exact,
-    /// Off it at a sample by more than rounding, within `res.approx()`: the form is of a
+    /// Off it at a sample, or by its bound, by more than rounding, within `res.approx()`: the form is of a
     /// curve near this one. How far off it is everywhere is the caller's to certify
     /// ([`pcurve_edge_gap`](crate::pcurve_edge_gap)).
     Near,
@@ -760,12 +764,17 @@ pub fn pcurve_standing(
     let points = ts.map(|t| curve.point(t));
     if let (Curve::Nurbs(c), Surface::Nurbs(s)) = (curve, surface) {
         let periodic = |a: ParamAxis| seamed(s, a);
-        // an affine net has the curve's image whether or not it is an iso line, which is told
-        // first for its simpler form; a curve standing off the net's plane has neither
+        // the iso line is told first, for its simpler form; any other curve's form holds by its
+        // bound over the whole interval, not by the samples
         let Some(pc) = iso_line(c, s, periodic, points[0], over, tol) else {
-            let pc = on_affine_net(c, s).ok_or(no_form)?;
-            let fit = lifted(&pc, curve, surface, &ts, &points, tol).map_err(|_| no_form)?;
-            return Ok((pc, fit));
+            let (pc, off) = on_net(c, s, over, tol).ok_or(no_form)?;
+            let exact = off <= lift_rounding(curve, surface, &points);
+            let standing = if exact {
+                Standing::Exact
+            } else {
+                Standing::Near
+            };
+            return Ok((pc, standing));
         };
         let fit = lifted(&pc, curve, surface, &ts, &points, tol)?;
         return Ok((pc, fit));
@@ -3415,67 +3424,192 @@ fn tube_circle(
     Some(Curve2::AngleLine(line))
 }
 
-/// A NURBS curve on a net whose map is affine, `S(u, v) = O + u X + v Y` ([`affine_net`]): the
-/// NURBS curve of its control points through the inverse map, on its own knots and weights
-/// (an affine map of a B-spline is the B-spline of the mapped points). Exact for a curve in
-/// the net's plane; the caller's lifting check tells one off it.
-fn on_affine_net(c: &NurbsCurve<3>, s: &NurbsSurface<3>) -> Option<Curve2> {
-    let (o, x, y) = affine_net(s)?;
+/// How often [`covers`] halves the interval at most: a piece this short has not closed.
+const COVER_HALVINGS: u32 = 40;
+
+/// The pcurve of a NURBS curve `C` on the net `S` as it is stored, and a bound on
+/// `|S(p(t)) - C(t)|` over all of `over`, at most `tol`; `None` where the bound does not close
+/// (row PF6562).
+///
+/// `p` is the curve of `C`'s control points `C_k` carried into `uv` by the inverse of a linear
+/// map `A(u, v) = O + u X + v Y` through three corners of the net, on `C`'s own knots and
+/// weights. `A` only proposes `p`; no surface is read as a plane. What is accepted is `S`'s own
+/// distance, in two parts, every step of both in interval arithmetic:
+///
+/// - `|A(p(t)) - C(t)| <= max_k |A(p_k) - C_k|` over the controls of the spans that meet
+///   `over`: both are the same convex combination of their controls, the weights positive;
+/// - `|S - A| <= d = max_ij |S_ij - A(g_i, h_j)|` on the net's domain, `g`, `h` its Greville
+///   parameters: `A` is the B-spline with those controls (linear precision), and the difference
+///   lies in its controls' hull. This is the net's departure from linear, which a curved or
+///   unevenly paced net has too large to pass.
+///
+/// The second part holds only where `p` stays on the net's domain. [`covers`] proves that over
+/// `over`, to an allowance `e` past each side (`tol` in space, for a curve that runs along a
+/// side to rounding). There the end piece runs on, and de Boor's algorithm takes at each of its
+/// `n` steps a combination whose coefficients sum in size to at most `1 + 2 e / h`, `h` the
+/// shortest span: the part is `d (1 + 2 e / h)^n` for each direction.
+fn on_net(
+    c: &NurbsCurve<3>,
+    s: &NurbsSurface<3>,
+    over: Extent1d,
+    tol: f64,
+) -> Option<(Curve2, f64)> {
+    let all = c.knot_vector().domain();
+    if over.min() < all.min() || over.max() > all.max() {
+        return None;
+    }
+    if c.weights().is_some_and(|w| !w.iter().all(|w| *w > 0.0)) {
+        return None;
+    }
+    let map = near_linear(s, tol)?;
     // the dual basis of (x, y) in their plane
+    let (x, y) = (map.x, map.y);
     let (xx, xy, yy) = (x.dot(x), x.dot(y), y.dot(y));
     let det = xx * yy - xy * xy;
     if det.is_nan() || det <= 0.0 {
         return None;
     }
     let (dx, dy) = ((x * yy - y * xy) / det, (y * xx - x * xy) / det);
-    let points = c.points().iter().map(|&p| {
-        let d = Point3::from_array(p) - o;
-        [d.dot(dx), d.dot(dy)]
-    });
+    let uv: Vec<[f64; 2]> = c
+        .points()
+        .iter()
+        .map(|&p| {
+            let d = Point3::from_array(p) - map.o;
+            [d.dot(dx), d.dot(dy)]
+        })
+        .collect();
+    let mut off = 0.0_f64;
+    for (k, w) in c.knots().windows(2).enumerate() {
+        let &[a, b] = w else { continue };
+        if !(a < b && b > over.min() && a < over.max()) {
+            continue;
+        }
+        let held = k.checked_sub(c.degree())?..=k;
+        for (&[u, v], &p) in uv.get(held.clone())?.iter().zip(c.points().get(held)?) {
+            off = off.max(map.miss([Ivl::from(u), Ivl::from(v)], p));
+        }
+    }
     let weights = c.weights().map(<[f64]>::to_vec);
-    let n = NurbsCurve::new(c.knot_vector().clone(), points.collect(), weights).ok()?;
-    Some(Curve2::Nurbs(Arc::new(n)))
+    let pc = Curve2::Nurbs(Arc::new(
+        NurbsCurve::new(c.knot_vector().clone(), uv, weights).ok()?,
+    ));
+    let mut net = Ivl::from(map.off);
+    let mut chart = [Ivl::whole(); 2];
+    for ((axis, along), side) in [(ParamAxis::U, x), (ParamAxis::V, y)]
+        .into_iter()
+        .zip(&mut chart)
+    {
+        let knots = s.knot_vector(axis);
+        let past = 0.5 * tol / along.length();
+        let breaks: Vec<f64> = knots.breakpoints().map(|(k, _)| k).collect();
+        let least = breaks
+            .windows(2)
+            .filter_map(|w| Some((Ivl::from(*w.get(1)?) - Ivl::from(*w.first()?)).lo))
+            .fold(f64::INFINITY, f64::min);
+        if !(past > 0.0 && least > 0.0 && least.is_finite()) {
+            return None;
+        }
+        let grown = Ivl::from(1.0) + Ivl::from(2.0) * Ivl::from(past) / Ivl::from(least);
+        for _ in 0..knots.degree() {
+            net = net * grown;
+        }
+        let d = knots.domain();
+        *side = Ivl::new(d.min() - past, d.max() + past);
+    }
+    let bound = (Ivl::from(off) + net).hi;
+    // a bound that is not a number does not pass either
+    (bound <= tol && covers(&pc, over, chart)).then_some((pc, bound))
 }
 
-/// The affine map `O + u X + v Y` a clamped net without weights is (`O`, `X`, `Y`): every
-/// control point is that map's at its Greville parameters, which reproduce it exactly, to the
-/// rounding of its coordinates. `None` for any other net.
-fn affine_net(s: &NurbsSurface<3>) -> Option<(Point3, Vec3, Vec3)> {
+/// Whether `pc`'s points over `over` are proved to lie in the box `chart`: the interval is
+/// halved until each piece's enclosure does.
+fn covers(pc: &Curve2, over: Extent1d, chart: [Ivl; 2]) -> bool {
+    let within = |x: Ivl, side: Ivl| x.is_finite() && side.lo <= x.lo && x.hi <= side.hi;
+    let apart = |x: Ivl, side: Ivl| x.is_finite() && (x.hi < side.lo || side.hi < x.lo);
+    let mut pieces = vec![(over.min(), over.max(), COVER_HALVINGS)];
+    while let Some((a, b, left)) = pieces.pop() {
+        let p = pc.enclose_jet_over(a, b).point;
+        let at = [(p.x, chart[0]), (p.y, chart[1])];
+        if at.iter().all(|&(x, side)| within(x, side)) {
+            continue;
+        }
+        let m = 0.5 * (a + b);
+        if left == 0 || !(m > a && m < b) || at.iter().any(|&(x, side)| apart(x, side)) {
+            return false;
+        }
+        pieces.extend([(a, m, left - 1), (m, b, left - 1)]);
+    }
+    true
+}
+
+/// The map `o + u x + v y`, its numbers exact as they stand, and how far a net stands from it
+/// on the net's domain, at most ([`near_linear`]).
+struct NearLinear {
+    o: Point3,
+    x: Vec3,
+    y: Vec3,
+    off: f64,
+}
+
+impl NearLinear {
+    /// At least the distance from the map's point at `uv` to `p`; infinite where the
+    /// arithmetic does not stay finite.
+    fn miss(&self, [u, v]: [Ivl; 2], p: [f64; 3]) -> f64 {
+        let part = |o: f64, x: f64, y: f64, p: f64| {
+            (Ivl::from(o) + u.times_point(x) + v.times_point(y) - Ivl::from(p)).mag()
+        };
+        let [px, py, pz] = p;
+        norm3_upper([
+            part(self.o.x, self.x.x, self.y.x, px),
+            part(self.o.y, self.x.y, self.y.y, py),
+            part(self.o.z, self.x.z, self.y.z, pz),
+        ])
+    }
+}
+
+/// The linear map through three corners of the unweighted net `s`, with the most any control
+/// point stands off it at its Greville parameters ([`on_net`]); `None` as soon as one stands
+/// off by more than `tol`, which a curved net's first few do.
+fn near_linear(s: &NurbsSurface<3>, tol: f64) -> Option<NearLinear> {
     if s.weights().is_some() {
         return None;
     }
-    let at = |axis: ParamAxis| {
+    let greville = |axis: ParamAxis| {
         let k = s.knot_vector(axis);
         let p = k.degree();
         (0..k.point_count())
-            .map(|i| Some(k.knots().get(i + 1..=i + p)?.iter().sum::<f64>() / p as f64))
-            .collect::<Option<Vec<f64>>>()
+            .map(|i| {
+                let held = k.knots().get(i + 1..=i + p)?;
+                let sum = held.iter().fold(Ivl::from(0.0), |m, &t| m + Ivl::from(t));
+                Some(sum / Ivl::from(p as f64))
+            })
+            .collect::<Option<Vec<Ivl>>>()
     };
-    let (us, vs) = (at(ParamAxis::U)?, at(ParamAxis::V)?);
+    let (us, vs) = (greville(ParamAxis::U)?, greville(ParamAxis::V)?);
     let net = s.points();
-    let point = |i: usize, j: usize| net.get(i, j).map(|&p| Point3::from_array(p));
     let (iu, jv) = (us.len().checked_sub(1)?, vs.len().checked_sub(1)?);
-    let (u0, u1) = (*us.first()?, *us.last()?);
-    let (v0, v1) = (*vs.first()?, *vs.last()?);
-    let p00 = point(0, 0)?;
-    let x = (point(iu, 0)? - p00) / (u1 - u0);
-    let y = (point(0, jv)? - p00) / (v1 - v0);
-    let size = net
-        .points()
-        .iter()
-        .flatten()
-        .fold(0.0_f64, |m, c| m.max(c.abs()));
-    let slack = 64.0 * f64::EPSILON * size;
+    let corner = |i: usize, j: usize| net.get(i, j).map(|&p| Point3::from_array(p));
+    let (u0, u1) = (us.first()?.mid(), us.last()?.mid());
+    let (v0, v1) = (vs.first()?.mid(), vs.last()?.mid());
+    let p00 = corner(0, 0)?;
+    let x = (corner(iu, 0)? - p00) / (u1 - u0);
+    let y = (corner(0, jv)? - p00) / (v1 - v0);
+    let mut map = NearLinear {
+        o: p00 - x * u0 - y * v0,
+        x,
+        y,
+        off: 0.0,
+    };
     for (i, &u) in us.iter().enumerate() {
         for (j, &v) in vs.iter().enumerate() {
-            let q = p00 + x * (u - u0) + y * (v - v0);
-            let off = (point(i, j)? - q).length();
-            if off.is_nan() || off > slack {
+            let miss = map.miss([u, v], *net.get(i, j)?);
+            if miss.is_nan() || miss > tol {
                 return None;
             }
+            map.off = map.off.max(miss);
         }
     }
-    Some((p00 - x * u0 - y * v0, x, y))
+    Some(map)
 }
 
 /// A curve on a plane through the plane's affine uv, `((p - O) . X, (p - O) . Y)`: exact

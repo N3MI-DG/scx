@@ -20,14 +20,16 @@ use crate::sc::b3::{
     full_clean, has_vertex, mm, p2, p3, plane_xy, polygon, round_or_chamfer, shells, union, vol,
     with_cx,
 };
+use scx_blend::MadeFace;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
-use scx_check::{Class, Scope};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_check::{Class, Scope, Undecided};
 use scx_num::budget::Stop;
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Segment;
+use scx_ssi::SsiError;
 
 fn blend_edges(b: &Brep, edges: Vec<EdgeId>, size: f64, round: bool) -> Brep {
     let ask = if round {
@@ -804,6 +806,88 @@ fn stepped_plate_outline_chamfers_through_a_near_tangent_kink() {
     assert_eq!(found, 4, "the generator mitres' cone uses");
 }
 
+/// Whether `u` is the one pair left open on the boss's image (row PF6562): its wall against the
+/// round at its foot, refused [`SsiError::Unresolved`]. No other pair and no other cause is.
+fn wall_against_round(u: &Undecided, wall: FaceId, round: FaceId) -> bool {
+    matches!(u, Undecided::SsiRefused { a, b, cause: SsiError::Unresolved { .. } }
+        if [*a, *b] == [wall, round] || [*a, *b] == [round, wall])
+}
+
+/// The boss's wall in `out`: the face of the asked edge `foot` of `body` that the blend keeps
+/// and that touches the made face `round` along the arc of radius `big` about the z axis at
+/// height `z`, half a turn of it.
+fn wall_along(body: &Brep, foot: EdgeId, out: &Brep, round: FaceId, big: f64, z: f64) -> FaceId {
+    let old: Vec<FaceId> = faces_of(body, foot);
+    let mut found = Vec::new();
+    for e in out.edges() {
+        let on = faces_of(out, e.id());
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        let at = |k: u32| {
+            let s = f64::from(k) / 16.0;
+            curve.point(interval.min() * (1.0 - s) + interval.max() * s)
+        };
+        let on_arc = (0..=16).map(at).all(|p| {
+            let rho = (p.x * p.x + p.y * p.y).sqrt();
+            (rho - big).abs() < 1e-5 && (p.z - z).abs() < 1e-5
+        });
+        let half = (at(0) - at(16)).length() > 2.0 * big - 1e-4;
+        if on.contains(&round) && on_arc && half {
+            found.extend(on.into_iter().filter(|f| *f != round && old.contains(f)));
+        }
+    }
+    let [wall] = found[..] else {
+        panic!("the round touches the boss's wall along one arc: {found:?}");
+    };
+    wall
+}
+
+fn faces_of(b: &Brep, e: EdgeId) -> Vec<FaceId> {
+    b.edge(e).unwrap().fins().map(|f| f.face).collect()
+}
+
+/// [`wall_against_round`] takes the boss's wall against its round, in either order, refused
+/// `Unresolved`; not the round against the block's top, which it touches along an edge just
+/// as well, nor the wall and the round refused for another cause.
+#[test]
+fn only_the_boss_s_wall_against_its_round_unresolved_is_the_known_pair() {
+    let b = block([-20.0, 0.0, 0.0], [20.0, 30.0, 5.0]);
+    let body = union(&b, &cylinder([0.0, 0.0, 5.0], [0.0, 0.0, 1.0], 10.5, 30.0));
+    let foot = edges_at(&body, &[p3(0.0, 10.5, 5.0)])[0];
+    let m = with_cx(|cx| scx_blend::blend(&body, &[crate::sc::b3::round_ask(vec![foot], 2.0)], cx))
+        .unwrap();
+    let (out, round) = (&m.done.body, m.made[0].face());
+    let wall = wall_along(&body, foot, out, round, 10.5, 7.0);
+    let top = faces_of(&body, foot)
+        .into_iter()
+        .find(|&f| f != wall)
+        .unwrap();
+    assert!(
+        out.edges().any(|e| {
+            let on = faces_of(out, e.id());
+            on.contains(&top) && on.contains(&round)
+        }),
+        "the round touches the top too"
+    );
+    let at = p3(0.0, 10.5, 7.0);
+    let unresolved = SsiError::Unresolved {
+        at,
+        size: scx_num::units::Length::from_mm(1e-3),
+    };
+    let refused = |a, b, cause: &SsiError| Undecided::SsiRefused {
+        a,
+        b,
+        cause: *cause,
+    };
+    let known = |u: &Undecided| wall_against_round(u, wall, round);
+    assert!(known(&refused(wall, round, &unresolved)));
+    assert!(known(&refused(round, wall, &unresolved)));
+    assert!(!known(&refused(top, round, &unresolved)));
+    assert!(!known(&refused(wall, top, &unresolved)));
+    assert!(!known(&refused(wall, round, &SsiError::Uncertified { at })));
+}
+
 /// Row PF6562: the foot of a boss of radius 10.5 standing over a block's front edge, rounded 2
 /// along its half turn on the block's top. The boss's seam ends where the round does, and the
 /// round's contact on the top there is on the top's front edge, so it has no whole section and
@@ -814,10 +898,11 @@ fn stepped_plate_outline_chamfers_through_a_near_tangent_kink() {
 /// within the resolution, so its volume is within that times the round's area,
 /// `pi (pi r / 2) (R + r - 2 r / pi)`, of the closed form.
 ///
-/// Full is clean but for one pair on the image under `Prove`: the boss's wall against the
-/// round, which share their contact edge, left undecided along it (`SsiRefused`, the kind row
-/// PF6580 names). It is the check's, not the turn's: a boss made with its seam clear of the
-/// round, which nothing turns, has it at the same place.
+/// Full, asked in a context of its own with the default settings whatever the blend ran under,
+/// is clean but for at most one pair on the image rounded under `Prove`: the boss's wall
+/// against the round, `SsiRefused` with [`SsiError::Unresolved`] along the arc they touch on
+/// ([`wall_against_round`], the kind row PF6580 names). It is the check's, not the turn's: a
+/// boss made with its seam clear of the round, which nothing turns, has it at the same place.
 #[test]
 fn a_boss_over_a_block_s_edge_is_rounded_at_its_foot_as_its_nurbs_image() {
     use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
@@ -851,18 +936,17 @@ fn a_boss_over_a_block_s_edge_is_rounded_at_its_foot_as_its_nurbs_image() {
             let (mut scratch, stop) = (Scratch::new(), scx_num::budget::Stop::new());
             let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
             let ask = crate::sc::b3::round_ask(edges_at(b, &[p3(0.0, big, 5.0)]), r);
+            let foot = ask.edges[0];
             match scx_blend::blend(b, &[ask], &mut cx) {
                 Ok(m) => {
+                    let [round] = m.made.iter().map(MadeFace::face).collect::<Vec<_>>()[..] else {
+                        panic!("{what}: {} faces made", m.made.len());
+                    };
                     let out = m.done.body;
+                    let wall = wall_along(b, foot, &out, round, big, 5.0 + r);
                     let found =
                         with_cx(|cx| scx_check::check(&out, cx, scx_check::Scope::Full)).unwrap();
-                    let known = |u: &scx_check::Undecided| {
-                        matches!(u, scx_check::Undecided::SsiRefused { a, b, .. }
-                        if out.edges().any(|e| {
-                            let on: Vec<_> = e.fins().map(|f| f.face).collect();
-                            on.contains(a) && on.contains(b)
-                        }))
-                    };
+                    let known = |u: &Undecided| wall_against_round(u, wall, round);
                     let decided = if name != "analytic" && proofs == Proofs::Prove {
                         found.undecided.len() <= 1 && found.undecided.iter().all(known)
                     } else {
@@ -878,7 +962,7 @@ fn a_boss_over_a_block_s_edge_is_rounded_at_its_foot_as_its_nurbs_image() {
                     } else {
                         area * out.resolution().approx().mm()
                     };
-                    if (v - want).abs() > within || faces(&out) != 10 {
+                    if !v.is_finite() || (v - want).abs() > within || faces(&out) != 10 {
                         off.push(format!("{what}: {v} against {want}, {} faces", faces(&out)));
                     }
                 }

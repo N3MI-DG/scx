@@ -805,7 +805,8 @@ pub(super) fn room(
     place(&hull, face)
 }
 
-/// [`super::period_band`] of the face `rec` on the closed B-spline `c`.
+/// [`super::period_band`] of the face `rec` on the closed B-spline `c`. An edge's `u` range is
+/// proved ([`span`]); the reach beside it is probed ([`part`]) at one `v` of the edge, its start's.
 pub(super) fn band(
     body: &Brep,
     rec: &FaceRecord,
@@ -855,10 +856,12 @@ pub(super) fn band(
     Some(hull)
 }
 
-/// The least dyadic part of a turn, at most a half, that takes the point of `c` at `uv` to one
-/// `reach` or more away along `u` (`way` its sign); `None` where a half turn does not. A margin
-/// for where a seam is put, up to twice the reach, not a bound: the caller's blend is proved on
-/// the body the seam is turned on.
+/// The first of the parts `2^-20, 2^-19, .., 1/2` of a turn whose point, that part along `u`
+/// from the point of `c` at `uv` (`way` its sign), is `reach` or more from it; `None` where none
+/// is. Points of the surface are sampled, one for each part, to choose a place for a seam and
+/// for nothing else: they bound neither the distance of the points between them nor that of
+/// the rest of an edge from the seam placed, and no caller may read a clearance off them. The
+/// blend is proved on the body the seam is turned on.
 fn part(c: &Closed, uv: Point2, way: f64, reach: f64) -> Option<f64> {
     let wrapped = |u: f64| c.start + (u - c.start).rem_euclid(c.period);
     let from = c.surface.point(Point2::new(wrapped(uv.x), uv.y));

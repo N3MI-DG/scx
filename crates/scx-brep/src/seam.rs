@@ -1858,7 +1858,9 @@ pub fn seam_room_clear_of(body: &Brep, face: FaceId, band: &Hull) -> Result<Seam
 
 /// The band about edges of the closed B-spline `face`, for [`seam_room_beside`]: the hull, in
 /// turns of the face's period from where its seam is, of each edge of `on` on the face and of
-/// each vertex of `ends` on its loops, each widened by its reach (mm) along the face's `u`.
+/// each vertex of `ends` on its loops, each widened along the face's `u` by a part of a turn
+/// whose sampled point is its reach (mm) away: a choice of where the seam may go, not a
+/// proved clearance from the edges.
 /// `None` for a face that is no closed B-spline ([`seam_frame`] reads the others). A reach
 /// that no part of a turn spans makes the hull whole.
 #[must_use]

@@ -1370,7 +1370,8 @@ fn own_seams(body: &Brep, v: VertexId) -> Vec<FaceId> {
 }
 
 /// The hull on `face`'s [`cut_frame`], or in turns of its period for a closed B-spline
-/// ([`period_band`]), of the band of `asks` ([`off_crowded_ends`]).
+/// ([`period_band`], whose widths are sampled: they choose the seam's place and prove no
+/// clearance), of the band of `asks` ([`off_crowded_ends`]).
 fn band(body: &Brep, face: FaceId, asks: &[BlendAsk], cx: &Cx<'_>) -> Option<Hull> {
     let f = body.face(face)?;
     let uses = || f.record().loops.iter().flat_map(|l| &l.uses);
