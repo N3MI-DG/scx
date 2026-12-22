@@ -1,12 +1,17 @@
 // Written for solidcorex. Apache-2.0.
-//! [`fair_faces`]: the picked NURBS faces of a solid faired (research 88 PT31, the pin's
+//! [`fair_faces`]: the picked NURBS faces of a solid or a sheet faired (research 88 PT31, the pin's
 //! kernel `fair_faces`).
 //!
 //! Each face's control net is faired by [`scx_nurbs_surface::fair::fair_surface`], its
 //! boundary rows held (and with [`Hold::Tangent`] the rows next to them), so its edges are
 //! the same curves bit for bit and the faces about it are not touched; the moved inner
-//! points go in through [`scx_local::move_face_cvs`], the body's one control-point edit,
-//! and the body is proved at the exit ([`crate::exit_since`]).
+//! points go in through [`scx_local::move_face_cvs`], the body's one control-point edit.
+//! An open edge of a sheet is an edge like any other: its position is held, and with
+//! [`Hold::Tangent`] the face's tangent plane along it.
+//!
+//! The fairing is the same for a solid and a sheet; only what is proved after it differs,
+//! by whether the body bounds material ([`Finished`]): a solid is proved at the exit
+//! ([`crate::exit_since`]), a sheet has no contract and is returned as the edit made it.
 //!
 //! As the pin's: the picks are deduplicated in order; a face whose every control point the
 //! hold covers (a single-span cubic with [`Hold::Tangent`], an extruded curve's two rows) is
@@ -32,7 +37,7 @@ use scx_surface::Surface;
 
 use crate::error::Feature;
 use crate::error::{Caused, FeatureError, Stage, StepName};
-use crate::exit::{Featured, exit_since};
+use crate::exit::{Finished, exit_since};
 
 pub use scx_nurbs_surface::fair::Hold;
 
@@ -105,8 +110,9 @@ impl std::error::Error for FairCause {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct Faired {
-    /// The body, proved; its changes name each moved face as modified.
-    pub featured: Featured<NetMoved>,
+    /// The body, a solid or a sheet as the one given; its changes name each moved face as
+    /// modified.
+    pub body: Finished<NetMoved>,
     /// The faces' fairing together (module notes).
     pub fairing: FairReport,
 }
@@ -127,8 +133,8 @@ fn fail(stage: Stage, cause: FairCause) -> Error {
 ///
 /// [`FairCause::NoFaces`] and [`FairCause::NoFace`] at [`Stage::Params`]; at
 /// [`Stage::Make`], [`FairCause::Net`] for a face that is not a whole NURBS box or an edit
-/// that failed, and [`FairCause::Fair`] for a net the fairing refuses; the contract at the
-/// exit.
+/// that failed, and [`FairCause::Fair`] for a net the fairing refuses; for a solid, the
+/// contract at the exit.
 pub fn fair_faces(
     body: &Brep,
     faces: &[FaceId],
@@ -193,8 +199,20 @@ pub fn fair_faces(
     // Every face held: the body as it was, nothing changed.
     let done =
         done.unwrap_or_else(|| Done::new(body.clone(), Changes::default(), Report::empty(0)));
-    let featured = exit_since(Feature::Fair, body, done, cx, Contacts::Refused)?;
-    Ok(Faired { featured, fairing })
+    // Only a body that bounds material has a contract to prove; the fairing keeps the
+    // topology, so the body given says which.
+    let body = if body.regions().any(|r| r.is_solid()) {
+        Finished::Solid(exit_since(
+            Feature::Fair,
+            body,
+            done,
+            cx,
+            Contacts::Refused,
+        )?)
+    } else {
+        Finished::Sheet(done)
+    };
+    Ok(Faired { body, fairing })
 }
 
 /// Two edits in turn as one.

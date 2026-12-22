@@ -141789,3 +141789,28 @@ or new external dependency; determinism by plain f64 and `fmath`.
   stay within that tolerance of square over the whole section (`on_edge::EndCut::square`, the edge roll's too).
   Test `a_wide_round_s_far_vertex_is_on_the_nose_s_own_tangent_plane`.
 - Left: the exact NURBS nose (the ledge's class reads an analytic cylinder only), row PF6272.
+
+## PF5359 and PF5003 as built (2026-12-22): fairing the faces of a sheet
+
+**The pin.** `fair_faces` (kernel-solidcore `fair.rs`) has no solid or sheet branch: it swaps
+each picked face's surface in the body's record and keeps every loop, edge and vertex. What it
+holds is the net's border: position with `keep_edges` off, position and tangent plane with it
+on (`Hold::Boundary` and `Hold::Tangent` here). An open edge is held as a shared one is.
+
+**The cause here.** The fairing itself already took a sheet; the exit then ran the solid
+contract, which refuses every sheet face (`face_not_bounding`).
+
+**Landed.** `scx_surfacing::fair::fair_faces` takes a solid or a sheet, fairing both alike.
+What is proved after differs, by whether the given body has a solid region: a solid goes
+through `exit_since`; a sheet has no contract and is returned as the edit made it. The result
+type is `scx_surfacing::Finished<C>` (`Solid(Featured)` or `Sheet(Done)`), which was
+`fill::Filled` (PF3221); `Filled` is now its alias. `Faired::featured` became `Faired::body`.
+
+**Refused by name, unchanged.** A face with a hole or a trim inside its net (PT31 decision 2),
+a face not on a NURBS surface, no face picked, a face not in the body.
+
+**Pin tests.** `a_body_face_is_faired_with_its_edges_untouched_and_its_history_kept` (sheet
+half; its solid half was covered by the block) and
+`a_face_whose_edges_hold_its_whole_net_is_left_as_it_is`, in `scx-surfacing/tests/fair.rs`.
+
+**Sampled.** None.
