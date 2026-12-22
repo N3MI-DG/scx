@@ -2211,6 +2211,7 @@ fn traced_mitre(
             // traces with "Certify geometry" off (row PF4442), both ends kept as given: the rib
             // ends at the middle of `c`'s feet on the two nets, a gap to the rails' ends not
             // bounded against the merge reach (a miss is a `Rib` refusal, never a bad body)
+            let tol = within.mm();
             let mut decided = None;
             let got = n
                 .proofs
@@ -2219,9 +2220,7 @@ fn traced_mitre(
                     budget,
                     [side, c],
                     |_, _| Ok::<_, core::convert::Infallible>(Ok(None)),
-                    |budget, lic, ends| {
-                        sampled::mitre_between(lic, n, ends, within.mm(), budget, stop)
-                    },
+                    |budget, lic, ends| sampled::mitre_between(lic, n, ends, tol, budget, stop),
                 )
                 .unwrap_or_else(|never| match never {})
                 .settle_with(|mark| decided = Some(mark.site().basis()))?;
