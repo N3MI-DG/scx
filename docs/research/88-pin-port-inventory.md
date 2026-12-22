@@ -145570,3 +145570,17 @@ t2 1220zzLF on r22. The branch is one commit on current main (r5 to r23, PF5811 
 - Rounds: the pair was refused under Sample at 0.5, 1, 1.5 and 2 on 8d6311f7eb; main before this branch builds them. Held to an integral here; no round code changed.
 - The pin's extra faces (6 to 8 against 5) are the same round body: its volume is 3505.833814 with the seam at +x and at +y, with 8 and 6 faces.
 - sampled: no new site (`net_side_turn`'s). retries: none. pin-shape: none. splits: none.
+
+## PF6864 as built (2026-12-22): a refused build is no proof that nothing is shared
+
+`scx_boolean::interference` answered `Touch` where the common part's build refused with `ThinnerThanResolution` and it took the
+refusal for "nothing left". That is not what the refusal says: the build already leaves out material it has proved thinner than the
+resolution (PF3173) and then returns no body, which is still `Touch`. A refusal is what is left when the thinness is not proved.
+- `none_thinner` is gone: every refusal of the build comes back as that refusal, under its own name. No new name was needed.
+- **Census**, one CI run of the whole test suite: one query changes. A chamfered pin exactly 1e-5 off its hole, where the float
+  cannot tell the crescent from the resolution, was `Touch` and is `Refused(ThinnerThanResolution)`. Below 1e-5 it is still a touch
+  and past it an overlap.
+- **Probed**, 882 queries on rods 1e-6 to 1e-3 deep, walls parted or not: 69 overlaps that main calls `Touch` are refused by that
+  name; the other 813 answers are main's. PF6253 slice 2, not in this change, answers those 69 `Overlap`.
+- **Test.** `crates/scx-boolean/tests/pin_in_hole.rs::touches_below_the_zone`: at exactly one zone, an overlap or that refusal, never a touch.
+- sampled: none. retries: none. No pin function was ported.
