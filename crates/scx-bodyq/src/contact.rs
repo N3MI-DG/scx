@@ -1833,14 +1833,12 @@ fn search<'a>(
                     floor: f64,
                     best: &Best,
                     axis: &mut Axis| {
-        // perf: boxes no nearer than the best pair hold no nearer one, and boxes further apart
-        // than the aim asks settle the pair, before its cells' partials and other bounds are read
+        // perf: boxes further apart than the aim asks settle a pair the search starts from, and
+        // boxes no nearer than the best pair settle any other, before the other bounds are read
         let mut lo = box_gap(&pa.bx(), &pb.bx()).max(floor);
-        if lo >= best.upper {
-            return;
-        }
-        // (a pair of cells cut from others is asked whatever its boxes say: the edges a part is
-        // set aside for find a crossing that cells only close on, two balls' by their seams)
+        // (a pair cut from others is asked whatever its boxes say, even no nearer than the best:
+        // the edges a part is set aside for find a crossing that cells only close on, two balls'
+        // by their seams)
         if lo <= enough || seq >= started {
             for (i, (p, q)) in [(&pa, &pb), (&pb, &pa)].into_iter().enumerate() {
                 if let Part::Cell(c) = p
@@ -1852,6 +1850,9 @@ fn search<'a>(
                     return;
                 }
             }
+        }
+        if lo >= best.upper {
+            return;
         }
         if lo <= enough {
             lo = lo.max(lower(&pa, &pb));
