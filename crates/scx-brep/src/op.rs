@@ -798,6 +798,19 @@ impl Scratch {
         });
     }
 
+    /// Notes that something the operation running decided rests on evidence that owes `owed`
+    /// already (a sampled trace read by a later step, row `PF6410`): on the body, with the
+    /// basis that evidence has, [`Basis::Decided`] for a decision site's and
+    /// [`Basis::Sampled`] for any other. Not for a retry ([`Scratch::owe`]).
+    pub fn rest_on(&mut self, owed: Owed) {
+        match owed.site() {
+            Some(site) => {
+                self.note_on_run(site);
+            }
+            None => self.owe(owed, None),
+        }
+    }
+
     /// Where the notes of an operation starting now begin: an operation takes this at its start
     /// and settles the notes since it at its finish ([`settle`]). An operation run inside
     /// another settles its own notes on its own result, and the outer one's settle adds every

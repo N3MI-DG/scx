@@ -144,6 +144,7 @@ mod plan;
 mod planar_bands;
 mod planar_fill;
 mod query;
+mod rail_apart;
 mod region_writer;
 mod retried;
 mod rib_march;
