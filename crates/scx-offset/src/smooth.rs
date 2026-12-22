@@ -56,7 +56,7 @@ use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId, UseGeom, VertexId};
 use scx_curve::arcs::Arcs;
 use scx_curve::{AngleAxis, AngleLine2, Circle, Curve, Curve2, Line, Line2};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
+use scx_num::cert::{Basis, BoundSite, Cert, Claim, Method, Proofs, Reads, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
@@ -272,6 +272,11 @@ pub(crate) fn carry(
     }))
 }
 
+/// The faces whose new surface is a net on the `uv` of their own, read as a revolution, that is
+/// their offset at every `uv` of it to its fit's bound; with each what that bound owes where the
+/// fit was deferred (row `PF7043`).
+pub(crate) type SameUv = BTreeMap<FaceId, Option<Basis>>;
+
 /// The new curves of `body`'s edges on a net that are their old ones moved along a face's
 /// normal, for the join to take as given, and the records of those whose gap from a face is
 /// past the zone. Each is a line or circle ([`moved_curve`]) that lies on both faces' new
@@ -286,13 +291,18 @@ pub(crate) fn carry(
 ///   the edge moved along the net face's normal, as a flat through a ball's centre does. The
 ///   section of the two is that curve, read without a trace, which a net's pole stops.
 ///
-/// `alongs` is each moved face's distance along its natural normal. An end at a pole is not
+/// A meridian two pieces of one revolution share (row `PF7043`) is carried by a proof over
+/// all of it, always recorded ([`moved_meridian`]); its samples only turn an edge away.
+///
+/// `alongs` is each moved face's distance along its natural normal; `same_uv` the faces whose
+/// new surface is their own offset at the same `uv`. An end at a pole is not
 /// read for `w` (the normal there is the net's rounding), only for where the curve lies. Any
 /// other edge is left to the replacement's section.
 pub(crate) fn moved_edges(
     body: &Brep,
     alongs: &BTreeMap<FaceId, f64>,
-    new: &BTreeMap<FaceId, &Surface>,
+    (new, same_uv): (&BTreeMap<FaceId, &Surface>, &SameUv),
+    proofs: Proofs,
     budget: &mut Budget,
     stop: &Stop,
 ) -> (BTreeMap<EdgeId, Curve>, BTreeMap<EdgeId, Arc<Recorded>>) {
@@ -391,23 +401,28 @@ pub(crate) fn moved_edges(
                 };
                 // A rational arc between two faces of one round's net (a meridian the round
                 // was split along): the arc grown about its centre (row `PF4565`).
-                wa.as_ref()
-                    .and_then(|w| image(w, oa))
-                    .or_else(|| wb.as_ref().and_then(|w| image(w, ob)))
+                let held = |c: Option<Curve>, budget: &mut Budget| {
+                    c.filter(|c| on(c, sa, budget) && on(c, sb, budget))
+                };
+                held(wa.as_ref().and_then(|w| image(w, oa)), budget)
+                    .or_else(|| held(wb.as_ref().and_then(|w| image(w, ob)), budget))
                     .or_else(|| {
-                        wa.as_ref()
-                            .and_then(|w| moved_arc(curve, *interval, inner, w, tol))
+                        let arc = wa
+                            .as_ref()
+                            .and_then(|w| moved_arc(curve, *interval, inner, w, tol));
+                        held(arc, budget)
                     })
                     // A meridian two pieces of one revolution share (row `PF7043`).
                     .or_else(|| {
-                        wa.as_ref()
-                            .and_then(|w| moved_meridian((curve, *interval), pa, (oa, sa), inner, w, tol))
+                        let side = |f: FaceId, old, new, p| {
+                            let owed = *same_uv.get(&f)?;
+                            MovedRow::new(old, new, p, owed)
+                        };
+                        let rows = [side(fa, oa, sa, pa)?, side(fb, ob, sb, pb)?];
+                        let (c, record) = moved_meridian(&rows, proofs, tol, budget, stop)?;
+                        records.insert(edge.id(), record);
+                        Some(c)
                     })
-                    .or_else(|| {
-                        wb.as_ref()
-                            .and_then(|w| moved_meridian((curve, *interval), pb, (ob, sb), inner, w, tol))
-                    })
-                    .filter(|c| on(c, sa, budget) && on(c, sb, budget))
             } else if let (Some(wa), Some(wb)) = (&wa, &wb) {
                 // Near-tangent, on a quadric and a net (row `PF2212`): carried with its
                 // proved gap recorded.
@@ -887,85 +902,136 @@ fn moved_arc(
         .then_some(Curve::Circle(image))
 }
 
-/// The spline `curve` over `interval`, a meridian of the revolution `old` under its face's curve
-/// `p`, moved by `w` onto the net `new`: that net's own row at the same turn, over all of the
-/// meridian it holds, on `curve`'s parameter (row `PF7043`). The offset of a revolution is the
-/// revolution of its offset meridian on the same `uv` (`scx_surface::offset_revolved`), so two
-/// pieces of one revolution moved alike are one surface there: they touch along the edge and have
+/// One face's side of an edge along a meridian of its revolution (row `PF7043`): the net the
+/// face goes on, its own offset at the same `uv` ([`SameUv`]), and the edge's pcurve there, a line
+/// along the meridians at one turn.
+struct MovedRow<'a> {
+    new: &'a Surface,
+    pcurve: &'a Curve2,
+    /// The net's row at the pcurve's turn, on the edge's parameter, over all of the net.
+    row: NurbsCurve<3>,
+    /// What the net's fit owes, where it was deferred.
+    owed: Option<Basis>,
+}
+
+impl<'a> MovedRow<'a> {
+    /// The side of a face on `old` going on `new` whose pcurve is `pcurve`. `None` where `old` is
+    /// not a net read as a revolution, or `pcurve` no line whose turn is exactly one value.
+    fn new(
+        old: &Surface,
+        new: &'a Surface,
+        pcurve: &'a Curve2,
+        owed: Option<Basis>,
+    ) -> Option<Self> {
+        let (Surface::Nurbs(old), Surface::Nurbs(net)) = (old, new) else {
+            return None;
+        };
+        let turning = scx_surface::net_revolution(old)?.turn;
+        let line = pcurve.as_line()?;
+        let (from, rate) = (line.point(0.0), line.direction());
+        // the pcurve is `(turn, start + rate t)`
+        let (turn, across, start, rate) = match turning {
+            ParamAxis::U => (from.x, rate.x, from.y, rate.y),
+            ParamAxis::V => (from.y, rate.y, from.x, rate.x),
+        };
+        if across != 0.0 || rate == 0.0 {
+            return None;
+        }
+        let row = net.iso(turning, turn).ok()?;
+        let (row, start, rate) = if rate < 0.0 {
+            (row.reversed(), -start, -rate)
+        } else {
+            (row, start, rate)
+        };
+        let row = if rate == 1.0 && start == 0.0 {
+            row
+        } else {
+            on_knots(&row, |k| (k - start) / rate)?
+        };
+        Some(Self {
+            new,
+            pcurve,
+            row,
+            owed,
+        })
+    }
+}
+
+/// `c` on its knots mapped by `to` (increasing), its stored points kept: a rational curve's
+/// homogeneous ones, which its points and weights give only to rounding.
+fn on_knots(c: &NurbsCurve<3>, to: impl Fn(f64) -> f64) -> Option<NurbsCurve<3>> {
+    let knots = KnotVector::new(c.degree(), c.knots().iter().map(|&k| to(k)).collect()).ok()?;
+    match (c.weighted_points(), c.weights()) {
+        (Some(p), Some(w)) => NurbsCurve::from_homogeneous(knots, p.to_vec(), w.to_vec()),
+        _ => NurbsCurve::new(knots, c.points().to_vec(), None),
+    }
+    .ok()
+}
+
+/// `c` over `over`, a part of its domain or all of it.
+fn cut_to(c: &NurbsCurve<3>, over: Extent1d) -> Option<NurbsCurve<3>> {
+    let mut c = c.clone();
+    if over.min() > c.domain().min() {
+        c = c.split(over.min()).ok()?.1;
+    }
+    if over.max() < c.domain().max() {
+        c = c.split(over.max()).ok()?.0;
+    }
+    Some(c)
+}
+
+/// The image of an edge that two pieces of one revolution share, both of them
+/// moved, with its record (row `PF7043`): a net's own row at the edge's turn. Each side's net is
+/// its face's offset at the same `uv` and its pcurve a line along the meridians, so at every
+/// parameter the net's point there is the edge's own point moved, to the net's bound and the
+/// edge's accuracy. The two moved alike, they are one surface along the edge: they touch and have
 /// no section, and the pin carries it (`EdgeuseOffset`, a tangent sector).
 ///
-/// `p` is a line along the meridians, its turn exactly one value, so between any two samples too
-/// the edge is the old surface at that turn and `v(t)`, its moved point the exact offset there,
-/// and the row the net's point at the same `uv`: they part by no more than the offset's own
-/// proved bound and the edge's accuracy. The points at `ts` only tell that the net given is that
-/// offset (a face may be handed another surface). This is on `old`'s face alone: that the row
-/// lies on the edge's other face too the caller asks at its samples, as of every tangent edge.
-/// `None` where `old` is no revolution, `p` is no
-/// such line, or a point of the row at `ts` is farther than `tol` from the moved one.
+/// Each side's row is tried on both sides, over all the two rows share (the pieces may be
+/// continued by different margins), where the replacement finds its new ends: its gap from each
+/// net's point on that side's pcurve is bounded at every parameter ([`pcurve_edge_gap`]), the
+/// row's rounding and its knots' included. The image ends there, so no edge on it leaves what is
+/// bounded. The first within `tol` of both is the image,
+/// that bound recorded; the record is deferred where a net's fit is, and none is given where
+/// `proofs` does not take it. `None` leaves the edge to the faces' section.
+///
+/// **Cost.** Up to four gaps of a curve from a net's row, in closed form where the row is on the
+/// net's own knots.
 fn moved_meridian(
-    (curve, interval): (&Curve, Extent1d),
-    p: &Curve2,
-    (old, new): (&Surface, &Surface),
-    ts: &[f64],
-    w: &dyn Fn(f64) -> Option<Vec3>,
+    sides: &[MovedRow<'_>; 2],
+    proofs: Proofs,
     tol: f64,
-) -> Option<Curve> {
-    let Surface::Nurbs(n) = new else {
-        return None;
-    };
-    let turning = if let Surface::Nurbs(o) = old {
-        scx_surface::net_revolution(o)?.turn
-    } else {
-        scx_surface::revolution_axis(old)?;
-        ParamAxis::U
-    };
-    let Curve2::Line(line) = p else {
-        return None;
-    };
-    let across = match turning {
-        ParamAxis::U => line.direction().x,
-        ParamAxis::V => line.direction().y,
-    };
-    if across != 0.0 {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<(Curve, Arc<Recorded>)> {
+    let owed = sides.iter().find_map(|s| s.owed);
+    if owed.is_some_and(|b| !proofs.accepts(BoundSite::FitWithin, &b)) {
         return None;
     }
-    // a point of `p` as (its turn, its place along the meridian)
-    let at = |t: f64| {
-        let q = p.point(t);
-        match turning {
-            ParamAxis::U => (q.x, q.y),
-            ParamAxis::V => (q.y, q.x),
+    let [a, b] = sides.each_ref().map(|s| s.row.domain());
+    let over = Extent1d::new(a.min().max(b.min()), a.max().min(b.max()))?;
+    // the bound recorded is past the gap by at most this
+    let aim = Aim::Width(tol / 64.0);
+    sides.iter().find_map(|from| {
+        let image = Curve::Nurbs(Arc::new(cut_to(&from.row, over)?));
+        let mut bound = 0.0_f64;
+        for on in sides {
+            let gap = pcurve_edge_gap(on.new, on.pcurve, &image, &over, aim, budget, stop).ok()?;
+            bound = bound.max(gap.upper());
         }
-    };
-    let row = n.iso(turning, at(*ts.first()?).0).ok()?;
-    // the edge's parameter `t` along the row: `v = from + rate (t - t0)`
-    let (t0, t1) = (interval.min(), interval.max());
-    let from = at(t0).1;
-    let rate = (at(t1).1 - from) / (t1 - t0);
-    if !rate.is_finite() || rate == 0.0 {
-        return None;
-    }
-    let row = if rate < 0.0 { row.reversed() } else { row };
-    let start = if rate < 0.0 { -from } else { from };
-    let row = if rate == 1.0 && from == t0 {
-        row
-    } else {
-        let knots = row
-            .knots()
-            .iter()
-            .map(|k| t0 + (k - start) / rate.abs())
-            .collect();
-        NurbsCurve::new(
-            KnotVector::new(row.degree(), knots).ok()?,
-            row.points().to_vec(),
-            row.weights().map(<[f64]>::to_vec),
-        )
-        .ok()?
-    };
-    let row = Curve::Nurbs(Arc::new(row));
-    ts.iter()
-        .all(|&t| w(t).is_some_and(|w| row.point(t).distance(curve.point(t) + w) <= tol))
-        .then_some(row)
+        if bound > tol {
+            return None;
+        }
+        let length = Length::from_mm(bound);
+        let basis = owed.unwrap_or(Basis::Certified(Cert {
+            claim: Claim::CurveOnSurfaces,
+            bound: length,
+            method: Method::Interval,
+            reads: Reads::NONE,
+        }));
+        let acc = Accuracy::new(length)?;
+        Some((image, Arc::new(Recorded { acc, basis })))
+    })
 }
 
 /// Whether a face of `body` has a pole at `v`.
@@ -1090,15 +1156,16 @@ fn put(ends: &mut BTreeMap<VertexId, Point3>, v: VertexId, p: Point3, tol: f64) 
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
     use super::*;
     use scx_num::vector2d::Point2;
     use scx_nurbs_surface::{Net, NurbsSurface};
 
-    /// The cylinder of radius `r` about z from `z = 0` to 3 as a net, its turn along `u` over
-    /// `[0, 1]`, its height along `v`.
-    fn tube(r: f64) -> Surface {
+    /// The tube of radius `r` about z over the heights `[lo, hi]` as a net, its turn along `u`
+    /// over `[0, 1]`, its height along `v`, its radius `bump` more at one control point: a smooth
+    /// wave of the cubic generator, nought outside `(0.76, 0.84)`.
+    fn tube(r: f64, [lo, hi]: [f64; 2], bump: f64) -> Surface {
         let ring = [
             (1.0, 0.0),
             (1.0, 1.0),
@@ -1110,9 +1177,15 @@ mod tests {
             (1.0, -1.0),
             (1.0, 0.0),
         ];
+        let mut tall = vec![lo; 4];
+        tall.extend([0.76, 0.78, 0.80, 0.82, 0.84]);
+        tall.extend([hi; 4]);
         let (mut points, mut weights) = (Vec::new(), Vec::new());
         for (i, (x, y)) in ring.iter().enumerate() {
-            for z in [0.0, 3.0] {
+            for j in 0..9 {
+                // the control heights of `z = v`
+                let z = (tall[j + 1] + tall[j + 2] + tall[j + 3]) / 3.0;
+                let r = if j == 4 { r + bump } else { r };
                 points.push([r * x, r * y, z]);
                 weights.push(if i % 2 == 0 { 1.0 } else { 0.5_f64.sqrt() });
             }
@@ -1122,41 +1195,119 @@ mod tests {
         ];
         let net = NurbsSurface::new(
             KnotVector::new(2, turn).unwrap(),
-            KnotVector::new(1, vec![0.0, 0.0, 3.0, 3.0]).unwrap(),
-            Net::new(9, 2, points).unwrap(),
-            Some(Net::new(9, 2, weights).unwrap()),
+            KnotVector::new(3, tall).unwrap(),
+            Net::new(9, 9, points).unwrap(),
+            Some(Net::new(9, 9, weights).unwrap()),
         )
         .unwrap();
         Surface::Nurbs(Arc::new(net))
     }
 
+    const ALL: [f64; 2] = [0.0, 3.0];
+    const ZONE: f64 = 1e-6;
+
+    /// The pcurve `(turn + off t, from + rate t)`.
+    fn along(from: f64, rate: f64, off: f64) -> Curve2 {
+        Curve2::Line(Line2::new(Point2::new(0.3, from), Vec2::new(off, rate)).unwrap())
+    }
+
+    /// The image of the edge under `p`, two faces on the tube of radius 2 going on `new`.
+    fn image(
+        new: [&Surface; 2],
+        p: &Curve2,
+        owed: [Option<Basis>; 2],
+        proofs: Proofs,
+    ) -> Option<(Curve, Arc<Recorded>)> {
+        let old = tube(2.0, ALL, 0.0);
+        let sides = [
+            MovedRow::new(&old, new[0], p, owed[0])?,
+            MovedRow::new(&old, new[1], p, owed[1])?,
+        ];
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        moved_meridian(&sides, proofs, ZONE, &mut budget, &stop)
+    }
+
     /// The image is on the edge's own parameter whichever way and however fast the edge runs
-    /// along the meridian; a pcurve that turns, however little, has none, and neither has a
-    /// net that is not the offset.
+    /// along the meridian; an edge that turns, however little, has none.
     #[test]
     fn a_meridians_image_runs_as_its_edge_does() {
-        let (old, new) = (tube(2.0), tube(2.5));
-        // the meridian at a quarter turn, `x = 0`, and its move
-        let w = |_: f64| Some(Vec3::new(0.0, 0.5, 0.0));
-        let over = Extent1d::new(0.25, 1.25).unwrap();
-        let ts = samples(over);
+        let new = tube(2.5, ALL, 0.0);
         for (from, rate) in [(0.0, 1.0), (0.5, 1.5), (3.0, -1.0), (2.75, -2.0)] {
-            let edge = Curve::Line(
-                Line::new(Point3::new(0.0, 2.0, from), Vec3::new(0.0, 0.0, rate)).unwrap(),
-            );
-            let along = |turn: f64| {
-                Curve2::Line(Line2::new(Point2::new(0.25, from), Vec2::new(turn, rate)).unwrap())
+            let of = |off| {
+                image(
+                    [&new, &new],
+                    &along(from, rate, off),
+                    [None; 2],
+                    Proofs::Prove,
+                )
             };
-            let image = |p: &Curve2, new: &Surface| {
-                moved_meridian((&edge, over), p, (&old, new), &ts, &w, 1e-9)
-            };
-            let got = image(&along(0.0), &new).unwrap();
+            let (got, record) = of(0.0).unwrap();
             for t in [0.25, 0.3, 0.77, 1.25] {
-                let want = Point3::new(0.0, 2.5, from + rate * t);
+                let want = new.point(Point2::new(0.3, from + rate * t));
                 assert!(got.point(t).distance(want) < 1e-12, "{from} {rate} at {t}");
             }
-            assert!(image(&along(1e-12), &new).is_none(), "{from} {rate}");
-            assert!(image(&along(0.0), &tube(2.4)).is_none(), "{from} {rate}");
+            assert!(record.acc.length().mm() <= ZONE);
+            assert!(matches!(record.basis, Basis::Certified(_)));
+            assert!(of(1e-12).is_none(), "{from} {rate}");
+        }
+    }
+
+    /// Two nets that agree at every station of the edge and part by 0.001 between two of them
+    /// have no image, whichever side the wave is on and whichever comes first; a wave under the
+    /// zone is recorded.
+    #[test]
+    fn a_wave_between_the_stations_is_seen() {
+        let (plain, p) = (tube(2.5, ALL, 0.0), along(0.0, 1.0, 0.0));
+        let of = |a: &Surface, b: &Surface| image([a, b], &p, [None; 2], Proofs::Prove);
+        let peak = |waved: &Surface| {
+            let at = |s: &Surface, v: f64| s.point(Point2::new(0.3, v));
+            for t in samples(Extent1d::new(0.0, 3.0).unwrap()) {
+                assert!(at(waved, t).distance(at(&plain, t)) < 1e-12, "station {t}");
+            }
+            at(waved, 0.8).distance(at(&plain, 0.8))
+        };
+        let waved = tube(2.5, ALL, 0.0015);
+        assert!((peak(&waved) - 0.001).abs() < 1e-5);
+        assert!(of(&waved, &plain).is_none());
+        assert!(of(&plain, &waved).is_none());
+        // the same wave on both is one surface again
+        assert!(of(&waved, &waved).is_some());
+        let slight = tube(2.5, ALL, 3e-7);
+        for (a, b) in [(&slight, &plain), (&plain, &slight)] {
+            let bound = of(a, b).unwrap().1.acc.length().mm();
+            assert!(peak(&slight) <= bound && bound <= ZONE, "{bound}");
+        }
+    }
+
+    /// Faces moved by unlike distances have no image; nets continued by unlike margins have one
+    /// over what they share.
+    #[test]
+    fn a_meridians_image_is_what_both_nets_hold() {
+        let p = along(0.0, 1.0, 0.0);
+        let of = |a: &Surface, b: &Surface| image([a, b], &p, [None; 2], Proofs::Prove);
+        let near = tube(2.5, ALL, 0.0);
+        let far = tube(2.501, ALL, 0.0);
+        assert!(of(&near, &far).is_none() && of(&far, &near).is_none());
+        let longer = tube(2.5, [-0.5, 2.75], 0.0);
+        for (a, b) in [(&near, &longer), (&longer, &near)] {
+            let (Curve::Nurbs(c), _) = of(a, b).unwrap() else {
+                panic!()
+            };
+            assert_eq!((c.domain().min(), c.domain().max()), (0.0, 2.75));
+        }
+    }
+
+    /// A fit that owes its proof, on either face, makes the record owe it, and Prove takes none.
+    #[test]
+    fn a_deferred_fit_defers_the_images_record() {
+        let (new, p) = (tube(2.5, ALL, 0.0), along(0.0, 1.0, 0.0));
+        let basis = Basis::Deferred {
+            owed: scx_num::cert::Owed::FitWithin,
+        };
+        for owed in [[Some(basis), None], [None, Some(basis)]] {
+            assert!(image([&new, &new], &p, owed, Proofs::Prove).is_none());
+            let (_, record) = image([&new, &new], &p, owed, Proofs::Sample).unwrap();
+            assert_eq!(record.basis, basis);
         }
     }
 }

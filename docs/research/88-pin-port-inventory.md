@@ -148186,3 +148186,9 @@ face a net 689 M and 800 M (+16%); a block and a cavity of nets, no change.
   bound holds between any two samples and counts the row's own rounding and its knots'. Within the zone the edge is given with that
   bound recorded (`Claim::CurveOnSurfaces`), deferred where a fit is; else it is left to the section.
 - sampled: none new; a deferred meridian fit (`Owed::FitWithin`) makes the record deferred, and Prove takes none. retries: none.
+- tests: `a_revolved_wall_in_two_pieces_moves_as_the_whole_wall` (halves and an unequal cut, in and out by up to 0.5, on the whole net
+  or its parts, turning along either parameter, either piece first, Prove and Sample; closed-form volume, Full clean, both meridians
+  recorded), `a_revolved_wall_whose_pieces_part_is_not_carried` (unlike moves, one piece alone, a net lifted between two stations);
+  unit, `smooth::tests`: the edge's own parameter either way, a wave of 0.001 between two stations on either side and either order,
+  unlike moves and unlike margins, a deferred fit.
+- slow-downs: up to four gap bounds an edge, asked only of a tangent spline edge that nothing else carried, which was refused before.
