@@ -541,6 +541,26 @@ mod tests {
         );
     }
 
+    /// The pin's `a_directions_sketch_parts_are_its_parts_along_the_axes` (#32724): a direction's
+    /// parts do not depend on where the frame is, and the normal has none along x and y.
+    #[test]
+    fn a_directions_parts_are_its_parts_along_the_axes() {
+        let level = Frame::new(Point3::new(5.0, 6.0, 7.0), Vec3::Z, Vec3::X).unwrap();
+        let d = Vec3::new(3.0, 4.0, 9.0);
+        assert_eq!(level.dir_to_local(d), d);
+        let tilted = Frame::new(
+            Point3::new(-2.0, 1.0, 4.0),
+            Vec3::new(0.0, -1.0, 1.0),
+            Vec3::X,
+        )
+        .unwrap();
+        let (a, b) = (Point3::new(1.0, 2.0, 3.0), Point3::new(-4.0, 8.0, 0.5));
+        let between = tilted.to_local(b) - tilted.to_local(a);
+        assert!((tilted.dir_to_local(b - a) - between).length() <= 1e-12);
+        let up = tilted.dir_to_local(tilted.z() * 9.0);
+        assert!((up - Vec3::Z * 9.0).length() <= 1e-12, "{up:?}");
+    }
+
     #[test]
     fn offset_moves_the_origin_along_z_and_keeps_the_axes() {
         let f = Frame::new(

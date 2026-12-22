@@ -141886,3 +141886,7 @@ or new external dependency; determinism by plain f64 and `fmath`.
   absolute error of an ulp of 1); these do not. Elsewhere the last bits move.
 - tests: `open_conic`'s `inverse_hyperbolics_are_accurate_and_odd` goes with the copies it tested; scx-num
   `fmath.rs` and `fmath_worst.rs` hold the functions to correct rounding.
+## repin-c25 slice 3 as built (12-22): `plane_geom` at pin 54472e42f5
+- #32724: the pin's new `PlaneGeom::dir_to_local` is `scx_num::frame::Frame::dir_to_local`, already here; its test is
+  ported (`frame.rs` `a_directions_parts_are_its_parts_along_the_axes`).
+- #32982's `height_above` landed with the PF5069 follow-up (`Endless::wide_height`); the ledger's rows say so.
