@@ -145999,7 +145999,6 @@ goes on refusing there.
 - **Budget.** The merges are charged to the operation's budget. Each comparison and each fit has at most `own_splits::BUDGET` of it, and
   what a declined one did is charged too. Work past that cap leaves the two faces apart; the operation's own budget running out, or a
   stop, ends the operation (`made_merge::share`).
-## PF6777 as built, slice 3 (12-22, area-lab-side-edges-3d): a round on a wall that runs on past the vertex
 ## PF6777 as built, slice 3 (12-22, area-lab-side-edges-3e): a round on a wall that runs on past the vertex
 
 - Case: a wing whose underside is an arc, on a block whose wall runs on 8 below the vertex, the outline split there. One side of the
