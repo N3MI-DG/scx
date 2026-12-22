@@ -66,7 +66,7 @@
 //!   line (its end control point twice, the next two on one line through it, exactly) stops so
 //!   in the image too: rounded on their own the points would make a cusp there, whose radius
 //!   falls to zero. [`Curve::transformed_within`] puts them back on one line and says how far
-//!   the curve moved, once for both ends. The step is set by the largest coordinate, so far from
+//!   the curve moved, once for both ends. Each coordinate's step is set by its own size, so far from
 //!   the origin the move, and the map's rounding beside it, can pass the resolution. So the
 //!   image's record of every entity that reads the curve (the edge, its uses, the vertices at
 //!   its ends) covers all of it ([`Bounds::map_use`]), by the source's record alone:
@@ -2105,6 +2105,24 @@ mod mended {
                 (got - scaled - moved).abs() < 1e-18,
                 "{k} {on_use:?} {on_edge:?}: {got:e}"
             );
+        }
+    }
+
+    /// A record a scale takes under the resolution is dropped only where what the mended curve was
+    /// moved by leaves it there: that is charged first.
+    #[test]
+    fn a_record_is_dropped_only_after_the_move_is_charged() {
+        let (_, half) = map(0.5, 0.0);
+        let had = of(1.2e-5);
+        let reach = || Some(Reach { at: 50.0, own: 0.0 });
+        for (moved, kept) in [(1.0e-10, false), (1.4386e-5, true)] {
+            let i = half.map(Some(&had), entity(), Some(moved), reach).unwrap();
+            assert!(i.covers);
+            assert_eq!(i.rec.is_some(), kept, "{moved:e}");
+            if let Some(r) = i.rec {
+                assert!(r.acc.length().mm() >= 0.6e-5 + moved);
+                assert_eq!(r.basis, Basis::Measured);
+            }
         }
     }
 

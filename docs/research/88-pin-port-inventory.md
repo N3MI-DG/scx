@@ -146349,3 +146349,15 @@ Test: `a_packer_in_two_parts_is_told_from_one_the_plates_notch_splits`. sampled:
 - cost (instructions, `patch_edges_report` at G1, before and after): box top 1.31e8, 1.25e8; two-edge side 1.49e8,
   1.42e8; triangle 2.50e8, 2.42e8; cylinder end 4.12e9, 1.64e9 (the pin 1.42e9).
 - sampled: none new. retries: none.
+
+## PF6862 as built (2026-12-22): a mended end's coordinates are each rounded on their own grid
+
+- **Before** (PF6632): the four points of a mended end were put on one power-of-two grid, as coarse as the largest coordinate's
+  numbers. 2^36 mm out along z an exact edge in x and y moved by 1.4e-5 mm in them.
+- **Now** (`straight_stop::on_line`): each coordinate has a grid of its own. The points are the end and `m` and `n` times one
+  step, and the line needs only `m` and `n` to be the same for the three. The convergent `n / m` is chosen by what it moves the
+  points over the three grids. The same edge moves by about 1e-14 mm.
+- **The search ends** where the least that every later convergent carries, along each axis the lesser of half its grid times `m`
+  and the whole distance, is past the best found. A lean of 2^-40 along a far axis no longer ends it early (t2 1222lF: 2.2e-5 mm
+  before, 6.3e-16 now). A size past the numbers is refused, not put at 0.
+- Beyond the pin, which mends no such end. sampled: none. retries: none. slow-downs: not measured.
