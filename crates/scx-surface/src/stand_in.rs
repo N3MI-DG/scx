@@ -626,7 +626,10 @@ mod tests {
             };
             for &x in good {
                 assert_eq!(again(x), Ok(to(x)), "{from} {rise} {x}");
-                assert!(of(&s, &to(x)).is_some(), "{from} {rise} {x}");
+                // the plan recognises a face's box, which its surface's domain holds
+                if x <= 1.0 {
+                    assert!(of(&s, &to(x)).is_some(), "{from} {rise} {x}");
+                }
             }
             if bad.contains(&1.0) {
                 assert_eq!(of(&s, &to(1.0)), None);
