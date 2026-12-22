@@ -276,7 +276,7 @@ fn pieces(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Vec<Vec<FaceI
 /// The body's ids of a densely numbered piece: entry `i` of each list is the body's id of the
 /// piece's entity `i` (region 0 is the outside in both).
 #[derive(Default)]
-struct Held {
+pub(crate) struct Held {
     regions: Vec<RegionId>,
     shells: Vec<ShellId>,
     faces: Vec<FaceId>,
@@ -387,21 +387,42 @@ impl Slot {
     }
 }
 
+/// Each shell on a side of `faces` of `body`, to the least of the shells its connected set of
+/// faces lies between: the two sides of a face go together, and faces that meet have a shell
+/// in common. A closed sheet inside another shares none with it. `None` for a face `body` does
+/// not hold.
+fn joined_shells(body: &Brep, faces: &[FaceId]) -> Option<BTreeMap<ShellId, ShellId>> {
+    let mut least: BTreeMap<ShellId, ShellId> = BTreeMap::new();
+    for &f in faces {
+        let [front, back] = body.face(f)?.record().sides;
+        let a = *least.entry(front).or_insert(front);
+        let b = *least.entry(back).or_insert(back);
+        let (keep, gone) = (a.min(b), a.max(b));
+        if keep != gone {
+            for s in least.values_mut().filter(|s| **s == gone) {
+                *s = keep;
+            }
+        }
+    }
+    Some(least)
+}
+
 /// The sheet of `faces` of `body`: those faces, the edges and vertices they use and the
 /// shells and regions they lie in, with the body's radial order on each edge. The first
 /// piece (`first`) keeps the body's ids ([`kept_ids`]); any other is numbered densely in the
 /// order of the body's ids, and its [`Held`] gives the body's id of each of its entities.
 ///
-/// Where `sheet` (a body with no solid region), the faces lie in one shell of the outside on
-/// both sides, the piece's least: a closed shell that came in with its void sides apart (a
-/// union of sheets, PF2252) is then the sheet the stitch orients, so the space it encloses
-/// becomes the solid, as a stitch that closed the shell itself makes it (the pin's
-/// `fill_closed_shell`, `solidcore-ops/src/stitch.rs`, which sets such a body's void flags
+/// Where `sheet` (a body with no solid region), each connected set of the faces lies in one
+/// shell of the outside on both sides, the least of the set's ([`joined_shells`]): a closed
+/// shell that came in with its void sides apart (a union of sheets, PF2252) is then the sheet
+/// the stitch orients, so the space it encloses becomes the solid, as a stitch that closed the
+/// shell itself makes it (the pin's `fill_closed_shell`, `solidcore-ops/src/stitch.rs`, which
+/// sets such a body's void flags
 /// by nesting).
 ///
 /// The first piece carries the features `body` left out, so the stitch's result answers for
 /// them once (PF2821).
-fn piece(
+pub(crate) fn piece(
     body: &Brep,
     faces: &[FaceId],
     sheet: bool,
@@ -417,8 +438,8 @@ fn piece(
         edges.extend(face.uses().map(|u| u.record().edge));
     }
     let one = if sheet {
-        let least = shells.first().copied().ok_or_else(defect)?;
-        shells = BTreeSet::from([least]);
+        let least = joined_shells(body, faces).ok_or_else(defect)?;
+        shells = least.values().copied().collect();
         Some(least)
     } else {
         None
@@ -435,8 +456,14 @@ fn piece(
     }
     regions.remove(&RegionId::OUTSIDE);
     if first {
-        return kept_ids(body, faces, one, (&regions, &shells, &vertices, &edges), cx)
-            .map(|sheet| (sheet, None));
+        return kept_ids(
+            body,
+            faces,
+            one.as_ref(),
+            (&regions, &shells, &vertices, &edges),
+            cx,
+        )
+        .map(|sheet| (sheet, None));
     }
     let mut d = Draft::new();
     // Each set is in the body's id order, so the piece's ids rise with the body's.
@@ -453,7 +480,7 @@ fn piece(
     }
     let mut shell_at: BTreeMap<ShellId, ShellId> = BTreeMap::new();
     for &sh in &shells {
-        let region = match one {
+        let region = match &one {
             Some(_) => RegionId::OUTSIDE,
             None => body.shell(sh).ok_or_else(defect)?.record().region,
         };
@@ -482,7 +509,8 @@ fn piece(
     let mut face_at: BTreeMap<FaceId, FaceId> = BTreeMap::new();
     for &f in faces {
         let mut rec = body.face(f).ok_or_else(defect)?.record().clone();
-        if let Some(s) = one {
+        if let Some(least) = &one {
+            let s = *least.get(&rec.sides[0]).ok_or_else(defect)?;
             rec.sides = [s, s];
         }
         for side in &mut rec.sides {
@@ -521,7 +549,7 @@ fn piece(
 fn kept_ids(
     body: &Brep,
     faces: &[FaceId],
-    one: Option<ShellId>,
+    one: Option<&BTreeMap<ShellId, ShellId>>,
     (regions, shells, vertices, edges): (
         &BTreeSet<RegionId>,
         &BTreeSet<ShellId>,
@@ -564,7 +592,8 @@ fn kept_ids(
     for &f in faces {
         at.take(&mut d, EntityKind::Face, f.raw())?;
         let mut rec = body.face(f).ok_or_else(defect)?.record().clone();
-        if let Some(s) = one {
+        if let Some(least) = one {
+            let s = *least.get(&rec.sides[0]).ok_or_else(defect)?;
             rec.sides = [s, s];
         }
         d.add_face(rec).map_err(too_large)?;
