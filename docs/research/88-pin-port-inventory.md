@@ -147940,6 +147940,9 @@ alone, and a round end meets the notch's walls tangent.
   stated node does not change them.
 - Case lab `cone_flat_rim`: 11 points and their NURBS twins. The rounds' twins are refused (PF7026); the unrounded body's at d 50
   and 49.5 has 5 faces for 4 (PF7110, main the same).
+- The cone is read of the surface the ball rolls on, not of one that surface stands for (`tangent_ball::stands_inside`, for the
+  contact and for its row alike): a stand-in is proved within a distance and to the same side, which bounds neither the ball's
+  angle to it at the foot nor where its parameters are (t2, 1222sD). The 11 lab points and their twins are unchanged by it.
 - NURBS twins (13 distances, rounds 1, 2, 5, 7, 10, 20, both modes): the same answers as main at every size, 26 right, 52 refused and
   none wrong a mode; read before the node and the rail's row were changed.
 - Costs (instructions:u, release, blend alone, one reading, pin 6fc7c8262c; this / pin, Sample then Prove): touch at round 5
