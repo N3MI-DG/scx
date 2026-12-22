@@ -14661,7 +14661,7 @@ mod tests {
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
             let first = blend.station_from(3.3, seeds(3.3)).unwrap();
             assert!((first.feet()[0].y).abs() < 1e-9, "{:?}", first.feet());
-            let asked: Vec<EdgeId> = (body.edges().map(|x| x.id()))
+            let asked: Vec<EdgeId> = (body.edges().map(scx_brep::Edge::id))
                 .filter(|_| far_asked)
                 .collect();
             along_far_edge(&t, &first, [0.0, 10.0], &asked, &mut budget, &stop).unwrap()

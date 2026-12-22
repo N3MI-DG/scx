@@ -296,7 +296,7 @@ fn marched(
         let mut seed = first.uv();
         let mut last = start;
         // the last section that solved, for a led foot's way back
-        let mut was = first.clone();
+        let mut was = first;
         let order: Vec<f64> = if into_out {
             part.to_vec()
         } else {
@@ -364,7 +364,7 @@ fn marched(
                     });
                 }
                 seed = s.uv();
-                was = s.clone();
+                was = s;
                 Chord {
                     centre: s.centre(),
                     feet: s.feet(),
