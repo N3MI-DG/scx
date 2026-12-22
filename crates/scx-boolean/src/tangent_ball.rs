@@ -28,9 +28,17 @@
 //!   than `e`, and a point it shares with the cone has `k r (1 - cos x) <= e`: it is along the
 //!   rail, in a strip where the two are within `e / k + e` of each other (the tangent plane at
 //!   `f` is outside the cone).
-//! - `e` at most half the pair's coincidence and `e / k` at most all of it: where the net does
-//!   cross the cone in that strip it is on it by the pair's own reading, and the rail, which
-//!   stage 2's edge-face test answers, is the one place they meet. No crossing outside the
+//! - For `k` at least a half (`P >= 2 r`) they are within `2 e`. A shared point's own `p` has
+//!   `h <= e`, and `h` grows with `x` along a section up to it, so no point of the definition
+//!   nearer the rail is deeper. It grows: `h` is the least distance to the cone's tangent
+//!   planes. For the plane that is least at `p`, let `y` be its normal's angle from the one at
+//!   `f` and `b` the part of that turn against the section's direction (`b <= 1`). The plane
+//!   stands at least `P` from `q`, so `P - (P - r) cos y` from `c`, and is no farther from `p`
+//!   than the one at `f`, so `tan(y / 2) (P / r - 1 + cos x) <= b sin x`. With `P / r >= 2` that
+//!   is `y <= x`, and `h` changes along the section by `r (sin x cos y - b cos x sin y) >= 0`.
+//! - That distance, `2 e` or `e / k + e`, rounded up, at most the pair's coincidence: where the
+//!   net does cross the cone in the strip it is on it by the pair's own reading, and the rail,
+//!   which stage 2's edge-face test answers, is the one place they meet. No crossing outside the
 //!   strip is left to search for.
 //!
 //! `R` is bounded below over the whole rail, from the control points of the net's two end rows
@@ -48,10 +56,8 @@
 //! records anew, so that the rail of a region cut out of a body names no debt of the net, or
 //! another one.
 
-use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::math::Affine;
-use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::blend::{Section, Size, Support};
@@ -124,48 +130,53 @@ pub(crate) fn meets_along(cone: &Cone, round: &Surface, reach: f64) -> Contact {
     if !(e.is_finite() && to_axis.lo > r) {
         return Contact::NoProof;
     }
-    let k = Ivl::from(1.0) - Ivl::from(r) / to_axis;
-    if e <= 0.5 * reach && k.lo > 0.0 && (Ivl::from(e) / k).hi <= reach {
+    if strip(e, r, to_axis).is_some_and(|wide| wide <= reach) {
         found
     } else {
         Contact::NoProof
     }
 }
 
-/// Whether the rail of `round` on `cone` is the row of `round` where its second parameter is the
-/// greatest of `uv`, a face's box on it (`true`), or the least: the row holds the ball's foot on
-/// the cone, a point of the definition, within `reach`. `None` where neither does, or both.
-pub(crate) fn rail_is_high(
-    cone: &Cone,
-    round: &Surface,
-    uv: &Extent2d,
-    reach: f64,
-) -> Option<bool> {
+/// How far apart the net and the cone may stand between the rail and a point they share, rounded
+/// up (module docs): `2 e` where `k = 1 - r / to_axis` is at least a half, else `e / k + e`.
+/// `None` where `k` is not proved positive, or the strip not under a quarter turn of the ball.
+fn strip(e: f64, r: f64, to_axis: Ivl) -> Option<f64> {
+    let k = Ivl::from(1.0) - Ivl::from(r) / to_axis;
+    let across = Ivl::from(e) / k;
+    let e = Ivl::from(e);
+    let wide = if k.lo >= 0.5 { e + e } else { across + e }.hi;
+    (k.lo > 0.0 && across.hi < r && wide.is_finite()).then_some(wide)
+}
+
+/// The row of `round`'s surface that is its rail on `cone`, by its second parameter: a section
+/// runs from the ball's foot on the first support, at 0, to that on the second, at 1
+/// ([`scx_surface::blend::SectionCurve`]), and the face's surface takes that parameter negated
+/// where it is flipped. Of the whole definition, whatever part of it a face holds: a face trimmed
+/// short of the row holds none of the rail. `None` where neither support is the cone, or both.
+pub(crate) fn rail_row(cone: &Cone, round: &Surface) -> Option<f64> {
     let Surface::Procedural(p) = round else {
         return None;
     };
     let Definition::Blend(b) = p.definition() else {
         return None;
     };
+    if b.across().is_some() {
+        return None;
+    }
     let base = b.base();
     let t = base.along().min();
-    let s = base
+    let [first, second] = base
         .blend()
         .supports()
-        .iter()
-        .filter(|s| s.leads().is_empty())
-        .find(|s| stands_inside(cone, s, t, base.net()).is_some())?;
-    let ((Surface::Cone(of), _) | (_, Some(Surface::Cone(of)))) = (s.surface(), s.analytic())
-    else {
-        return None;
+        .each_ref()
+        .map(|s| s.leads().is_empty() && stands_inside(cone, s, t, base.net()).is_some());
+    let foot = match (first, second) {
+        (true, false) => 0.0,
+        (false, true) => 1.0,
+        _ => return None,
     };
-    let foot = of.point(s.rail().point(t));
-    let at = |v: f64| round.point(Point2::new(t, v)).distance(foot) <= reach;
-    match (at(uv.y_min()), at(uv.y_max())) {
-        (true, false) => Some(false),
-        (false, true) => Some(true),
-        _ => None,
-    }
+    let [_, flipped] = b.flip();
+    Some(if flipped { -foot } else { foot })
 }
 
 /// Where `s` is `cone` with the ball on its inner side, read at the rail's `t`: how far the two
@@ -281,4 +292,51 @@ fn least_radius(cone: &Cone, net: &NurbsSurface<3>) -> Option<f64> {
         }
     }
     least.is_finite().then_some(least)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scx_num::fmath;
+
+    /// A ball less than half the size of the one that touches the cone all round: `2 e`. A larger
+    /// one, `k` two fifths: `e / k + e`, past the reach though `e` is under half of it. At one half
+    /// itself, which rounding leaves open, the wider one.
+    #[test]
+    fn the_strip_counts_the_nets_own_distance_too() {
+        // each a bound, rounded up
+        for (e, r, want) in [(0.45, 4.9, 0.9), (0.45, 5.0, 1.35), (0.35, 6.0, 1.225)] {
+            let wide = strip(e, r, Ivl::from(10.0)).unwrap_or(f64::NAN);
+            assert!((want..want + 1e-12).contains(&wide), "{e} {r}: {wide}");
+        }
+        assert_eq!(strip(0.1, 10.0, Ivl::from(10.0)), None);
+    }
+
+    /// The depth inside the cone grows along every section from the rail, as the module's proof
+    /// has it for `P >= 2 r`: a cone of slope -1/2 at 50 from its axis, `r` just under `P / 2`.
+    #[test]
+    fn the_depth_grows_along_a_section() {
+        let (big, slope) = (50.0_f64, -0.5_f64);
+        let sec = (1.0 + slope * slope).sqrt();
+        let r = 0.499 * big * sec;
+        // the inward normal at (big, 0, 0) and two directions square to it
+        let n = Vec3::new(-1.0, 0.0, slope) * (1.0 / sec);
+        let (up, round) = (
+            Vec3::new(slope, 0.0, 1.0) * (1.0 / sec),
+            Vec3::new(0.0, 1.0, 0.0),
+        );
+        for k in 0..64 {
+            let turn = f64::from(k) * std::f64::consts::TAU / 64.0;
+            let u = up * fmath::cos(turn) + round * fmath::sin(turn);
+            let mut last = 0.0;
+            for i in 1..=100 {
+                let x = f64::from(i) * 0.01;
+                let p = u * (r * fmath::sin(x)) + n * (r * (1.0 - fmath::cos(x)));
+                let wide = ((big + p.x) * (big + p.x) + p.y * p.y).sqrt();
+                let deep = (big + slope * p.z - wide) / sec;
+                assert!(deep > last, "{turn} {x}: {deep} after {last}");
+                last = deep;
+            }
+        }
+    }
 }

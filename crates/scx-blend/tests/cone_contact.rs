@@ -221,6 +221,11 @@ fn a_contact_stated_of_a_part_of_the_rail_loses_no_crossing_of_the_rest() {
         })
         .collect();
     assert_eq!(rails.len(), 2, "{rails:?}");
+    // each piece names its own contact line, the one that starts far along the round too
+    for &(f, e) in &rails {
+        let stands = contact(&whole, f, e).stands_alone(&tool, &whole);
+        assert_eq!(stands, Standing::Estimated, "{e:?}");
+    }
     let told = |rails: &[(FaceId, EdgeId)]| {
         let facts: Incidences = rails.iter().map(|&(f, e)| contact(&whole, f, e)).collect();
         with_cx(Proofs::Sample, |cx| {
