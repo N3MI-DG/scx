@@ -261,6 +261,21 @@ pub(crate) struct Span {
     pub(crate) bridged: Option<(f64, Point3)>,
 }
 
+/// Stage 2's decision that the seam `edge` of `side` is not on `face` of the other side,
+/// though within `reach` of it all along ([`seam_between`], PF6281). Stage 4 reads this one
+/// decision and does not make its own.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Apart {
+    /// The seam's side.
+    pub(crate) side: Side,
+    /// The seam.
+    pub(crate) edge: EdgeId,
+    /// The wall, of the other side.
+    pub(crate) face: FaceId,
+    /// The distance it was decided at.
+    pub(crate) reach: f64,
+}
+
 /// What stage 2 found: contacts and spans, each in candidate order.
 #[derive(Debug, Default)]
 pub(crate) struct Found {
@@ -268,6 +283,8 @@ pub(crate) struct Found {
     pub(crate) contacts: Vec<Contact>,
     /// The spans.
     pub(crate) spans: Vec<Span>,
+    /// The seams on neither of the two walls they stand between, by wall.
+    pub(crate) apart: Vec<Apart>,
     /// The faces the pairs name, with their parts.
     pub(crate) touched: Touched,
     /// The NURBS faces read as the plane or cylinder they are ([`ef`], PF2242).
@@ -1061,7 +1078,7 @@ pub(crate) fn interferences(
                         .extend(vf(ops, &touched, s, v, f, sampling, budget, stop)?);
                 }
                 Candidate::Ef(s, e, f) => {
-                    let (contacts, spans) = ef(
+                    let (contacts, spans, apart) = ef(
                         ops,
                         &touched,
                         given,
@@ -1075,6 +1092,7 @@ pub(crate) fn interferences(
                     )?;
                     found.contacts.extend(contacts);
                     found.spans.extend(spans);
+                    found.apart.extend(apart);
                 }
             }
         }
@@ -1624,7 +1642,7 @@ pub(crate) fn wire_cuts(
     let mut readings = Readings::default();
     for &f in &faces {
         stop.check()?;
-        let (contacts, spans) = ef(
+        let (contacts, spans, _) = ef(
             ops,
             &touched,
             &Given::NONE,
@@ -2546,9 +2564,123 @@ fn between_faces(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, BooleanError> {
-    let Some(p) = ops.of(side).vertex(v).map(scx_brep::Vertex::point) else {
+    let Some(vx) = ops.of(side).vertex(v) else {
         return Ok(false);
     };
+    let acc = recorded(vx.accuracy()).map_or(0.0, |a| a.length().mm());
+    match between_at(ops, side, vx.point(), acc, other, reach, budget, stop)? {
+        Between::No => Ok(false),
+        Between::Clear => Ok(true),
+        Between::Near => Err(BooleanError::Unsupported(
+            BooleanUnsupported::PoleBetweenFaces {
+                operand: side.operand(),
+                vertex: v,
+            },
+        )),
+    }
+}
+
+/// PF6281: whether the whole seam `ed` of `side`, within `reach` of the plane face `other`,
+/// stands between it and a second face of the same side, as [`between_at`] reads a pole:
+/// at least the zone from both, it is on neither. Decided for the edge as one at its middle,
+/// which stands for every point of it where all of these hold:
+///
+/// - it is a seam: both its uses are of one face, one in each sense, so that face goes on
+///   past it on both sides, and no other edge of the face with a curve comes within twice
+///   the reach of its box. The face's own section with `other`, within the reach of the seam,
+///   is then inside the face all along (an edge between two faces is a real end of each: a
+///   section beside it may be off the face, review zzUK);
+/// - it keeps one height off `other`'s plane, exactly: a line whose direction, or a circle
+///   whose frame's x and y, have no component along the axis the plane is square to (each
+///   point has its origin's coordinate there to the bit, which [`clearance`] reads);
+/// - no edge of the other side comes within twice the reach of its box: a foot of it, within
+///   the reach of it, crosses no face's boundary along it, so both faces hold it all along.
+///
+/// `false` for any other edge or face, and one nearer either wall (read as before).
+fn seam_between(
+    ops: Operands<'_>,
+    side: Side,
+    ed: Edge<'_>,
+    other: Face<'_>,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let (Surface::Plane(pl), EdgeShape::Curve { curve, interval }) = (other.surface(), ed.shape())
+    else {
+        return Ok(false);
+    };
+    let mut fins = ed.fins();
+    let (Some(p), Some(q), None) = (fins.next(), fins.next(), fins.next()) else {
+        return Ok(false);
+    };
+    if p.face != q.face || p.sense == q.sense {
+        return Ok(false);
+    }
+    let Some(own) = ops.of(side).face(p.face) else {
+        return Ok(false);
+    };
+    let comps = |v: Vec3| [v.x, v.y, v.z];
+    let Some(axis) = comps(*pl.frame().z()).iter().position(|c| c.abs() == 1.0) else {
+        return Ok(false);
+    };
+    let off = |v: Vec3| comps(v).get(axis).copied() != Some(0.0);
+    let level = match curve {
+        Curve::Line(l) => !off(l.direction()),
+        Curve::Circle(c) => !off(*c.frame().x()) && !off(*c.frame().y()),
+        _ => false,
+    };
+    if !level {
+        return Ok(false);
+    }
+    let acc = recorded(ed.accuracy()).map_or(0.0, |a| a.length().mm());
+    let p = curve.point(interval.mid());
+    // Nearer `other` than [`between_at`] calls clear: decided from the one height, no foot
+    // taken (an edge lying on the plane, a box resting on another, asks nothing more).
+    let clear = ops.a.resolution().zone().mm().max(acc);
+    if clearance(other.surface(), p).is_none_or(|h| h < clear) {
+        return Ok(false);
+    }
+    if between_at(ops, side, p, acc, other, reach, budget, stop)? != Between::Clear {
+        return Ok(false);
+    }
+    let Some(eb) = ed.bounding_box() else {
+        return Ok(false);
+    };
+    let clear_of = |g: Edge<'_>| {
+        g.bounding_box()
+            .is_some_and(|b| b.are_disjoint(&eb, 2.0 * reach))
+    };
+    let alone = own.loops().flat_map(scx_brep::Loop::uses).all(|u| {
+        let g = u.edge();
+        g.id() == ed.id() || matches!(g.shape(), EdgeShape::Collapsed) || clear_of(g)
+    });
+    Ok(alone && ops.of(side.other()).edges().all(clear_of))
+}
+
+/// [`between_at`]'s answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Between {
+    /// Not between `other` and a second face.
+    No,
+    /// Between them, at least the zone from both.
+    Clear,
+    /// Between them, nearer either than the zone.
+    Near,
+}
+
+/// [`between_faces`] at the point `p` of `side` (its recorded accuracy `acc`).
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn between_at(
+    ops: Operands<'_>,
+    side: Side,
+    p: Point3,
+    acc: f64,
+    other: Face<'_>,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Between, BooleanError> {
     let fside = side.other();
     // A witness on `face`: its foot on the face's region, the pole's height off the face
     // where known exactly ([`clearance`]), the normal turned towards the pole, and its bend
@@ -2583,18 +2715,13 @@ fn between_faces(
         )))
     };
     let Some((at, h, n, k)) = witness(other, budget)? else {
-        return Ok(false);
+        return Ok(Between::No);
     };
     // The other rim stands at least its foot's height from the pole kept as a seam
     // crossing: clean only where that height, known exactly ([`clearance`]), is at least what
     // the result's check allows two vertices to be apart and still one: the zone, or the
     // pole's recorded accuracy where wider. No rounding of copies is spent as clearance
     // (review zzRC: it grew with the cutter's size and admitted strips a hair narrower).
-    let acc = ops
-        .of(side)
-        .vertex(v)
-        .and_then(|x| recorded(x.accuracy()))
-        .map_or(0.0, |a| a.length().mm());
     let clear = ops.a.resolution().zone().mm().max(acc);
     for g in ops.of(fside).faces() {
         if g.id() == other.id() {
@@ -2611,16 +2738,11 @@ fn between_faces(
             continue;
         }
         if h.zip(gh).is_some_and(|(h, gh)| h.min(gh) >= clear) {
-            return Ok(true);
+            return Ok(Between::Clear);
         }
-        return Err(BooleanError::Unsupported(
-            BooleanUnsupported::PoleBetweenFaces {
-                operand: side.operand(),
-                vertex: v,
-            },
-        ));
+        return Ok(Between::Near);
     }
-    Ok(false)
+    Ok(Between::No)
 }
 
 /// PF6219: the height of `p` off the surface `s`, where it is known exactly: off a plane
@@ -2871,6 +2993,10 @@ fn pierces_apart(
     })
 }
 
+/// [`ef`]'s answer: the contacts, the spans, and the decision that the edge is a seam on
+/// neither of two walls, the face one of them.
+type EdgeFace = (Vec<Contact>, Vec<Span>, Option<Apart>);
+
 /// The contacts and spans of an edge of `side` against a face of the other: where a fact
 /// covers the pair, read through [`curve_on_surface`] (the same hits; a stated fact the
 /// edge leaves is refused).
@@ -2886,7 +3012,7 @@ fn ef(
     f: FaceId,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(Vec<Contact>, Vec<Span>), BooleanError> {
+) -> Result<EdgeFace, BooleanError> {
     let mut contacts = Vec::new();
     let mut spans = Vec::new();
     let fside = side.other();
@@ -2895,19 +3021,19 @@ fn ef(
         ops.of(fside).face(f),
         touched.parts(fside, f),
     ) else {
-        return Ok((contacts, spans));
+        return Ok((contacts, spans, None));
     };
     let EdgeShape::Curve { curve, interval } = ed.shape() else {
-        return Ok((contacts, spans));
+        return Ok((contacts, spans, None));
     };
     let acc = recorded(ed.accuracy());
     let face_acc = face_accuracy_for_edge(ops, parts, fside, e, budget, stop)?;
     let reach = ops.coincidence(acc, face_acc);
     let (Some(eb), Some(fb)) = (ed.bounding_box(), parts.at) else {
-        return Ok((contacts, spans));
+        return Ok((contacts, spans, None));
     };
     if eb.are_disjoint(&fb, reach) {
-        return Ok((contacts, spans));
+        return Ok((contacts, spans, None));
     }
     let operand = fside.operand();
     let uv_box = fc
@@ -3100,6 +3226,28 @@ fn ef(
                 h
             })
             .collect();
+    }
+    // PF6281: an edge at one height off a plane wall, within the reach of it, that stands
+    // between it and a second wall of the same side on its far side, the two more than the
+    // reach apart, lies on neither ([`seam_between`]): a ball's seam in a strip one zone wide
+    // each side of it (the ball about y less `|x| < d`, `d` the zone) is `d` from both walls;
+    // read on both, its pieces end at no merged point. It stands in the gap, and goes with
+    // it, as its poles do ([`between_faces`]).
+    // perf: only for an overlap of a line or circle edge level with an axis-square plane
+    // face and at least the zone off it: two feet, and one box test per edge of the other
+    // side and of its own face where it is between.
+    let overlap = |h: &CurveSurfaceHit| matches!(h, CurveSurfaceHit::Overlap { .. });
+    let apart = (given.edge(side, e, f).is_none()
+        && hits.iter().any(overlap)
+        && seam_between(ops, side, ed, fc, reach, budget, stop)?)
+    .then_some(Apart {
+        side,
+        edge: e,
+        face: f,
+        reach,
+    });
+    if apart.is_some() {
+        hits.retain(|h| !overlap(h));
     }
     if let Curve::Line(line) = curve
         && hits
@@ -3574,7 +3722,7 @@ fn ef(
             }
         }
     }
-    Ok((contacts, spans))
+    Ok((contacts, spans, apart))
 }
 
 /// The contact at the end `t` of a span of edge `e` (of `side`) on face `f` of the other side,

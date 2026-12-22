@@ -361,6 +361,7 @@ pub fn split_faces(
         pairs: Vec::new(),
         points,
         spans: Vec::new(),
+        apart: Vec::new(),
         touched: Touched::default(),
         feet: BTreeSet::new(),
         ranged: BTreeSet::new(),

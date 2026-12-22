@@ -141783,3 +141783,37 @@ or new external dependency; determinism by plain f64 and `fmath`.
   stay within that tolerance of square over the whole section (`on_edge::EndCut::square`, the edge roll's too).
   Test `a_wide_round_s_far_vertex_is_on_the_nose_s_own_tangent_plane`.
 - Left: the exact NURBS nose (the ledge's class reads an analytic cylinder only), row PF6272.
+
+
+
+### PF6281 as built (12-21, area-pole-sphere-3)
+
+- Case: a ball (radius 10) about y, its seam the meridian in `x = 0`, less the strip `|x| < 1e-5` (one zone each
+  side). The seam stands the reach from both walls along its whole length. Stage 2 read it lying on both, its poles
+  on neither (PF6219), so its pieces ended at no merged point (`LooseSpan`). Dropped from both in stage 2 alone, the
+  cut built the whole ball: stage 4 read each wall's circle, the reach from the seam over its half beside it, along
+  the seam, whose stretch then stood for it.
+- Fix: `contact::seam_between`, one decision for the whole edge, made in stage 2 (its overlap is dropped) and carried
+  to stage 4 (`contact::Apart`: a piece read along the seam, at no more than the distance it was decided at, is the
+  pair's own section, unless stage 2 holds a span of it there). The edge is a seam, both its uses of one face with no
+  other curve edge of that face near it, so the face goes on past it on both sides and holds the section. It keeps
+  one height, exactly, off an axis-square plane wall, at least the zone from it and from a second wall on its far
+  side, the two more than the reach apart, no edge of the other side near it: it is on neither and goes with the
+  strip. The same rule as the pole's (`between_faces`, now over `between_at`).
+- Not an edge between two faces (review zzUK): a block 10 wide less a slab one zone each side of its face `x = 0` has
+  each wall's section beside that face's edges on the block's side faces at one wall and off them at the other. Taken
+  as sections at both, the trace failed. Such an edge is read as before.
+- Result: two caps, 4 faces, no vertex by the pole, Full clean, volume the closed form within 1e-9 (4188.783921601).
+  Pin 784a872481 (fixes on): refuses it (status 1001), so this is beyond the pin and there is no pin route to
+  port (docs/12 `pin-pole-strip-beside-refused`). An earlier reading that the pin builds it was a probe error: the
+  probe's ball had its poles on the strip's own axis (+-X), where every section is a parallel and no pole is near.
+- Left (PF6288): nearer either wall than the zone both frames still refuse, located. A prototype (branch
+  area-pole-sphere-3-rims) keeps the rim's seam crossing as its own vertex and drops the pole whatever its height:
+  4 faces, 4 edges, 4 vertices, volume within 3e-8 in both frames; but the rim then passes the pole nearer than the
+  zone, and its pcurve there reads `TrimShape::Sharp`, or the writer refuses the loop. That is the pcurve writer's
+  and the check's reading of a circle by a pole (scx-brep, scx-check), not the Boolean's topology.
+- sampled: none. retries: none. slow-downs: two feet per overlap of a seam level with an axis-square plane face
+  and at least the zone off it, and one box test per edge of the other side and of the seam's face only where the seam
+  is between two walls. An edge nearer the plane (a box resting on another) is answered from its one exact height: asked with
+  feet, it raised the difftest work of four cases (`coplanar-offset-0.1c`, `-0.5c` 329 to 369; s7
+  `imprint-resting-box-faces` 56 to 64, `-edges` 47 to 55).

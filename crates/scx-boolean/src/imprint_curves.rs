@@ -371,6 +371,7 @@ pub(crate) fn imprint_kept(
         pairs: Vec::new(),
         points,
         spans: Vec::new(),
+        apart: Vec::new(),
         touched: crate::contact::Touched::default(),
         feet: std::collections::BTreeSet::new(),
         ranged: std::collections::BTreeSet::new(),

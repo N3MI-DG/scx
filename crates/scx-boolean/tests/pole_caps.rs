@@ -162,6 +162,16 @@ fn a_ball_less_a_strip_across_its_pole_is_two_caps() {
     }
 }
 
+/// Two solid regions, each of one shell of two faces.
+fn assert_two_solids(body: &Brep, tag: &str) {
+    let solids: Vec<Vec<usize>> = body
+        .regions()
+        .filter(|r| !r.is_outside())
+        .map(|r| r.shells().map(|s| s.faces().count()).collect())
+        .collect();
+    assert_eq!(solids, [vec![2], vec![2]], "{tag}");
+}
+
 /// The Boolean of `a` with `b` by `which`, unchecked: the result or the refusal.
 fn try_op(
     a: &Brep,
@@ -241,12 +251,7 @@ fn a_ball_about_z_less_a_strip_one_zone_wide_each_side_is_two_caps() {
         found.undecided
     );
     assert_eq!(cut.faces().len(), 4, "{tag}");
-    let solids: Vec<Vec<usize>> = cut
-        .regions()
-        .filter(|r| !r.is_outside())
-        .map(|r| r.shells().map(|s| s.faces().count()).collect())
-        .collect();
-    assert_eq!(solids, [vec![2], vec![2]], "{tag}");
+    assert_two_solids(&cut, &tag);
     // Each pole kept once, a vertex of the `+x` rim only (the seam's crossing there).
     for pole in [Point3::new(0.0, 0.0, -R), Point3::new(0.0, 0.0, R)] {
         let at: Vec<_> = cut
@@ -341,43 +346,13 @@ fn a_ball_about_z_less_a_tilted_strip_placed_from_far_is_refused_at_a_pole() {
     }
 }
 
-/// PF6219 / PF6281, still owed: in the frame (Y, Z) the ball's seam (the meridian in `x = 0`)
-/// lies the reach from both walls along its length and is read lying on both. The cut
-/// refuses, located at the seam (operand 0, e0); reading the seam on neither (as the pole)
-/// built the whole ball (the strip's circles lost), so it was not taken. This guard holds
-/// the located refusal until the two-cap target below holds.
+/// PF6281: in the frame (Y, Z) the ball's seam (the meridian in `x = 0`) stands the reach
+/// from both walls along its whole length. Read lying on both, its pieces ended at no merged
+/// point (refused `LooseSpan`); each wall's circle, the reach from the seam over its half
+/// beside it, was read along the seam. The walls are more than the reach apart, so the seam is
+/// on neither (`contact::edge_between`) and goes with the strip: two caps, as in (Z, X), with
+/// no seam and no pole.
 #[test]
-fn a_ball_about_y_less_a_strip_one_zone_wide_each_side_is_refused_at_its_seam() {
-    let d = 1e-5;
-    let (ball, cut) = ball_less_strip(1, -d, d, 2.0 * R);
-    match cut {
-        Err(scx_boolean::BooleanError::Defect(scx_boolean::BooleanDefect::LooseSpan {
-            operand,
-            edge,
-        })) => {
-            // The ball's seam: an edge from pole to pole in the plane `x = 0`.
-            assert_eq!(operand.raw(), 0, "YZ d {d:e}");
-            let seam = ball.edge(edge).expect("the edge");
-            let ends = [seam.start().point(), seam.end().point()];
-            assert!(
-                matches!(seam.shape(), scx_brep::EdgeShape::Curve { .. })
-                    && ends.iter().all(|q| q.x.abs() < 1e-9 && q.z.abs() < 1e-9)
-                    && (ends[0].y.abs() - R).abs() < 1e-9
-                    && (ends[0].y + ends[1].y).abs() < 1e-9,
-                "YZ d {d:e}: refused at {ends:?}, not the seam from pole to pole"
-            );
-        }
-        Err(e) => panic!("YZ d {d:e}: {e}"),
-        Ok(b) => panic!(
-            "YZ d {d:e}: built {} faces (PF6281: un-ignore the target)",
-            b.faces().len()
-        ),
-    }
-}
-
-/// PF6281: the target for the frame (Y, Z): two caps, as in (Z, X).
-#[test]
-#[ignore = "PF6281: the seam lies the reach from both walls of the strip (refused, located)"]
 fn a_ball_about_y_less_a_strip_one_zone_wide_each_side_is_two_caps() {
     let doc = Document::default();
     let big = 2.0 * R;
@@ -387,4 +362,122 @@ fn a_ball_about_y_less_a_strip_one_zone_wide_each_side_is_two_caps() {
     let strip = cuboid([-d, -big, -big], [d, big, big], doc);
     let cut = op(&ball(z, x, doc), &strip, BooleanOp::Subtract, doc, &tag);
     assert_two_caps(&cut, d, pole, &tag);
+    assert_two_caps(&cut, d, Point3::new(-pole.x, -pole.y, -pole.z), &tag);
+    assert_two_solids(&cut, &tag);
+}
+
+/// PF6281: nearer either wall than the zone, the seam is not dropped: the cut still refuses
+/// at the seam (PF6288 is to build it), never a body with a circle read along the seam.
+#[test]
+fn a_ball_about_y_less_a_strip_nearer_one_wall_than_the_zone_is_refused() {
+    let z = 1e-5;
+    for (lo, hi) in [(-0.99, 0.99), (-0.99, 1.0), (-1.0, 0.99)] {
+        let tag = format!("YZ x in [{lo}, {hi}] zones");
+        match ball_less_strip(1, lo * z, hi * z, 2.0 * R).1 {
+            Err(
+                scx_boolean::BooleanError::Defect(scx_boolean::BooleanDefect::LooseSpan {
+                    operand,
+                    ..
+                })
+                | scx_boolean::BooleanError::Unsupported(
+                    scx_boolean::BooleanUnsupported::PoleBetweenFaces { operand, .. },
+                ),
+            ) => assert_eq!(operand.raw(), 0, "{tag}"),
+            Err(e) => panic!("{tag}: {e}"),
+            Ok(b) => panic!("{tag}: built {} faces", b.faces().len()),
+        }
+    }
+}
+
+/// PF6281: strips one zone wide each side whose walls end near or inside the ball, so the seam
+/// is not between them along its whole length or not near them at all. Inside the ball
+/// (`|y|, |z| <= 5`) the strip is a cavity: its volume, `200 d`, is gone, and its shell is the
+/// solid's second. Where a wall ends across the seam's meridian (`|y| <= 8` or `|z| <= 8`, the
+/// other way past the ball) the seam is read as before: refused, or built clean, with the
+/// strip's volume gone (`2 d` times the disc between `y = -8` and `8`, less `d^2` terms).
+#[test]
+fn a_ball_about_y_less_a_short_strip_loses_its_volume_or_is_refused() {
+    let doc = Document::default();
+    let d = 1e-5;
+    let (_, z, x, _) = FRAMES[1];
+    let whole = 4.0 * PI * R * R * R / 3.0;
+    let slot = 2.0 * (8.0 * 6.0 + R * R * scx_num::fmath::asin(0.8));
+    for (by, bz, area, cavity) in [
+        (5.0, 5.0, 100.0, true),
+        (8.0, 20.0, slot, false),
+        (20.0, 8.0, slot, false),
+    ] {
+        let tag = format!("YZ |y| <= {by}, |z| <= {bz}");
+        let strip = cuboid([-d, -by, -bz], [d, by, bz], doc);
+        let cut = match try_op(&ball(z, x, doc), &strip, BooleanOp::Subtract, doc) {
+            Ok(cut) => cut,
+            Err(e) => {
+                assert!(!cavity, "{tag}: {e}");
+                continue;
+            }
+        };
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let found = scx_check::check(&cut, &mut cx, Scope::Full).unwrap();
+        assert!(
+            found.is_clean(),
+            "{tag}: {:?} {:?}",
+            found.list,
+            found.undecided
+        );
+        let shells: Vec<usize> = cut
+            .regions()
+            .filter(|r| r.is_solid())
+            .map(|r| r.shells().count())
+            .collect();
+        assert_eq!(shells, [if cavity { 2 } else { 1 }], "{tag}");
+        let (gone, want) = (whole - volume(&cut), 2.0 * d * area);
+        // The two volumes each to 1e-12 of 4189, and the circles' fits as in
+        // [`assert_two_caps`].
+        assert!(
+            (gone - want).abs() <= 1e-9 * whole,
+            "{tag}: removed {gone}, want {want}"
+        );
+    }
+}
+
+/// PF6281 review (zzUK): a block's edge is no seam. A block 10 wide less a slab one zone wide
+/// each side of its face `x = lo` or `x = hi`: that face's edges stand the reach between the
+/// slab's walls, and each wall's section beside them is on the block's side faces on one side of
+/// it and off them on the other. Read as sections of the faces both ways, the trace failed. The
+/// layer is one zone thick, so the cut is the block, to that layer's volume (the pin's answer
+/// too), and the intersection is thinner than the resolution: refused as that (the pin: empty).
+fn assert_block_stays_whole(lo: f64, hi: f64) {
+    let doc = Document::default();
+    let d = 1e-5;
+    let slab = cuboid([-d, -20.0, -20.0], [d, 20.0, 20.0], doc);
+    let tag = format!("block x in [{lo}, {hi}]");
+    let block = cuboid([lo, 0.0, 0.0], [hi, 10.0, 10.0], doc);
+    match try_op(&block, &slab, BooleanOp::Intersect, doc) {
+        Err(scx_boolean::BooleanError::Refused(
+            scx_boolean::BooleanRefusal::ThinnerThanResolution { .. },
+        )) => {}
+        Err(e) => panic!("{tag}: {e:?}"),
+        Ok(b) => panic!("{tag}: built {} faces", b.faces().len()),
+    }
+    let cut = op(&block, &slab, BooleanOp::Subtract, doc, &tag);
+    assert_eq!(cut.faces().len(), 6, "{tag}");
+    let (got, want) = (volume(&cut), 1000.0 - 100.0 * d);
+    assert!(
+        (got - want).abs() <= 100.0 * d * (1.0 + 1e-6),
+        "{tag}: volume {got}, want {want} to the layer"
+    );
+}
+
+#[test]
+fn a_block_less_a_slab_one_zone_wide_each_side_of_its_low_face_stays_whole() {
+    assert_block_stays_whole(0.0, 10.0);
+}
+
+/// The mirror image: the subtraction is refused, its draft not closed (`Build`), where the pin
+/// builds the block.
+#[test]
+#[ignore = "PF6281 hand-back: the mirrored cut refuses Defect(Build); the pin builds the block"]
+fn a_block_less_a_slab_one_zone_wide_each_side_of_its_high_face_stays_whole() {
+    assert_block_stays_whole(-10.0, 0.0);
 }

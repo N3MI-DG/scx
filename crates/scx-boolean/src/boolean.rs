@@ -682,6 +682,8 @@ pub(crate) struct Interference {
     pub(crate) points: Vec<Point>,
     /// Where an edge lies on a face of the other operand, by side, edge, face, start.
     pub(crate) spans: Vec<Span>,
+    /// The seams stage 2 read on neither of the two walls they stand between, by wall.
+    pub(crate) apart: Vec<crate::contact::Apart>,
     /// The faces the pairs name, with their parts, read once.
     pub(crate) touched: Touched,
     /// The curved NURBS edges a contact was placed on through its foot, by side: what
@@ -815,6 +817,7 @@ pub(crate) fn interfere_pairs(
         pairs,
         points,
         spans,
+        apart: found.apart,
         touched: found.touched,
         feet,
         ranged,

@@ -509,6 +509,9 @@ struct Index {
     /// face, its coincident edges related up front, as the pin's
     /// `relate_edges_with_vertices` ([`edge_end`]).
     lain: BTreeMap<(Side, EdgeId, FaceId), Vec<Extent1d>>,
+    /// Stage 2's seams on neither wall ([`crate::contact::Apart`]), by seam and wall, with the
+    /// distance each was decided at.
+    apart: BTreeMap<(Side, EdgeId, FaceId), f64>,
 }
 
 impl Index {
@@ -605,7 +608,7 @@ impl Index {
     fn of(
         ops: Operands<'_>,
         touched: &Touched,
-        (points, spans): (&[Point], &[Span]),
+        (points, spans, apart): (&[Point], &[Span], &[crate::contact::Apart]),
         proofs: Proofs,
     ) -> Self {
         let mut lain: BTreeMap<(Side, EdgeId, FaceId), Vec<Extent1d>> = BTreeMap::new();
@@ -632,6 +635,10 @@ impl Index {
             proofs,
             arcs: EdgeArcs::default(),
             lain,
+            apart: apart
+                .iter()
+                .map(|a| ((a.side, a.edge, a.face), a.reach))
+                .collect(),
         };
         // The faces each vertex and edge bounds, among the touched.
         for (side, (of_vertex, of_edge)) in Side::BOTH.into_iter().zip(&mut ix.bounds) {
@@ -6559,7 +6566,12 @@ fn pairs<'o>(
     stop: &Stop,
 ) -> Result<(FaceFace, Vec<EdgeEnd>), BooleanError> {
     let touched = &found.touched;
-    let mut ix = Index::of(ops, touched, (&found.points, &found.spans), proofs);
+    let mut ix = Index::of(
+        ops,
+        touched,
+        (&found.points, &found.spans, &found.apart),
+        proofs,
+    );
     let res = ops.a.resolution();
     let mut out = FaceFace {
         vertex_touches: found.touches.clone(),
@@ -8632,6 +8644,25 @@ fn sections(
         held.push(ends);
     }
     settle_turns(ops, &curve, &mut judged);
+    // PF6281: a piece read along a seam stage 2 decided is on neither of the two walls it
+    // stands between ([`crate::contact::Apart`]) does not run along it: the seam goes with
+    // the gap, and the piece is the pair's own section, inside the seam's face, which goes on
+    // past the seam on both sides (a ball's seam in a strip one zone wide each side of it:
+    // each wall's circle passes the zone from the seam over its half beside it, every sample
+    // on the seam's coincidence). Only at a distance within the one stage 2 decided at, and
+    // not where it holds a span of the edge there (a stated fact).
+    for (_, verdict) in &mut judged {
+        if let Verdict::Along(s, e) | Verdict::Turns(s, e, _) = *verdict
+            && let Some(o) = of.iter().find(|o| o.side == s.other())
+            && let key = (s, e, o.face.id())
+            && ix.apart.get(&key).is_some_and(|&at| reach <= at)
+            && spans
+                .binary_search_by_key(&key, |x| (x.side, x.edge, x.face))
+                .is_err()
+        {
+            *verdict = Verdict::Keep;
+        }
+    }
     for ((t, verdict), ends) in judged.into_iter().zip(held) {
         // A weld's kept piece may run along a plane face's edge by its feet (PF4075).
         let verdict = match verdict {
@@ -13397,6 +13428,7 @@ mod place_tests {
             proofs: scx_num::cert::Proofs::Prove,
             arcs: EdgeArcs::default(),
             lain: BTreeMap::new(),
+            apart: BTreeMap::new(),
         }
     }
 
