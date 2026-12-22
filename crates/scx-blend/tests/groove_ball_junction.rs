@@ -19,11 +19,13 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, InsertError, RollWhy, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, EdgeOverflow, InsertError, RollWhy, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
-use scx_num::budget::Stop;
+use scx_check::Scope;
+use scx_mass::RelAccuracy;
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -50,6 +52,12 @@ fn op(a: &Brep, b: &Brep, how: BooleanOp) -> Brep {
 }
 
 fn body() -> Brep {
+    body_seamed(0.0)
+}
+
+/// [`body`] with the ball's seam turned `deg` about z, which cuts each junction circle in two
+/// at the groove's own seam.
+fn body_seamed(deg: f64) -> Brep {
     let doc = Document::default();
     let at = |z: f64| Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
     let cube_at = Frame::new(Point3::new(-10.0, -10.0, -10.0), Vec3::Z, Vec3::X).unwrap();
@@ -58,13 +66,32 @@ fn body() -> Brep {
         .unwrap()
         .body;
     let ring = made::torus(&at(0.0), mm(12.0), mm(5.0), &doc).unwrap().body;
-    let ball = made::sphere(&at(0.0), mm(10.0), &doc).unwrap().body;
+    let (y, x) = scx_num::fmath::sin_cos(deg.to_radians());
+    let turned = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::new(x, y, 0.0)).unwrap();
+    let ball = made::sphere(&turned, mm(10.0), &doc).unwrap().body;
     let waist = op(&cube, &cyl, BooleanOp::Intersect);
     op(
         &op(&waist, &ring, BooleanOp::Subtract),
         &ball,
         BooleanOp::Union,
     )
+}
+
+fn volume(b: &Brep) -> f64 {
+    scx_mass::volume(
+        b,
+        RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+fn full_clean(b: &Brep) {
+    let report = with_cx(Proofs::Prove, |cx| scx_check::check(b, cx, Scope::Full)).unwrap();
+    assert!(report.list.is_empty(), "{:?}", report.list);
 }
 
 /// The upper circle's edges: those on the torus with the sphere (`junction`) or with neither
@@ -87,22 +114,28 @@ fn upper(b: &Brep, junction: bool) -> Vec<EdgeId> {
 }
 
 fn round(b: &Brep, edges: Vec<EdgeId>, r: f64, proofs: Proofs) -> Result<Brep, InsertError> {
+    round_with(b, edges, r, EdgeOverflow::KeepEdges, proofs)
+}
+
+fn round_with(
+    b: &Brep,
+    edges: Vec<EdgeId>,
+    r: f64,
+    edge_overflow: EdgeOverflow,
+    proofs: Proofs,
+) -> Result<Brep, InsertError> {
     let ask = BlendAsk {
         edges,
         size: Size::Radius(mm(r)),
         section: Section::Circle,
     };
     with_cx(proofs, |cx| {
-        blend_with(b, &[ask], &BlendOptions::default(), cx).map(|x| x.done.body)
+        let opts = BlendOptions {
+            edge_overflow,
+            ..BlendOptions::default()
+        };
+        blend_with(b, &[ask], &opts, cx).map(|x| x.done.body)
     })
-}
-
-fn full_clean(b: &Brep) {
-    let report = with_cx(Proofs::Prove, |cx| {
-        scx_check::check(b, cx, scx_check::Scope::Full)
-    })
-    .unwrap();
-    assert!(report.list.is_empty(), "{:?}", report.list);
 }
 
 /// The round of `r` refused as too large, naming a size under `limit` by the fit margin, at the
@@ -200,4 +233,102 @@ fn a_junction_round_past_the_rims_round_names_a_half() {
             assert_names(&rim, r, 0.5, [9.5, z], proofs);
         }
     }
+}
+
+/// Rolled past the rim, the round keeps its torus and the cube's faces cut it. What it adds,
+/// by quadrature of the exact region (the torus's section turned, each quarter less what lies
+/// past the cube's face), to 1e-5; the body without the round is 6545.677824.
+#[test]
+fn rolled_past_the_rim_the_cube_cuts_the_round() {
+    let b = body();
+    let base = volume(&b);
+    assert!((base - 6_545.677_824).abs() < 1e-4, "{base}");
+    for (r, added) in [(1.1, 11.742_317_757), (1.5, 24.179_879_456)] {
+        let got = round_with(
+            &b,
+            upper(&b, true),
+            r,
+            EdgeOverflow::RollPast,
+            Proofs::Sample,
+        )
+        .unwrap();
+        full_clean(&got);
+        let v = volume(&got) - base;
+        assert!((v - added).abs() < 5e-5, "{r}: adds {v}, not {added}");
+    }
+}
+
+/// The ball's seam turned: the junction is several edges on one circle, and the rim's policy is
+/// the same under each option (the bodies, so the volumes, are the unturned ones).
+#[test]
+fn a_split_circle_keeps_the_rims_policy() {
+    let b = body_seamed(37.0);
+    assert!(upper(&b, true).len() > 1);
+    assert_names(
+        &b,
+        1.1,
+        35.0 / 34.0,
+        [10.0, 21.0_f64.sqrt()],
+        Proofs::Sample,
+    );
+    let got = round_with(
+        &b,
+        upper(&b, true),
+        1.1,
+        EdgeOverflow::RollPast,
+        Proofs::Sample,
+    )
+    .unwrap();
+    full_clean(&got);
+    let v = volume(&got) - volume(&b);
+    assert!((v - 11.742_317_757).abs() < 5e-5, "adds {v}");
+}
+
+/// An edge picked away from the groove (the cube's top edge) does not let the junction's round
+/// cross the kept rim.
+#[test]
+fn a_remote_pick_keeps_the_rims_policy() {
+    let b = body();
+    let far = b
+        .edges()
+        .find(|e| {
+            let [p, q] = [e.start().point(), e.end().point()];
+            (p.z - 10.0).abs() < 1e-9
+                && (q.z - 10.0).abs() < 1e-9
+                && (p.x - 10.0).abs() < 1e-9
+                && (q.x - 10.0).abs() < 1e-9
+        })
+        .unwrap()
+        .id();
+    let mut picks = upper(&b, true);
+    picks.push(far);
+    let e = round(&b, picks, 1.1, Proofs::Sample).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            InsertError::TooLarge { .. } | InsertError::Unrolled { .. }
+        ),
+        "{e:?}"
+    );
+}
+
+/// The contact reaches the rim's corners, `q = (11, sqrt 24)` in `(rho, z)`, `|q|^2 = 145`,
+/// `n = (1, -sqrt 24) / 5`, `q.n = -13/5`: `r = 45 / 25.2 = 25 / 14`. Past it no wall is left
+/// at the corners: refused naming that size.
+#[test]
+fn rolled_past_the_rims_corners_names_25_14() {
+    let b = body();
+    let e = round_with(
+        &b,
+        upper(&b, true),
+        1.8,
+        EdgeOverflow::RollPast,
+        Proofs::Sample,
+    )
+    .unwrap_err();
+    let InsertError::TooLarge { fits, .. } = e else {
+        panic!("{e:?}");
+    };
+    let limit = 25.0 / 14.0;
+    assert!(fits < limit && limit - fits < 0.0101, "{fits}, not {limit}");
 }

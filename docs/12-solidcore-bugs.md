@@ -308,6 +308,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`union-splits-foot-arcs-mid-face`](#union-splits-foot-arcs-mid-face): a box through a ball's top united with it gets a vertex in the middle of two of its four foot arcs; scx has none there.
 - [`offset-face-continued-ruled-past-unmoved-neighbour`](#offset-face-continued-ruled-past-unmoved-neighbour): a spline or revolved face moved in, short of a neighbour that stays, is continued along its end tangents to meet it; scx continues the face's own surface.
 - [`band-pinched-to-points-kept-as-one-face`](#band-pinched-to-points-kept-as-one-face): a band between two rounds that pinches to nothing at four points is kept as one face, though its inside is four separate pieces.
+- [`notch-round-named-size-far-under-what-fits`](#notch-round-named-size-far-under-what-fits): a round too large for a notch's floor is refused naming a size ten times under the largest that builds.
 
 **Suspected**
 
@@ -2948,6 +2949,16 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 - solidcore (pin 784a872481): 31 faces, the band one pinched face; its own check passes and the volume is right (6541.821523581).
 - scx: 34 faces, the band four faces sharing the four vertices, Full clean; volume within 5e-6 mm3 of the pin's.
 - Row: none (scx right; `scx-lab` `tests/groove_sphere.rs` holds the split). Seen: pin 784a872481.
+
+### `notch-round-named-size-far-under-what-fits`
+
+**A round too large for the notch it is in is refused naming 0.99999, where every size up to the floor's width, 10, fits.** A user who takes the named size gets a round a tenth of what the notch holds.
+
+- Input: a block 50 x d x 20 (d 60 and 80) notched `x < 10, z > 7` through its depth; its bottom front edge (y = 0, z = 0) rounded 8, which reaches 1 above the notch's floor on the front face; then the notch's inner edge (x = 10, z = 7) rounded 13.1 (`roll_end_off_face.rs`, last test, plain values).
+- Truth: the floor is 10 wide, so the round's contact stays on it up to 10. Its strip more than 1 above the notch's floor ends on the front face over the bottom round. The volume it adds is its section `(1 - pi / 4) r^2` over the depth less what the bottom round takes off its front; the bodies at 0.9, 5 and 9.99 meet it to 1e-6 and are Full clean.
+- solidcore: `TooLarge` naming 0.99999, the size at which the strip's end first reaches the front face above the bottom round, not one at which the round stops fitting. The cause in its code is not looked up.
+- scx: names 9.99 (10 less the fit margin) and builds it.
+- Evidence: scx-blend `tests/roll_end_off_face.rs`. Row: none (scx right).
 
 ## Suspected
 

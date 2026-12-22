@@ -675,11 +675,24 @@ pub enum EdgeOverflow {
     /// spindle boundary (on the bitten disc of `tests/circle_bite.rs`, `r 25.27864045`) is a
     /// change of the torus's form only: the kept round holds on both sides of it (row
     /// `PF6105`, superseding `PF5959`'s switch there).
+    ///
+    /// A concave round is decided so only where a ball sits in a ring groove, its contact past
+    /// the groove's sharp rim (row `PF6362`): the rim is kept, a size past it refused for now.
+    /// The round at a boss's foot on a flat face that runs past the block's side (rows
+    /// `PF2225`, `PF3042`, `PF4458`) does not read the option: the side cuts it under either.
     #[default]
     KeepEdges,
     /// The round is built on the face continued past its far edge and trimmed at its crease
     /// with the face beyond (the older result, the crease trim of row `BL36c`).
+    /// A ball's round in a ring groove keeps its torus, cut at the flat faces past the groove's
+    /// rim, up to the size that reaches a corner of that rim (row `PF6362`).
     RollPast,
+    /// [`Self::KeepEdges`] as a request of several edges reads it: a face's far edge is rolled
+    /// past, as such a request always does (row `PF3892`), but the rim of a ring groove a ball
+    /// sits in is still kept. The rim's own policy, whatever else the request holds and
+    /// however a seam splits its circle (row `PF6362`). The blend sets it; not for callers.
+    #[doc(hidden)]
+    KeepGrooveRim,
 }
 
 /// What a blend does with an asked edge that a round of the same request wider than its
