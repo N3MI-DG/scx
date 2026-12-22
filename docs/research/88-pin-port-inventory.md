@@ -147127,6 +147127,16 @@ once.
 
 The 34 chamfered operations left have a seam within the reach of a crossing line; the 264 topped ones are common parts refused as a
 crevice (slice 2).
+- **Open: 12 of the 144 with the half torus**, wrong on main too, all with the rod sunk 1.2e-5 and its seam within 2.6e-5 of a crossing
+  line. The tube has radii 5 and 3 and is 30 long, turned 2 rad, joined with a torus 4 / 1 about the origin; the rod has radius 5, is
+  20 long, stands at x = 9.999988 and ends at the torus's middle plane. With `at` the angle of the crossing line on the rod, its seam is at:
+  - `at + 2.6e-6` rad: the common part, both orders, loses 5.2e-12 of its 2.479e-6 mm3 (a seam's sliver removed, named);
+  - `at + 5.2e-6` rad: the same, 2.1e-11;
+  - `at - 2.6e-6` rad: the union, both orders, is refused, `NonManifold`.
+
+  That is six operations for each of two bodies. The six with a returning lip, which an earlier build answered by a rule that did
+  not hold: the tube from z = -30 to 0 under the lip, the rod from z = -20 to 0. The six of its mirror image: the tube from z = 0 to 30,
+  the rod from z = 0 to 20, the lip below.
 - **The Full check** on every body newly right: none has a definite finding. Those less than clean are undecided and count as
   undecided; all are of lenses exactly 1e-5 deep, which are kept (D103). Two things are open, both at the lens's own ends:
   - the lens's two arcs stand the resolution apart (`AtAllowance`); the gap found holds the resolution. Where one arc is in two pieces
@@ -147160,6 +147170,9 @@ PF2894) and refused the common part (`ThinnerThanResolution`), often in one orde
 - **What may go** is a narrow exception to keeping an operand's edges (PF1686): a straight edge between two faces of the
   result that come from two faces of one wall (one cylinder, one sense, the same cells either side), at the heights both walls
   share, within the reach of such an edge or the seam of the other wall. A wall's own seam, real boundaries and partings elsewhere stay.
+  The whole of the edge must be at those heights, both its ends no more than the reach past them. In the lens the shorter rod's flat ends cut the
+  longer one's parting there; just outside it nothing does (two partings 1.9e-3 rad round, sunk 1.2e-5, stand 6e-6 apart), and the
+  longer one's parting, which runs on past the shorter rod, stays whole.
   The merged face stands for both operand faces: the first operand's face in its merge record's lineage (`absorbed` or `taken`; the
   lookup `EntityChanges::kept` does not read `taken`), the second's as an origin.
 - **`interference`** answered `Touch` for 69 of 882 queries on such rods. All 69 are `Overlap` now.
@@ -147180,6 +147193,12 @@ PF2894) and refused the common part (`ThinnerThanResolution`), often in one orde
   1.000001e-5 deep has no `LoopsCross`. On 42 bodies 1.5e-5 deep (18 of them the same on main) `EdgeAlongChain` is at its allowance too: by the lens's
   form its arcs stand 1e-5 apart where that parting ends.
 - **Tests.** `crates/scx-boolean/tests/seam_in_lens.rs`: `walls_parted_into_many_faces_share_the_same_lens`,
-  `only_partings_that_face_each_other_in_the_lens_go_and_the_history_says_so`,
+  `a_parting_that_runs_on_past_the_other_wall_stays`, `only_partings_that_face_each_other_in_the_lens_go_and_the_history_says_so`,
   `a_lens_under_the_resolution_is_a_touch_however_the_walls_are_parted`; the Full check on every common part and subtraction.
-- sampled: none. retries: none. No pin function was ported. The cost of `facing_partings` was not measured.
+- sampled: none. retries: none. No pin function was ported.
+- **Cost on many walls.** The lines that part a wall are looked up by the wall's face, not by a scan of every crossing pair, and a corner's
+  pairs once, not once for each face. Rods sunk 1.2e-5 in pairs, each wall parted (both seams in the lens), instructions of the whole run
+  (operands made too), before and after this change of lookup: 16 pairs of 16 parting planes, union 5,697.7 M and 5,697.8 M, common part
+  4,729.5 M and 4,731.8 M; one pair of 32, 455.7 M and 455.8 M. No difference past the spread. PF6645's own cost, measured apart: within
+  0.5%, but for tubes of 24 wall faces (+2.0% under Prove, +1.0 to +1.7% with level rims chamfered or rounded) and flat rods sunk 5e-6 (+1.2%);
+  3.2 M of the 5.0 M on the first was the corner's repeated lookup. The tubes were not measured again after it.

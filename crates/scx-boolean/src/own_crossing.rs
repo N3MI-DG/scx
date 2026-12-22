@@ -80,6 +80,8 @@ struct Crossed {
     axis: (Point3, Vec3),
     /// The heights both walls share, along `axis`.
     over: [f64; 2],
+    /// The largest reach any contact of the two is read at ([`Walls::reach`]).
+    reach: f64,
 }
 
 /// Pairs of walls, each wall by its faces: `a`'s, then `b`'s. A wall parted into many faces is
@@ -87,8 +89,8 @@ struct Crossed {
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Asked {
     walls: Vec<[BTreeSet<FaceId>; 2]>,
-    /// The pairs each face of `a` is of, by index into `walls`.
-    of: BTreeMap<FaceId, Vec<usize>>,
+    /// The pairs each face of `a`, and each of `b`, is of, by index into `walls`.
+    of: [BTreeMap<FaceId, Vec<usize>>; 2],
 }
 
 impl Asked {
@@ -98,8 +100,10 @@ impl Asked {
         let walls = faces
             .each_ref()
             .map(|w| w.iter().map(|f| f.id()).collect::<BTreeSet<_>>());
-        for &f in &walls[0] {
-            self.of.entry(f).or_default().push(i);
+        for (of, wall) in self.of.iter_mut().zip(&walls) {
+            for &f in wall {
+                of.entry(f).or_default().push(i);
+            }
         }
         self.walls.push(walls);
         i
@@ -107,8 +111,18 @@ impl Asked {
 
     /// The pair the face `fa` of `a` and the face `fb` of `b` are of.
     fn find(&self, fa: FaceId, fb: FaceId) -> Option<usize> {
-        let mut pairs = self.of.get(&fa)?.iter().copied();
+        let mut pairs = self.pairs(Side::A, fa).iter().copied();
         pairs.find(|&i| self.wall(i, Side::B).is_some_and(|w| w.contains(&fb)))
+    }
+
+    /// The pairs the face `f` of `side` is of.
+    fn pairs(&self, side: Side, f: FaceId) -> &[usize] {
+        let [a, b] = &self.of;
+        let of = match side {
+            Side::A => a,
+            Side::B => b,
+        };
+        of.get(&f).map_or(&[], Vec::as_slice)
     }
 
     /// The faces of `side`'s wall of the pair `i`.
@@ -210,6 +224,7 @@ impl OwnCrossings {
                 lines,
                 axis: (frame.origin(), frame.z().as_vec()),
                 over: met.over,
+                reach: met.reach,
             };
             out.crossed.insert(i, crossed);
             for (side, e, f) in beyond.rims {
@@ -246,18 +261,21 @@ impl OwnCrossings {
     /// The pairs of walls decided to cross in two lines whose wall of `side` holds both `f` and
     /// `g`, by index: a line between the two faces parts that wall.
     pub(crate) fn parting(&self, side: Side, [f, g]: [FaceId; 2]) -> impl Iterator<Item = usize> {
-        self.crossed.keys().copied().filter(move |&i| {
-            self.asked
-                .wall(i, side)
-                .is_some_and(|w| w.contains(&f) && w.contains(&g))
+        self.asked.pairs(side, f).iter().copied().filter(move |i| {
+            self.crossed.contains_key(i)
+                && self.asked.wall(*i, side).is_some_and(|w| w.contains(&g))
         })
     }
 
-    /// Whether `p` is at a height both walls of the pair `i` of [`Self::parting`] share.
-    pub(crate) fn beside(&self, i: usize, p: Point3) -> bool {
+    /// Whether the whole of the line between `ends`, along a wall of the pair `i` of
+    /// [`Self::parting`], runs at the heights both walls share: no end is past them by more than the
+    /// reach, within which an end is at the other wall's rim.
+    pub(crate) fn beside(&self, i: usize, ends: [Point3; 2]) -> bool {
         self.crossed.get(&i).is_some_and(|c| {
-            let h = (p - c.axis.0).dot(c.axis.1);
-            c.over[0] < h && h < c.over[1]
+            ends.iter().all(|&p| {
+                let h = (p - c.axis.0).dot(c.axis.1);
+                c.over[0] - c.reach <= h && h <= c.over[1] + c.reach
+            })
         })
     }
 
@@ -319,12 +337,12 @@ impl OwnCrossings {
         v: VertexId,
         faces: impl IntoIterator<Item = FaceId>,
     ) -> bool {
-        let tip = self.tips.get(&(side, v));
+        let (tip, pairs) = (self.tips.get(&(side, v)), self.vertices.get(&(side, v)));
+        if tip.is_none() {
+            return self.meets(side, pairs, faces);
+        }
         let mut faces = faces.into_iter();
-        faces.any(|f| {
-            tip.is_some_and(|x| x.contains(&f))
-                || self.meets(side, self.vertices.get(&(side, v)), [f])
-        })
+        faces.any(|f| tip.is_some_and(|x| x.contains(&f)) || self.meets(side, pairs, [f]))
     }
 
     /// Whether one of `faces` is of the wall across `side`'s in one of `pairs`.

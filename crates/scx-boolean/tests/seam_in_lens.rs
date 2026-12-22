@@ -22,7 +22,7 @@ use scx_curve::{Circle, Curve};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Plane, Surface};
@@ -210,7 +210,8 @@ fn at_the_zone_alone(body: &Brep, found: &Findings) -> bool {
         && found.undecided.iter().all(|u| {
             let whole = match u {
                 Undecided::EdgeAlongChain { edge, chain, .. } => {
-                    one_arc_in_two(body, *edge, *chain)
+                    let [e, p, q] = [*edge, chain[0], chain[1]].map(|e| arc(body, e));
+                    matches!((e, p, q), (Some(e), Some(p), Some(q)) if one_arc_in_two(&e, [&p, &q]))
                 }
                 _ => true,
             };
@@ -226,51 +227,97 @@ fn at_the_zone_alone(body: &Brep, found: &Findings) -> bool {
         })
 }
 
-/// An edge's circle, its interval, and the arc's start, middle and end.
-fn arc(body: &Brep, e: scx_brep::EdgeId) -> Option<(Circle, Extent1d, [Point3; 3])> {
+/// An arc: its circle, its interval (radians), and its start, middle and end.
+type Arc = (Circle, Extent1d, [Point3; 3]);
+
+fn arc_of(c: Circle, interval: Extent1d) -> Arc {
+    let at = [interval.min(), interval.mid(), interval.max()].map(|t| c.point(t));
+    (c, interval, at)
+}
+
+fn arc(body: &Brep, e: scx_brep::EdgeId) -> Option<Arc> {
     match body.edge(e)?.shape() {
         scx_brep::EdgeShape::Curve {
             curve: Curve::Circle(c),
             interval,
-        } => {
-            let at = [interval.min(), interval.mid(), interval.max()].map(|t| c.point(t));
-            Some((*c, *interval, at))
-        }
+        } => Some(arc_of(*c, *interval)),
         _ => None,
     }
 }
 
-/// Whether the two edges of `chain` are one arc of one circle in two pieces, which meet at an end of
-/// each and nowhere else, and reach from one end of the arc `edge` to its other: the two pieces cover
-/// what `edge` runs along, no more and no less.
-fn one_arc_in_two(body: &Brep, edge: scx_brep::EdgeId, chain: [scx_brep::EdgeId; 2]) -> bool {
-    let [Some(e), Some(p), Some(q)] = [edge, chain[0], chain[1]].map(|e| arc(body, e)) else {
-        return false;
-    };
+/// Whether the two arcs `p` and `q` are one arc of one circle in two pieces, which meet at an end of
+/// each and nowhere else, and reach from one end of the arc `e` of another circle to its other: the
+/// two pieces cover what `e` runs along, no more and no less. `e` and the two together are each less than half a turn,
+/// as a lens's arcs are, so none is the other way round its circle.
+fn one_arc_in_two(e: &Arc, [p, q]: [&Arc; 2]) -> bool {
+    use core::f64::consts::PI;
     let near = |x: Point3, y: Point3| x.distance(y) < 1e-9;
-    let one = near(p.0.frame().origin(), q.0.frame().origin())
-        && (p.0.radius().mm() - q.0.radius().mm()).abs() < 1e-12;
-    // the far ends once the shared one is taken out: from there the pieces run opposite ways
-    let far = |p: &[Point3; 3], q: &[Point3; 3]| {
-        [(0, 0), (0, 2), (2, 0), (2, 2)]
-            .into_iter()
-            .find(|&(i, j)| near(p[i], q[j]))
-            .map(|(i, j)| (p[i], p[2 - i], q[2 - j]))
-    };
-    let Some((mid, start, end)) = far(&p.2, &q.2) else {
+    let centre = p.0.frame().origin();
+    let one = near(centre, q.0.frame().origin())
+        && (p.0.radius().mm() - q.0.radius().mm()).abs() < 1e-12
+        && !near(centre, e.0.frame().origin());
+    let short = e.1.length() < PI && p.1.length() + q.1.length() < PI;
+    // the end they share, then each piece's other
+    let shared = [(0, 0), (0, 2), (2, 0), (2, 2)]
+        .into_iter()
+        .find(|&(i, j)| near(p.2[i], q.2[j]))
+        .map(|(i, j)| (p.2[i], p.2[2 - i], q.2[2 - j]));
+    let Some((mid, start, end)) = shared else {
         return false;
     };
-    let opposite = (start - mid).dot(end - mid) < 0.0;
+    // round the centre from the shared end to the other, an arc under half a turn is the angle
+    // between its ends, signed: the pieces run opposite ways
+    let axis = p.0.frame().z().as_vec();
+    let turn = |to: Point3| {
+        let (u, v) = (mid - centre, to - centre);
+        fmath::atan2(u.cross(v).dot(axis), u.dot(v))
+    };
+    let (back, on) = (turn(start), turn(end));
+    let whole = (back.abs() - p.1.length()).abs() < 1e-9 && (on.abs() - q.1.length()).abs() < 1e-9;
     let reach =
         near(start, e.2[0]) && near(end, e.2[2]) || near(start, e.2[2]) && near(end, e.2[0]);
-    one && opposite && reach
+    one && short && whole && back * on < 0.0 && reach
+}
+
+/// Two arcs cover a third only where they run opposite ways from the end they share, and all three
+/// are the short way round.
+#[test]
+fn two_arcs_are_one_only_where_they_run_opposite_ways() {
+    let circle = |x: f64| {
+        let frame = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), Vec3::X);
+        Circle::new(frame.unwrap(), Length::from_mm(1.0), Sense::Forward).unwrap()
+    };
+    let on = |c: Circle, lo: f64, hi: f64| {
+        arc_of(c, Extent1d::new(lo.to_radians(), hi.to_radians()).unwrap())
+    };
+    // the unit circle about the origin, and its mirror image in the chord from 300 to 60 degrees
+    let (own, other) = (circle(0.0), circle(1.0));
+    let across = on(other, 120.0, 240.0);
+    let pieces = [on(own, 0.0, 60.0), on(own, -60.0, 0.0)];
+    assert!(one_arc_in_two(&across, [&pieces[0], &pieces[1]]));
+    assert!(one_arc_in_two(&across, [&pieces[1], &pieces[0]]));
+    // from 0 on to 60 and on to 300: the chords from 0 lean apart, and one arc covers the other
+    let round = on(own, 0.0, 300.0);
+    assert!(!one_arc_in_two(&across, [&pieces[0], &round]));
+    // the same two far ends, the arc across the long way round
+    let long = on(other, -120.0, 120.0);
+    assert!(!one_arc_in_two(&long, [&pieces[0], &pieces[1]]));
+    // both one way, one inside the other, and the pieces' own circle again
+    let inside = on(own, 0.0, 30.0);
+    assert!(!one_arc_in_two(&across, [&pieces[0], &inside]));
+    assert!(!one_arc_in_two(
+        &on(own, -60.0, 60.0),
+        [&pieces[0], &pieces[1]]
+    ));
 }
 
 /// Whether two arcs of a lens's end leave open at one place only whether they cross, and cross nowhere:
 /// the arcs are of the two rods' circles in one flat end, those circles' two crossings are each at an
 /// end of an arc or off it, never inside one, and the place is by an end of one arc that is neither
 /// crossing. That end is a corner a seam or a parting makes on one side of a lens exactly the
-/// resolution deep, as far from the other arc as the check tells two edges apart by. Gives how each
+/// resolution deep, as far from the other arc as the check tells two edges apart by. The rods stand
+/// along z: the end is a plane square to it, both arcs lie in that plane, and the circles cross in two
+/// points, not one. Gives how each
 /// crossing stands to the two arcs, `E` an end and `O` off it. Anything else undecided about two edges
 /// (a tangent departure, a turn, a crossing elsewhere) is `None`.
 fn arcs_that_do_not_cross(body: &Brep, u: &Undecided) -> Option<[String; 2]> {
@@ -289,14 +336,24 @@ fn arcs_that_do_not_cross(body: &Brep, u: &Undecided) -> Option<[String; 2]> {
     let (x, y) = (arc(*a)?, arc(*b)?);
     let (o, q) = (x.0.frame().origin(), y.0.frame().origin());
     let (r, s, d) = (x.0.radius().mm(), y.0.radius().mm(), o.distance(q));
-    let flat = matches!(body.face(*face)?.surface(), Surface::Plane(_));
-    if !flat || (o.z - q.z).abs() > 1e-12 || d < r.max(s) {
+    let Surface::Plane(end) = body.face(*face)?.surface() else {
+        return None;
+    };
+    // a rounding of lean, as a boxed cap's plane has
+    let up = |f: &Frame| f.z().as_vec().cross(Vec3::new(0.0, 0.0, 1.0)).length() < 1e-14;
+    let frames = [end.frame(), x.0.frame(), y.0.frame()];
+    let one_plane = frames.iter().all(|f| (f.origin().z - o.z).abs() < 1e-12);
+    let two = d > (r - s).abs() + 1e-9 && d < r + s - 1e-9;
+    if !frames.into_iter().all(up) || !one_plane || !two || d < r.max(s) {
         return None;
     }
     // the two circles' crossings, from the line of their centres
     let axis = (q - o) * (1.0 / d);
     let along = (d * d + r * r - s * s) / (2.0 * d);
     let half = (r * r - along * along).sqrt();
+    if half.is_nan() || half < 1e-9 {
+        return None;
+    }
     let square = Vec3::new(-axis.y, axis.x, 0.0) * half;
     let crossings = [1.0, -1.0].map(|k| o + axis * along + square * k);
     let mut told = [String::new(), String::new()];
@@ -687,6 +744,130 @@ fn only_partings_that_face_each_other_in_the_lens_go_and_the_history_says_so() {
             }
         }
     }
+}
+
+/// A parting goes only where the whole of it runs beside the other wall. A long rod's parting that runs
+/// on past a short rod stays: whole where nothing cuts it (both partings just outside the lens, nearer
+/// each other than the resolution, no rim of the short rod on the long one's wall there), and above and
+/// below the short rod where its ends cut it (both in the lens). The short rod's own goes. The same
+/// with the short rod beside the long one's middle and away from it. Every line left of the long rod's
+/// lies between the two faces of its wall it lay between, by the history, in both orders.
+#[test]
+fn a_parting_that_runs_on_past_the_other_wall_stays() {
+    let doc = Document::default();
+    let mut bad = Vec::new();
+    // the heights of the straight edges of `b` at the angle `turn` on the wall of `r`, low to high
+    let lines = |b: &Brep, r: Rod, turn: f64| {
+        let at = [r.x + r.r * fmath::cos(turn), r.r * fmath::sin(turn)];
+        let mut out: Vec<_> = b
+            .edges()
+            .filter(|e| matches!(e.shape(), scx_brep::EdgeShape::Curve { curve, .. } if curve.as_line().is_some()))
+            .filter_map(|e| {
+                let ends = e.ends().map(|v| b.vertex(v).unwrap().point());
+                let on = ends.iter().all(|p| fmath::hypot(p.x - at[0], p.y - at[1]) < 1e-9);
+                let faces: Vec<_> = e.fins().map(|f| f.face).collect();
+                on.then(|| ([ends[0].z.min(ends[1].z), ends[0].z.max(ends[1].z)], faces))
+            })
+            .collect();
+        out.sort_by(|x, y| x.0[0].total_cmp(&y.0[0]));
+        out
+    };
+    for (outside, t) in [(true, 1.9e-3), (false, 1e-3)] {
+        for (z, h) in [(-10.0, 20.0), (10.0, 19.0), (-30.0, 40.0)] {
+            for whole in [false, true] {
+                let (p, q) = rods(1.2e-5, [5.0; 2], [t, -t], [-30.0, z], [60.0, h]);
+                let long = parted(p);
+                let short = if whole { q.body(doc) } else { parted(q) };
+                let lens = shared_area(p, q) * h;
+                let ([lo, hi], [low, high]) = ([z, z + h], [-30.0, 30.0]);
+                let ends = [[low, lo], [hi, high]];
+                let past: Vec<_> = ends.into_iter().filter(|e| e[0] < e[1]).collect();
+                for op in [BooleanOp::Union, BooleanOp::Intersect, BooleanOp::Subtract] {
+                    for first in [true, false] {
+                        let tag =
+                            format!("outside {outside} z {z} whole {whole} {op:?} first {first}");
+                        let (a, b) = ((&long, p.volume()), (&short, q.volume()));
+                        let two = if first { [a, b] } else { [b, a] };
+                        if let Some(why) = off_by_in(1, two, lens, op) {
+                            bad.push(format!("{tag}: {why}"));
+                            continue;
+                        }
+                        let (settings, mut scratch, stop) =
+                            (Settings::new(), Scratch::new(), Stop::new());
+                        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                        let done = boolean(two[0].0, two[1].0, op, &mut cx).unwrap();
+                        // the crescent beside the lens, where the two partings stand near each other
+                        if op == BooleanOp::Union {
+                            let found = scx_check::check(&done.body, &mut cx, Scope::Full).unwrap();
+                            if !found.is_clean() {
+                                bad.push(format!("{tag}: {found:?}"));
+                            }
+                        }
+                        let left = lines(&done.body, p, t);
+                        let want = match (op, first) {
+                            (BooleanOp::Intersect, _) if outside || !whole => Vec::new(),
+                            (BooleanOp::Subtract, false) if outside => Vec::new(),
+                            // what is shared: a rod's own seam in the lens is no line of the
+                            // result, so nothing faces the parting; the notch in the short rod:
+                            // the long one's wall alone
+                            (BooleanOp::Intersect, _) | (BooleanOp::Subtract, false) => {
+                                vec![[lo, hi]]
+                            }
+                            _ if outside => vec![[low, high]],
+                            _ => past.clone(),
+                        };
+                        let got: Vec<_> = left.iter().map(|l| l.0).collect();
+                        let same = |x: &[f64; 2], y: &[f64; 2]| {
+                            x.iter().zip(y).all(|(x, y)| (x - y).abs() < 1e-9)
+                        };
+                        if got.len() != want.len()
+                            || !got.iter().zip(&want).all(|(x, y)| same(x, y))
+                        {
+                            bad.push(format!("{tag}: the long rod's {got:?}, not {want:?}"));
+                        }
+                        // the short rod's own, one line between two faces, stands only where the long
+                        // one's is gone
+                        let own = lines(&done.body, q, core::f64::consts::PI - t);
+                        let alone = op == BooleanOp::Subtract && !first && outside;
+                        if !whole && own.len() != usize::from(alone) {
+                            bad.push(format!("{tag}: the short rod's {own:?}"));
+                        }
+                        // each line left between what its two faces became
+                        let faces = &done.changes.faces;
+                        let became = |f: scx_brep::FaceId, g: scx_brep::FaceId| {
+                            let is = |o: &Origin| {
+                                if first {
+                                    *o == Origin::Face(f)
+                                } else {
+                                    matches!(*o, Origin::Operand(_, scx_brep::Entity::Face(e)) if e == f)
+                                }
+                            };
+                            first && faces.kept(f).contains(&g)
+                                || faces
+                                    .created
+                                    .iter()
+                                    .any(|(n, o)| *n == g && o.iter().any(is))
+                                || faces
+                                    .merged
+                                    .iter()
+                                    .any(|m| m.survivor == g && m.taken.iter().any(is))
+                        };
+                        let was = &lines(&long, p, t)[0].1;
+                        for (at, now) in &left {
+                            let ways = [[0, 1], [1, 0]];
+                            if !ways
+                                .iter()
+                                .any(|w| (0..2).all(|i| became(was[i], now[w[i]])))
+                            {
+                                bad.push(format!("{tag}: {at:?} lies between other faces"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} wrong:\n{}", bad.len(), bad.join("\n"));
 }
 
 /// A lens thinner than the resolution over its whole width is no solid (PF6232): the rods share

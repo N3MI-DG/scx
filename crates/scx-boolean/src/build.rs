@@ -2612,8 +2612,13 @@ fn merge(
 /// and no point of the result moves: both in what the rods share, whichever is first; in one
 /// rod less a shorter one, the shorter's, inside the notch, where the longer's runs on past it
 /// and stays. A parting that comes near none of the other's stays, as the operand had it.
+///
+/// Only an edge that runs beside the other wall over its whole length goes ([`Parting::beside`]).
+/// Inside the lens the shorter wall's ends cut the longer one's parting; just outside it, where
+/// the walls still stand within the reach, nothing does, and the longer one's is one edge that runs
+/// on past them: it stays whole.
 // perf: one pass over the draft's edges where some pair of walls crosses in two lines, and the
-// distance of each two partings of one pair; charged by the edge and the two.
+// distance of each two partings of one pair; charged by the edge, the pair and the two.
 fn facing_partings(
     ops: Operands<'_>,
     m: &Imprint,
@@ -2647,15 +2652,17 @@ fn facing_partings(
             continue;
         }
         for i in crossings.parting(k0.side, [k0.of, k1.of]) {
+            budget.charge(1)?;
             let [a, b] = partings.entry(i).or_default();
             let of = match k0.side {
                 Side::A => a,
                 Side::B => b,
             };
+            let ends = [interval.min(), interval.max()].map(|t| curve.point(t));
             of.push(Parting {
                 edge: e.id(),
-                ends: [interval.min(), interval.max()].map(|t| curve.point(t)),
-                beside: crossings.beside(i, curve.point(interval.mid())),
+                ends,
+                beside: crossings.beside(i, ends),
                 accuracy: e.accuracy().map(|r| r.acc),
             });
         }
@@ -2678,7 +2685,7 @@ fn facing_partings(
 struct Parting {
     edge: EdgeId,
     ends: [Point3; 2],
-    /// Whether it runs at the heights both walls share.
+    /// Whether the whole of it runs at the heights both walls share.
     beside: bool,
     accuracy: Option<Accuracy>,
 }
