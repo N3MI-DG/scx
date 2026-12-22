@@ -144238,3 +144238,25 @@ The whole check of the hull of two circles ended in 17 s in place and not in 30 
 - Pin: none to compare; its check asks no pair of faces.
 - Test: `faces_cross_resting_corner.rs`, two mirrored ruled panels given by their control points.
 - sampled: none. retries: none. slow-downs: none found.
+
+## PF6787 as built (2026-12-22): two walls that bend one way are tied by the lens between their own sections
+
+- Fault: a rod of 0.5 turned 1e-4 about a ruling of a cone from 0.5 to 0.05 over 9, both seams on the ruling, cone taken from rod:
+  `Defect(Build)` from `pinch::link`. Seen only with the slice of PF3990 that reads such a crescent as one touch (not in main).
+- Cause: `scx_brep::radial_tie::lens_tied` (PF3410). The four fins at the ruling are ordered by bend where the lens between two walls is
+  thinner than the reach, and by angle elsewhere. The rule let each bend move by `4 k^2` a unit of the lens's length on any surface: 0.133
+  here, against bends 0.195 apart, where it needs under half. The lens is 2.6e-8 thick. One side of the ruling was then read by angle and the
+  other by bend. At 3e-5 the directions lie within their plain spread, so it was tied without the rule.
+- Fix: a plane's, sphere's, cylinder's and cone's normal section is a conic (`Surface::quadric_tan`), and its height over any abscissa in its
+  plane, turned by `phi`, has `h'' = kappa / (cos^3 phi n^(3/2))` exactly, `n` a quadratic in the abscissa (derived in `radial_tie.rs`). The
+  rule bounds that over the whole lens in interval arithmetic. No slope or curvature is assumed bounded; where `n` may reach 0 there is no
+  tie. The five readers (the build, the finish, scx-check twice, the Boolean's paired imprint) say which conic.
+- An earlier form (e9a5a18c2e, never merged) bounded each bend's drift by its kind, its range held to the bends' difference: t2 found a cone
+  (largest curvature 0.01, tangent 20000) whose section turns with a curvature near 1000 inside a lens it tied. That is a test here.
+- Left as estimates, both from PF3410 and with no Owed tag: a torus's, NURBS or procedural surface's bend (`4 k^2` a unit of length), and
+  the bend's move between the sample and the edge (`4 k^2 rho`, on a cone `3 T k^2 rho` more).
+- Tests: scx-surface `a_quadric_s_normal_section_is_its_conic`; scx-brep `a_section_that_turns_sharply_inside_the_lens_ties_nothing`,
+  `what_the_rule_ties_parts_by_no_more_than_the_reach` (3612 tied pairs of walls against their sections' equations, up to 0.99 of the reach),
+  `walls_that_bend_one_way_are_tied_while_the_lens_is_within_the_reach`. The operation's test goes with the slice.
+- sampled: the two estimates above, untagged as before. retries: none. slow-downs: one interval evaluation a wall, only for a pair its
+  spread does not tie on an edge of three or more fins; not measured.
