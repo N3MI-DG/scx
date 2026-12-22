@@ -7,7 +7,8 @@
 //! **The corners.** A vertex of exactly three edges, all asked, each a circle round of one
 //! radius along a line between two planes. Two of them (the pair) share the plane `A` and
 //! one radius `r`; the third (`odd`, radius `R`) lies between the pair's other faces and stands
-//! square to `A`. `2 theta` is the angle between the pair's edges at the vertex.
+//! square to `A`, or leans on it where `R > r` in one convexity. `2 theta` is the angle between
+//! the pair's edges at the vertex.
 //!
 //! - **Both convexities**: the odd round bends the other way from the pair. Rounding `odd`
 //!   first leaves on `A` an arc of radius `R` tangent to both pair edges; rounding the pair
@@ -19,7 +20,11 @@
 //! - **One convexity, unequal radii** (`R != r`): rounding `odd` first leaves the arc of
 //!   radius `R` on `A`; rounding the pair and the arc at `r` builds the torus of major radius
 //!   `R - r` and minor `r` where `R > r`, or the tight corner (row `PF102`, [`crate::tight`])
-//!   where `R < r`. Three distinct radii stay the setback; three equal ones the ball, except
+//!   where `R < r`. Where `R > r` the odd edge may lean (row `PF4949`, the pin's #31628: the
+//!   upright edge between two drafted walls of a pocket): its cylinder meets `A` in an arc of
+//!   an ellipse, still tangent to both pair edges, and the second pass rolls `r` round that
+//!   foot as along any other edge, in place of the torus. A leaning odd edge with `R < r`
+//!   stays the setback. Three distinct radii stay the setback; three equal ones the ball, except
 //!   (row `PF5591`, the pin's #34256 `overflowing_equal_odd_slot`) a convex corner whose one
 //!   edge square to the other two is no longer than the radius and ends on a cliff (its far
 //!   vertex meets other edges, none concave): that edge goes first and the second pass rolls
@@ -53,8 +58,8 @@ use scx_num::units::Accuracy;
 use scx_nurbs::Approach;
 use scx_surface::SurfaceError;
 
-/// How near square (a cosine) the odd edge must stand to both pair edges (the pin's `1e-6`):
-/// the first pass's cylinder then meets `A` on an exact circle square to the odd edge.
+/// How near square (a cosine) to both pair edges the odd edge stands square to `A` (the pin's
+/// `1e-6`): the first pass's cylinder then meets `A` on an exact circle square to the odd edge.
 const SQUARE: f64 = 1e-6;
 
 /// The least sine and cosine of the half wedge taken (the pin's `1e-4`).
@@ -418,7 +423,8 @@ fn bends_both_ways(k: [f64; 2], r: f64, tol: f64) -> bool {
 /// A corner read as a saddle before the room checks across corners.
 struct Candidate {
     corner: SaddleCorner,
-    setback: f64,
+    /// How far the odd round reaches along each of the corner's pair edges from the vertex.
+    setback: [f64; 2],
     /// An equal-radius convex corner whose ball reaches the odd edge's far cliff end (the
     /// pin's `overflows_odd`): the second pass takes the odd round whole on purpose.
     overflows: bool,
@@ -506,8 +512,9 @@ pub(crate) fn saddle(
         let crowded = c.corner.pair.iter().any(|&p| {
             let back: f64 = candidates
                 .iter()
-                .filter(|x| x.corner.pair.contains(&p))
-                .map(|x| x.setback)
+                .flat_map(|x| x.corner.pair.into_iter().zip(x.setback))
+                .filter(|&(e, _)| e == p)
+                .map(|(_, back)| back)
                 .sum();
             !fits(p, back)
         });
@@ -639,7 +646,7 @@ fn overflowing_odd(
 }
 
 /// The corner at `v` of the three asked edges `blended` read as a saddle corner, with its odd
-/// round's setback `R cot(theta)` along the pair; `None` where it is not one (module docs).
+/// round's setback along each of the pair (`R cot(theta)`, or [`leaning_setbacks`]); `None` where it is not one (module docs).
 /// `overflow` is the corner's [`overflowing_odd`] slot.
 fn candidate(
     body: &Brep,
@@ -714,7 +721,10 @@ fn candidate(
         return None;
     }
     let (d_odd, d_a, d_b) = (read.get(odd)?.1, read.get(a)?.1, read.get(b)?.1);
-    if !(d_odd.dot(d_a).abs() <= SQUARE && d_odd.dot(d_b).abs() <= SQUARE) {
+    let lean = [d_odd.dot(d_a), d_odd.dot(d_b)];
+    let square = lean.iter().all(|c| c.abs() <= SQUARE);
+    // an equal overflowing corner has R = r, so it stays square
+    if !square && (mixed || big_r <= r) {
         return None;
     }
     // the half wedge from the pair's angle: cos 2θ = d_a · d_b
@@ -731,7 +741,11 @@ fn candidate(
             return None;
         }
     }
-    let setback = big_r * cos_t / sin_t;
+    let setback = if square {
+        [big_r * cos_t / sin_t; 2]
+    } else {
+        leaning_setbacks(big_r, lean, cos_2t)?
+    };
     let length = |e: EdgeId| {
         body.edge(e).and_then(|edge| {
             let [s, t] = edge.ends();
@@ -740,7 +754,8 @@ fn candidate(
         })
     };
     let (ea, eb) = (*edges.get(a)?, *edges.get(b)?);
-    if !(setback + ROOM * tol < length(ea)? && setback + ROOM * tol < length(eb)?) {
+    let [back_a, back_b] = setback;
+    if !(back_a + ROOM * tol < length(ea)? && back_b + ROOM * tol < length(eb)?) {
         return None;
     }
     Some(Candidate {
@@ -754,6 +769,28 @@ fn candidate(
         setback,
         overflows,
     })
+}
+
+/// How far a leaning odd round of radius `big_r` reaches along each pair edge from the vertex:
+/// its rail on a wall runs along the odd edge at `R cot(alpha / 2)` from it, `alpha` the walls'
+/// angle measured square to the odd edge, and crosses the pair edge on that wall, which stands
+/// at the sine of its own angle with the odd edge to it. `lean` holds the cosines of the pair
+/// edges' angles with the odd edge, `cos_2t` that between them. Square, both are
+/// `R cot(theta)`. `None` where an angle is too thin to read ([`HALF_WEDGE`]).
+fn leaning_setbacks(big_r: f64, lean: [f64; 2], cos_2t: f64) -> Option<[f64; 2]> {
+    let [sin_a, sin_b] = lean.map(|c| (1.0 - c * c).max(0.0).sqrt());
+    if !(sin_a > HALF_WEDGE && sin_b > HALF_WEDGE) {
+        return None;
+    }
+    let [lean_a, lean_b] = lean;
+    let cos_alpha = ((cos_2t - lean_a * lean_b) / (sin_a * sin_b)).clamp(-1.0, 1.0);
+    let sin_half = ((1.0 - cos_alpha) / 2.0).sqrt();
+    let cos_half = ((1.0 + cos_alpha) / 2.0).sqrt();
+    if !(sin_half > HALF_WEDGE && cos_half > HALF_WEDGE) {
+        return None;
+    }
+    let rail = big_r * cos_half / sin_half;
+    Some([rail / sin_a, rail / sin_b])
 }
 
 /// The face two edges' face pairs share, and each one's other face; `None` where they share

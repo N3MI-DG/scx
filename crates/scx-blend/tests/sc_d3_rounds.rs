@@ -542,7 +542,6 @@ fn drafted_corner_cut(t: f64, cyl: f64, off: f64, zs: f64) -> (f64, f64, f64) {
 /// slab between the floor round and the upright round's own cut and the faces' tolerance
 /// (1e-4) over their areas. Every corner of both pockets (30 x 20 and 20 x 30) adds it.
 #[test]
-#[ignore = "PF5106: the drafted corner adds 4.627, not 4.127"]
 fn an_upright_round_after_a_drafted_pocket_s_floor_round_is_the_same_at_every_corner() {
     let (depth, r) = (5.0_f64, 1.0_f64);
     for (draft, big_r) in [(1.0_f64, 2.0_f64), (1.0, 3.0), (3.0, 2.0)] {

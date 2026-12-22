@@ -9770,7 +9770,8 @@ fn saddle_first(
             // Neither can happen once the first pass built (the pin's `NoRoom` here is never
             // reached by geometry): the odd edge is a line square to the shared plane, so its
             // round of radius R meets that plane in a circle arc from wall to wall, tangent to
-            // both, at R cot(theta) from the vertex along each pair edge; the corner was taken
+            // both, at R cot(theta) from the vertex along each pair edge (leaning, in an
+            // ellipse's arc, at `corner::saddle::leaning_setbacks`); the corner was taken
             // only where both pair edges outrun that setback (and every other corner's on them)
             // by ten tolerances, so each keeps a piece ending on the arc. A convex round ending
             // on a concave chain (`corner::saddle::rolled`, row PF6218) is a line between two
