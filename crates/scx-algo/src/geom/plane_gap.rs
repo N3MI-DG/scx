@@ -47,7 +47,8 @@ const SAME_CUT: f64 = 1e-9;
 pub enum PlaneGapError {
     /// The shape has no point.
     Empty,
-    /// A point of the shape, or the plane's, is not finite.
+    /// A point of the shape, or the plane's, is not finite, or its height above the plane,
+    /// or a point of the answer, is past the largest double.
     NotFinite,
 }
 
@@ -72,7 +73,9 @@ impl core::fmt::Display for PlaneGapError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(match self {
             Self::Empty => "the shape has no point to measure",
-            Self::NotFinite => "a point of the shape or of the plane is not finite",
+            Self::NotFinite => {
+                "a point of the shape or of the plane is not finite, or too far off to measure"
+            }
         })
     }
 }
@@ -143,12 +146,31 @@ impl Endless {
         h.is_finite().then_some(h).ok_or(PlaneGapError::NotFinite)
     }
 
-    fn stand(&self, h: f64, p: Point3) -> Stand {
-        Stand {
-            distance: h.abs(),
-            on_plane: p - self.normal * h,
-            on_shape: p,
+    /// [`Endless::height`] of any two finite points whose height is itself a double, worked on
+    /// quarters (the pin's `height_above`). `p / 4 - point / 4` is at most half the largest double
+    /// `M` on each axis, where `p - point` can pass it, and along a unit normal
+    /// (`|x| + |y| + |z| <= sqrt 3`) every partial sum is at most `sqrt 3 / 2 M`, so nothing
+    /// overflows before the last product by 4. The height is the plain one's bit for bit where that
+    /// is finite and every number on the way, here and there, is zero or normal. A quarter below
+    /// the least normal double is rounded, so a height near that can differ in its last bits.
+    fn wide_height(&self, p: Point3) -> Result<f64, PlaneGapError> {
+        let quarters = p.to_vec() * 0.25 - self.point.to_vec() * 0.25;
+        let h = quarters.dot(*self.normal) * 4.0;
+        h.is_finite().then_some(h).ok_or(PlaneGapError::NotFinite)
+    }
+
+    /// The stand of `p` at height `h`. A finite height does not make its foot finite: on a slanted
+    /// plane the foot can lie further out along an axis than `p`.
+    fn stand(&self, h: f64, p: Point3) -> Result<Stand, PlaneGapError> {
+        let on_plane = p - self.normal * h;
+        if !(h.is_finite() && p.is_finite() && on_plane.is_finite()) {
+            return Err(PlaneGapError::NotFinite);
         }
+        Ok(Stand {
+            distance: h.abs(),
+            on_plane,
+            on_shape: p,
+        })
     }
 
     /// The gap to a shape given as triangles (a segment is `[a, b, b]`, a point `[p, p, p]`): 0
@@ -181,11 +203,12 @@ impl Endless {
             }
         }
         let (h, p) = nearest.ok_or(PlaneGapError::Empty)?;
-        Ok(crossing.map_or_else(|| self.stand(h, p), |x| self.stand(0.0, x)))
+        crossing.map_or_else(|| self.stand(h, p), |x| self.stand(0.0, x))
     }
 
     /// The one of `points` (a shape's corners, or samples along it) farthest from the plane, on
-    /// either side.
+    /// either side. Points whose coordinates differ from the plane's by more than the largest
+    /// double are measured where the distance and the foot on the plane are doubles.
     ///
     /// # Errors
     ///
@@ -196,13 +219,13 @@ impl Endless {
     ) -> Result<Stand, PlaneGapError> {
         let mut farthest: Option<(f64, Point3)> = None;
         for p in points {
-            let h = self.checked_height(p)?;
+            let h = self.wide_height(p)?;
             if farthest.is_none_or(|(best, _)| h.abs() > best.abs()) {
                 farthest = Some((h, p));
             }
         }
         let (h, p) = farthest.ok_or(PlaneGapError::Empty)?;
-        Ok(self.stand(h, p))
+        self.stand(h, p)
     }
 
     /// The point of a surface inside `bounds` farthest from the plane, where the surface is
@@ -223,7 +246,10 @@ impl Endless {
         // That plane's own point is rounded, by more than the level is held to where this
         // one's lies far from the origin: the answer is held to the level asked for, by this one.
         let h = self.height(p);
-        ((h - far).abs() <= LEVEL_HELD).then(|| self.stand(h, p))
+        if (h - far).abs() > LEVEL_HELD {
+            return None;
+        }
+        self.stand(h, p).ok()
     }
 
     /// The point of a surface inside `bounds` nearest the plane, where the surface is known to
@@ -328,6 +354,50 @@ mod tests {
         point: Point3::ORIGIN,
         normal: UnitVec3::Z,
     };
+
+    /// A height is a double however far apart the coordinates: twice the largest on every axis,
+    /// along (1, 1, -1.2), the first two products alone pass it and the third brings the sum back
+    /// to 1.6 / sqrt(3.44) of it. (The foot is not: `farthest_of` refuses this point.)
+    #[test]
+    fn a_height_is_found_past_partial_sums_that_would_overflow() {
+        let m = f64::MAX;
+        let normal = Vec3::new(1.0, 1.0, -1.2).normalized().expect("a direction");
+        let plane = Endless {
+            point: Point3::new(-m, -m, -m),
+            normal,
+        };
+        let h = plane.wide_height(Point3::new(m, m, m)).expect("a double");
+        assert!((h / m - 1.6 / 3.44_f64.sqrt()).abs() < 1e-12, "{}", h / m);
+    }
+
+    /// On quarters a height is the plain one to the bit, until a quarter is subnormal: the double
+    /// after the least normal one loses its last bit.
+    #[test]
+    fn a_height_on_quarters_is_the_plain_one_among_normal_doubles() {
+        let normal = Vec3::new(0.3, -0.5, 0.8).normalized().expect("a direction");
+        let plane = Endless {
+            point: Point3::new(0.1, -7.3, 1e5),
+            normal,
+        };
+        for scale in [1e-200, 1e-3, 1.0, 1e7, 1e200] {
+            let p = Point3::new(12.7 * scale, 0.1 * scale, -3.3 * scale);
+            let wide = plane.wide_height(p).map(f64::to_bits);
+            assert_eq!(wide, Ok(plane.height(p).to_bits()), "{scale:e}");
+        }
+        let across = Endless {
+            point: Point3::ORIGIN,
+            normal: UnitVec3::X,
+        };
+        let least = f64::MIN_POSITIVE;
+        for (x, wide) in [
+            (4.0 * least.next_up(), 4.0 * least.next_up()),
+            (least.next_up(), least),
+        ] {
+            let p = Point3::new(x, 0.0, 0.0);
+            assert_eq!(across.height(p).to_bits(), x.to_bits());
+            assert_eq!(across.wide_height(p).map(f64::to_bits), Ok(wide.to_bits()));
+        }
+    }
 
     /// The pin's `the_nearest_point_of_a_ball_is_found_from_any_point_of_it`: one search from
     /// the side of a ball of radius 5 about (7, 0, 20) reaches its lowest point, (7, 0, 15).

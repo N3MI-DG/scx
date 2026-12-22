@@ -253,6 +253,43 @@ fn the_farthest_point_may_lie_on_either_side() {
     assert_eq!(far.on_shape, p(1.0, 1.0, -3.0));
 }
 
+/// Coordinates further apart than the largest double still give a stand where its distance and its
+/// foot are doubles; where either is past the largest, it is refused.
+#[test]
+fn a_stand_of_doubles_is_found_however_far_apart_the_coordinates() {
+    let m = f64::MAX;
+    let from = |point: Point3, normal: UnitVec3, to: Point3| {
+        let plane = Endless { point, normal };
+        plane.farthest_of([to])
+    };
+    // twice the largest double apart along x, 1 along the normal
+    let wide = from(p(-m, 0.0, 0.0), UnitVec3::Y, p(m, 1.0, 0.0)).expect("a stand");
+    assert_eq!((wide.distance, wide.on_plane), (1.0, p(m, 0.0, 0.0)));
+    // the normal along (1, -1.25, 0), 2 m apart along x and m along y: the height is
+    // (2 - 1.25) m / sqrt(2.5625), the foot (1 - 0.75 / 2.5625, 0.9375 / 2.5625) m
+    let slanted = Vec3::new(1.0, -1.25, 0.0)
+        .normalized()
+        .expect("a direction");
+    let s = from(p(-m, -m, 0.0), slanted, p(m, 0.0, 0.0)).expect("a stand");
+    assert!((s.distance / m - 0.75 / 2.5625_f64.sqrt()).abs() < 1e-12);
+    assert!((s.on_plane.x / m - 1.8125 / 2.5625).abs() < 1e-12, "{s:?}");
+    assert!((s.on_plane.y / m - 0.9375 / 2.5625).abs() < 1e-12, "{s:?}");
+    assert_eq!((s.on_plane.z, s.on_shape), (0.0, p(m, 0.0, 0.0)));
+    let refused = Err(PlaneGapError::NotFinite);
+    // the distance is past the largest double
+    assert_eq!(from(p(-m, 0.0, 0.0), UnitVec3::X, p(m, 0.0, 0.0)), refused);
+    // the distance is a double, the foot's z is (1 + 1.92 / 3.44) m
+    let n = Vec3::new(1.0, 1.0, -1.2).normalized().expect("a direction");
+    assert_eq!(from(p(-m, -m, -m), n, p(m, m, m)), refused);
+    // and so for the nearest point: the plain height is 0.6 m / sqrt(3.44), the foot's
+    // z (1 + 0.72 / 3.44) m
+    let through = Endless {
+        point: O,
+        normal: n,
+    };
+    assert_eq!(through.nearest_of([[p(0.9 * m, 0.9 * m, m); 3]]), refused);
+}
+
 /// The plane runs on for ever: points far along it stand off by their height alone, whichever
 /// side they are on and whichever way it faces.
 #[test]
