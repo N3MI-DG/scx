@@ -142874,7 +142874,8 @@ strip tried was 50 body sizes long, and halved while it folded.
   chord (the pin's `ring_angle`): `TessSpec::pole_angle`. Such a sphere is laid in staggered rows like a shaped one.
   Laid on the unshaped mesh's division lines, with no fan, the sphere below took 3152 triangles, more than shaped.
 - With no smallest angle asked nothing changes: no fan, the same lattice, the same mesh.
-- Triangles, and instructions of one mesh, scx / pin (release, same host; each body as its test makes it):
+- Proved plan only (`scx_tess::plan`), not SolidCraft's default export, which is the sampled plan (next section):
+  triangles, and instructions of one mesh, scx / pin (release, same host; each body as its test makes it):
 
   | body | shaped | flat compact | curved to the chord | both |
   |---|---|---|---|---|
@@ -144160,3 +144161,30 @@ code that wrote it, which the record does not name.
   `a_support_of_version_23_reads_a_lead_that_no_other_followed`,
   `naming_the_writer_skips_no_other_check`,
   `a_lead_inside_another_supports_surface_is_read_by_the_same_rule`.
+## PF5095 fix as built (12-22, area-catchup-988-6-chord): a face to the chord alone on the sampled plan
+
+- Defect in the first slice (37195dd99c): under `display_plan` with `Proofs::Sample`, SolidCraft's export with
+  "Certify geometry" off, a cylinder or cone held to the chord alone beside shaped flat faces took the display's grid on
+  its boundary's own lines, which carries every cut the flat faces' shaping made in a shared edge across the whole wall.
+  SolidCraft's strip (3 x 120, radius 5.88 m, 45 degrees) gave 135296 triangles where the shaped export gave 20198.
+  Only `CurvedFaces::Chord` reaches it. The first slice's tests and figures used the proved plan alone.
+- Fix: the lattice is chosen by whether the mesh asks a smallest angle, not by whether this face is shaped to it
+  (`Rules::shaped`), as the pin seeds both alike. Faces shaped, and meshes with no angle asked, are laid as before.
+- Triangles, sampled / proved / pin, and instructions of one mesh, sampled / pin (release, same host):
+
+  | body | shaped | flat compact | curved to the chord | both |
+  |---|---|---|---|---|
+  | strip | 18472 / 18676 / 20356, 1298M / 3569M | 260 / 260 / 260, 4M / 14M | 7736 / 7816 / 8380, 639M / 1205M | 260 / 260 / 260, 2M / 14M |
+  | bent sheet, r 600 | 2820 / 2810 / 4392, 153M / 665M | 728 / 728 / 698, 27M / 57M | 1624 / 1624 / 1922, 54M / 285M | 664 / 132 / 608, 5M / 31M |
+  | plate with a hole | 2506 / 2498 / 3778, 161M / 469M | 1924 / 1924 / 2474, 104M / 324M | 2484 / 846 / 3118, 74M / 260M | 1902 / 272 / 1868, 16M / 95M |
+  | plate and ball, r 20 | 11848 / 11922 / 17222, 824M / 5190M | 11530 / 11626 / 15992, 804M / 5115M | 10458 / 10436 / 14786, 182M / 1353M | 10140 / 10140 / 13556, 159M / 1279M |
+  | sphere, r 10 | 2158 / 2596 / 3168, 136M / 445M | 2158 / 2596 / 3168, 136M / 445M | 2092 / 2104 / 3130, 34M / 303M | 2092 / 2104 / 3130, 34M / 303M |
+
+- The two plans are not seeded alike: the sampled plan also spaces a curved face at its display size, as the pin does,
+  so the sheet and the plate to the chord have more triangles sampled than proved. With both modes the sampled plan has
+  more than the pin on the sheet (664 against 608) and the plate (1902 against 1868).
+- Not measured: the first slice's own cost on the sampled plan. Not tested: a spline wall to the chord alone beside
+  shaped flat faces on the sampled plan (its lattice is another, `grid.rs`).
+- Tests: scx-boolean `sc_b28_tess.rs` `a_thin_strips_walls_to_the_chord_do_not_carry_their_edges_cuts_across` (both
+  plans, the four modes: closed, walls within the chord, no more triangles than the pin); the sphere's poles on both plans.
+- sampled: none new. retries: none. slow-downs: none known (not measured against the first slice).
