@@ -139,7 +139,9 @@ pub enum Swell {
     /// times the larger strength (at least 1). A loft the proof already finds that near is the
     /// [`AsAsked`](Self::AsAsked) one, bit for bit. Any other is drawn back towards the free
     /// loft, by one amount for the whole wall: one very narrow corner flattens the ordinary
-    /// corners beside it too, soon after the section they leave. The proof is a bound from
+    /// corners beside it too, soon after the section they leave. It bounds the distance from the
+    /// free loft, not how far the walls reach from the sections, and does not say that they clear
+    /// each other. The proof is a bound from
     /// above, so a loft a little nearer than the distance may be drawn back as well. The points
     /// of every section are kept ([module](self)).
     Limited,
@@ -255,7 +257,9 @@ pub(super) fn left(
     let mut made = skin(wires, v, DEGREE, &Skin::Open { start, end })?;
     let mut limited = None;
     if swell == Swell::Limited {
-        let (near, limit) = near::near_free(made, free, leaves).ok_or(folds)?;
+        let (near, limit) = near::near_free(made, free, leaves, stop)
+            .map_err(LoftError::Stopped)?
+            .ok_or(folds)?;
         (made, limited) = (near, Some(limit));
     }
     if made.surface.certify_regular(stop)? == Regularity::Regular {

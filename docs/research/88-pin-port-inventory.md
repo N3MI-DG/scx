@@ -142560,11 +142560,14 @@ Ruled by Brett (D99): a loft with end angles keeps the pin's shape by default, a
   homogeneous. One `K >= 0`, the least a coefficientwise proof takes for `|E - F| <= D` at the same parameters; `K = 0`
   returns `P`, bit for bit. `D` is a third of the longest first-to-last control point displacement of the free loft,
   times the larger strength (at least 1). The end's points and derivatives, and every section between, are `P`'s.
-- **What the result says.** `LoftCertificate::limited`: `None` unless the option is set and an end has a `Leave`; else the
-  distance proved and whether the walls were drawn back.
+- **What the result says.** `LoftCertificate::limited`: `None` unless the option is set and an end has an active leave
+  (not the free loft's angle 0 and strength 1); else the distance from the free loft proved (`within`, not the reach) and whether the walls were drawn back.
 - **Where.** `loft` and `loft_uncapped`. A lofted sheet (`loft_sheet_with_ends`, `loft_capped`) takes no `Loft`, so it has
   no limit. The other lofts that take a `Loft` refuse a leave, so they have nothing to limit.
 - **One `K` for the whole wall:** one narrow corner flattens its ordinary neighbours. A `K` that varies round the section
   is another law, not built.
+- **Refusals.** At sag 4.13 and 4.14 the limited loft is refused as the default is. Those are examples: regularity is
+  checked on the walls chosen, so neither option's successes are shown to include the other's.
+- `stop` is asked before each cell of the coefficient and rounding passes.
 - **Measured against the pin** and the volumes: `bug:loft-swells-at-a-narrow-corner`.
 - sampled: none. retries: none.

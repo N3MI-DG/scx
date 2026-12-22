@@ -219,7 +219,8 @@ impl Loft {
     }
 
     /// With the walls' swell limited ([`Swell::Limited`]): for a loft whose [`Leave`]s throw a
-    /// narrow corner of a section far out. A loft with no [`Leave`] has nothing to limit and is
+    /// narrow corner of a section far out. A loft with no active leave (no [`Leave`], or only
+    /// ones that ask what a free loft does, angle 0 and strength 1) has nothing to limit and is
     /// the same with it or without. What the limit was and whether it changed the walls is in
     /// the result ([`LoftCertificate::limited`]).
     #[must_use]
@@ -334,8 +335,8 @@ pub struct LoftCertificate {
     /// meets the section (a guided loft's; none for a plain one): the move the loft made to
     /// the rail's crossing, within the loft's tolerance, reported as a repair is.
     pub held: Vec<RailHeld>,
-    /// The limit its walls' swell was held to; only for a loft that asked for one and has a
-    /// [`Leave`] ([`Loft::with_limited_swell`]).
+    /// The limit its walls' swell was held to; only for a loft that asked for one and has an
+    /// active leave ([`Loft::with_limited_swell`]).
     pub limited: Option<LimitedSwell>,
 }
 

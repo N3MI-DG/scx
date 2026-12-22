@@ -809,11 +809,12 @@ fn a_limited_swell_keeps_a_near_cusp_loft_near_its_sections() {
     }
 }
 
-/// PF6128: the limit does not make a loft that is refused. From sag 4.13 the corner's leave runs
+/// PF6128: examples where the limited loft is refused as the default is (regularity is checked on
+/// the walls chosen, so neither rule's successes are shown to include the other's). From sag 4.13 the corner's leave runs
 /// along a side. (Past `10 (√2 − 1)`, 4.142, the sides cross at the corner: no section, which the
 /// case lab's `arcs` refuses before any loft.)
 #[test]
-fn a_limited_swell_builds_no_loft_the_default_refuses() {
+fn a_limited_swell_is_refused_along_a_side_as_the_default_is() {
     let ends = [leave(15.0, 1.0), leave(30.0, 1.0)].map(LoftEnd::Leave);
     for sag in [4.13, 4.14, 4.142] {
         let sections = [concave_square(0.0, sag), circle(20.0, 5.0)];
@@ -836,6 +837,11 @@ fn a_limited_swell_holds_for_the_walls_alone_and_asks_nothing_of_a_free_loft() {
     let doc = Document::default();
     let free = loft(&sections, &limited, &mut PlainCx::new().cx(&doc)).unwrap();
     assert_eq!(free.faces.certificate.limited, None);
+    // (nor has one whose leaves ask what the free loft does)
+    let same = LoftEnd::Leave(Leave::default());
+    let how = limited.clone().with_ends(same, same);
+    let idle = loft(&sections, &how, &mut PlainCx::new().cx(&doc)).unwrap();
+    assert_eq!(idle.faces.certificate.limited, None);
     let how = limited.with_ends(
         LoftEnd::Leave(leave(15.0, 1.0)),
         LoftEnd::Leave(leave(30.0, 1.0)),

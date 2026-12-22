@@ -51,6 +51,7 @@
 //! turned derivative is.
 
 use scx_algo::bernstein::{Bernstein2, Bounded, Bounded3, Poly3, product_rounding};
+use scx_num::budget::{Stop, Stopped};
 use scx_num::certified::gamma;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
@@ -71,26 +72,39 @@ const HALVINGS: usize = 3;
 const SPARE: f64 = 1.0 / 67_108_864.0;
 
 /// `turned` drawn back to the free skin `free` ([module](self)); `turned` itself where it is
-/// near enough already. With the limit it keeps. `None` where the bound cannot be formed (a coefficient not finite, a
-/// weight not positive, a blend off by more than its spare).
+/// near enough already. With the limit it keeps. `None` where the bound cannot be formed (a
+/// coefficient not finite, a weight not positive, a blend off by more than its spare).
+///
+/// # Errors
+///
+/// `stop`, asked before each cell of the two passes over the nets.
 pub(super) fn near_free(
     turned: Skinned<3>,
     free: &Skinned<3>,
     leaves: [Leave; 2],
-) -> Option<(Skinned<3>, LimitedSwell)> {
-    let far = allowance(&free.surface, leaves)?;
-    let k = blend(&turned.surface, &free.surface, far)?;
+    stop: &Stop,
+) -> Result<Option<(Skinned<3>, LimitedSwell)>, Stopped> {
+    let Some(far) = allowance(&free.surface, leaves) else {
+        return Ok(None);
+    };
+    let Some(k) = blend(&turned.surface, &free.surface, far, stop)? else {
+        return Ok(None);
+    };
     let limit = LimitedSwell {
         within: far,
         drawn_back: k > 0.0,
     };
     if !limit.drawn_back {
-        return Some((turned, limit));
+        return Ok(Some((turned, limit)));
     }
-    let surface = blended(&turned.surface, &free.surface, k)?;
-    let off = rounding(&surface, &turned.surface, &free.surface, k)?;
+    let Some(surface) = blended(&turned.surface, &free.surface, k) else {
+        return Ok(None);
+    };
+    let Some(off) = rounding(&surface, &turned.surface, &free.surface, k, stop)? else {
+        return Ok(None);
+    };
     let through = (turned.through.max(free.through) + off) * (1.0 + gamma(2));
-    (off <= SPARE * far).then_some((Skinned { surface, through }, limit))
+    Ok((off <= SPARE * far).then_some((Skinned { surface, through }, limit)))
 }
 
 /// `D` ([module](self)).
@@ -107,14 +121,40 @@ pub(super) fn allowance(free: &NurbsSurface<3>, leaves: [Leave; 2]) -> Option<f6
 }
 
 /// `K` ([module](self)) for the turned skin `p` and the free one `f` within `far` of it.
-pub(super) fn blend(p: &NurbsSurface<3>, f: &NurbsSurface<3>, far: f64) -> Option<f64> {
+pub(super) fn blend(
+    p: &NurbsSurface<3>,
+    f: &NurbsSurface<3>,
+    far: f64,
+    stop: &Stop,
+) -> Result<Option<f64>, Stopped> {
     let far = far * (1.0 - SPARE);
-    let mut most = 0.0_f64;
-    for cell in cells(p, f)? {
+    let most = over_cells(p, f, stop, |cell, most| {
         let sides = Sides::of(&cell.form(p)?, &cell.form(f)?, &cell.g()?)?;
-        most = sides.most(far, HALVINGS, most)?;
+        sides.most(far, HALVINGS, most)
+    })?;
+    Ok(most.filter(|k| k.is_finite()))
+}
+
+/// `each` over the cells of the two skins, given the most so far (0 at first) and returning the
+/// new one; `None` where one gives none. `stop` is asked before each.
+fn over_cells(
+    p: &NurbsSurface<3>,
+    f: &NurbsSurface<3>,
+    stop: &Stop,
+    mut each: impl FnMut(&Cell, f64) -> Option<f64>,
+) -> Result<Option<f64>, Stopped> {
+    let Some(cells) = cells(p, f) else {
+        return Ok(None);
+    };
+    let mut most = 0.0_f64;
+    for cell in &cells {
+        stop.check()?;
+        let Some(now) = each(cell, most) else {
+            return Ok(None);
+        };
+        most = now;
     }
-    most.is_finite().then_some(most)
+    Ok(Some(most))
 }
 
 /// The most a point of `made` is off `p + k g f`'s, `made` the blend as computed. With `X, w`
@@ -126,19 +166,17 @@ fn rounding(
     p: &NurbsSurface<3>,
     f: &NurbsSurface<3>,
     k: f64,
-) -> Option<f64> {
+    stop: &Stop,
+) -> Result<Option<f64>, Stopped> {
     let mut size = 0.0_f64;
     for s in [p, f] {
         let net = s.points();
-        for i in 0..net.nrows() {
-            for j in 0..net.ncols() {
-                size = size.max(Vec3::from_array(*net.get(i, j)?).length());
-            }
+        for point in net.points() {
+            size = size.max(Vec3::from_array(*point).length());
         }
     }
     let most = |c: &Bounded| c.f.max_abs_coefficient() + c.err;
-    let mut off = 0.0_f64;
-    for cell in cells(p, f)? {
+    over_cells(p, f, stop, |cell, off| {
         let (e, p, f) = (cell.form(made)?, cell.form(p)?, cell.form(f)?);
         let g = cell.g()?.scale(k);
         let gap = |e: &Bounded, p: &Bounded, f: &Bounded| -> Option<f64> {
@@ -158,9 +196,8 @@ fn rounding(
         if here.is_nan() {
             return None;
         }
-        off = off.max(here);
-    }
-    Some(off)
+        Some(off.max(here))
+    })
 }
 
 /// A box of the two skins' parameters inside one span of each along `u` and `v`.
@@ -391,7 +428,6 @@ mod tests {
     use super::*;
     use crate::loft::error::End;
     use core::f64::consts::FRAC_1_SQRT_2;
-    use scx_num::budget::Stop;
     use scx_num::fmath;
     use scx_nurbs::{Approach, CompatibleCurves};
     use scx_nurbs_surface::fit::Edge;
@@ -508,7 +544,9 @@ mod tests {
                 let far = way(5.0) / 3.0;
                 assert!((allowance(&free.surface, leaves).unwrap() - far).abs() < 1e-12 * far);
                 let asked = apart(&turned.surface, &free.surface);
-                let (near, limit) = near_free(turned.clone(), &free, leaves).unwrap();
+                let (near, limit) = near_free(turned.clone(), &free, leaves, &Stop::new())
+                    .unwrap()
+                    .unwrap();
                 assert!((limit.within - far).abs() < 1e-12 * far);
                 assert_eq!(limit.drawn_back, near.surface != turned.surface);
                 let now = apart(&near.surface, &free.surface);
@@ -556,7 +594,9 @@ mod tests {
         for sag in [3.5, 4.0, 4.1] {
             let [free, turned] = both(&[concave(0.0, sag), circle(20.0, 5.0)], &[0.0, 1.0], ends);
             let far = allowance(&free.surface, ends).unwrap();
-            let k = blend(&turned.surface, &free.surface, far).unwrap();
+            let k = blend(&turned.surface, &free.surface, far, &Stop::new())
+                .unwrap()
+                .unwrap();
             let mut want = 0.0_f64;
             for i in 1..4096 {
                 let t = f64::from(i) / 4096.0;
@@ -588,7 +628,9 @@ mod tests {
                     "{degrees} at {t}: {d:?} {want:?}"
                 );
             }
-            let (near, limit) = near_free(turned.clone(), &free, leaves).unwrap();
+            let (near, limit) = near_free(turned.clone(), &free, leaves, &Stop::new())
+                .unwrap()
+                .unwrap();
             assert_eq!(near.surface, turned.surface, "{degrees}");
             assert!(!limit.drawn_back);
         }
@@ -603,12 +645,12 @@ mod tests {
         let [free, turned] = both(&sections, &[0.0, 0.5, 1.0], ends);
         let (p, f) = (&turned.surface, &free.surface);
         let far = allowance(f, ends).unwrap();
-        let k = blend(p, f, far).unwrap();
+        let k = blend(p, f, far, &Stop::new()).unwrap().unwrap();
         let made = blended(p, f, k).unwrap();
-        let off = rounding(&made, p, f, k).unwrap();
+        let off = rounding(&made, p, f, k, &Stop::new()).unwrap().unwrap();
         assert!(off > 0.0 && off < 1e-3 * SPARE * far, "{off}");
         let other = blended(p, f, k * (1.0 + 1e-6)).unwrap();
-        let off = rounding(&other, p, f, k).unwrap();
+        let off = rounding(&other, p, f, k, &Stop::new()).unwrap().unwrap();
         assert!(off > SPARE * far, "{off}");
     }
 
@@ -628,7 +670,9 @@ mod tests {
         for leaves in cases {
             let sections = [square.clone(), circle(80.0, 30.0)];
             let [free, turned] = both(&sections, &[0.0, 1.0], leaves);
-            let (near, limit) = near_free(turned.clone(), &free, leaves).unwrap();
+            let (near, limit) = near_free(turned.clone(), &free, leaves, &Stop::new())
+                .unwrap()
+                .unwrap();
             assert_eq!(near.surface, turned.surface, "{leaves:?}");
             assert!(!limit.drawn_back);
             assert_eq!(near.through.to_bits(), turned.through.to_bits());
@@ -641,6 +685,19 @@ mod tests {
         let ends = [Leave::default(); 2];
         let [free, turned] = both(&[concave(0.0, 4.1), circle(20.0, 5.0)], &[0.0, 1.0], ends);
         let far = allowance(&free.surface, ends).unwrap();
-        assert_eq!(blend(&turned.surface, &free.surface, far), Some(0.0));
+        assert_eq!(
+            blend(&turned.surface, &free.surface, far, &Stop::new()).unwrap(),
+            Some(0.0)
+        );
+    }
+
+    /// The passes over the nets end when asked to.
+    #[test]
+    fn a_stopped_limit_stops() {
+        let ends = [ask(15.0, 1.0), ask(30.0, 1.0)];
+        let [free, turned] = both(&[concave(0.0, 4.0), circle(20.0, 5.0)], &[0.0, 1.0], ends);
+        let stop = Stop::new();
+        stop.set();
+        assert!(near_free(turned, &free, ends, &stop).is_err());
     }
 }

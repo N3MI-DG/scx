@@ -2868,8 +2868,9 @@ solidcore looks wrong here, but there is no independent truth yet, or the claim 
   | 4.125 | 0.34 deg | `Refused` | 625222.580381 | 193.60 | 4786.683411 | 14.74 |
   | 4.13, 4.135, 4.14 | 0.24 to 0.04 deg | `Refused` | refused, `loft_end_along_side` | | the same refusal | |
 
+- The reach columns are measured on the bodies. What the limit proves is another figure: every point of the walls is within 7.33 mm (a third of the corner's way to the circle) of the free loft's point at the same parameters.
 - The limit draws the whole wall in by one amount, so one very narrow corner flattens the ordinary corners beside it too. That is why it is an option and not the default.
-- Row: PF6128. Seen: pin 784a872481. Evidence: `scx-make/tests/loft_leave.rs::a_limited_swell_keeps_a_near_cusp_loft_near_its_sections`, `a_limited_swell_builds_no_loft_the_default_refuses`.
+- Row: PF6128. Seen: pin 784a872481. Evidence: `scx-make/tests/loft_leave.rs::a_limited_swell_keeps_a_near_cusp_loft_near_its_sections`, `a_limited_swell_is_refused_along_a_side_as_the_default_is`.
 
 ### `loft-changes-at-a-smooth-split`
 
