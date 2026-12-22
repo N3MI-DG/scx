@@ -39,6 +39,8 @@ mod join;
 mod joint;
 mod measure;
 mod mid_joint;
+mod mid_move_limits;
+mod mid_walls;
 mod normal_angle;
 mod nurbs_cast;
 mod nurbs_pick;

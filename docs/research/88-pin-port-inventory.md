@@ -143068,3 +143068,65 @@ no floating-point foot and no `uv` of the piece stands in. Nothing in scx-boolea
   fits and one that does not; a trough's straight edges (the pin's test); flush with a rod's end and just past it; sunk
   over a small hole on one face and on two, with the hole shown open.
 - sampled: none new. retries: none. slow-downs: the outline of a curved profile is read as chords once, not measured.
+### PF6411 as built (12-22): midsurface walls that meet at any angle (#32890)
+
+- Pin 54472e42f5, `surface/mid_joint.rs` and `solidcore-ops/mid_joint.rs`, whole:
+  - `sides_along` -> `scx_bodyq::polygon_sides_along` (`Along` -> `SideLine`; `scx_bodyq::sides_along` was taken).
+    Parallel is read as the module reads it, over the side's own length and within the caller's slack, not at the half
+    degree: a side drifting more than the slack over its length is along nothing.
+  - `sides_on_line` -> `polygon_sides_on_line`, within the coincidence given.
+  - `EdgeMove` -> `Moved`: new `Folds`, `Collapsed`, `Crosses`; `NotParallel` stays `EdgeNotParallel` and
+    `NeighbourParallel`. `crossed` -> `mid_joint::crossed`.
+  - `PlanesAngle::parallel`: parallel over the reach, exactly when `planes_meeting` answers `Parallel`.
+  - `corner_count` not needed (no cap, no copy).
+- Changed answers of `move_edge_onto_line`: a side beside one of no length was refused (`NoDirection`) and is now
+  `Collapsed`; a move that folds the outline or carries it across itself gave that outline and is now `Folds` or
+  `Crosses`.
+- Not changed: an edge off the line's direction by more than coincidence over its own length is `EdgeNotParallel`,
+  where the pin moves it up to half a degree off (a wall drafted by a fraction of a degree along the joint).
+- The sequence (which edge goes to which wall or closing face, waiting moves, notes) is SolidCraft's `join_flat`, not
+  the kernel's; tests/mid_walls.rs drives the helpers in that order.
+- No proof modes: plain arithmetic on corners, the same under Prove and Sample. sampled: none. retries: none.
+- Tests: tests/mid_walls.rs (the pin's unit tests, and SolidCraft's walls to closed forms).
+
+### PF6522 as built (12-22): an edge drafted off the joint line is moved within the caller's limits (#32890)
+
+- `scx_bodyq::move_edge_onto_line_within` with `MoveLimits { drift, travel }`, answering `MoveWithin { moved, travel,
+  limiting }`. `move_edge_onto_line` is the same move with no limits: its answers are unchanged.
+- `drift`: the transverse change the edge may have over its own length. A caller gives the pin's half degree as
+  `L sin(0.5 deg)`; the kernel holds no angle tolerance. `travel`: how far either corner may slide along its neighbour,
+  checked against where the corners really come to lie.
+- Travel does not decide which edges are eligible: 3 degrees off over 1 mm moves each end only 0.026 mm, and 0.4 degrees
+  over 100 mm moves each 0.35 mm.
+- Unchanged: coincidence for the plane check and for whether a neighbour reaches the line; folds, edges already closed up
+  and crossings are not made. An edge that a move shrinks to nothing is still made, as before (a rib as tall as its plate
+  is absorbed).
+- Differs from the pin on purpose where the travel limit binds: the pin has none and makes the move; here it is `TooFar`,
+  with both distances and the corner that goes farther. An edge shorter than `coincidence / sin(0.5 deg)` counts as along
+  the line up to coincidence, where the pin reads its angle.
+- sampled: none. retries: none. Tests: tests/mid_move_limits.rs.
+- An app's limits checked on every wall of tests/mid_walls.rs, where they change no move: drift `L sin(0.5 deg)`, travel
+  the two walls' thickest sections over the sine of the angle they meet at, plus the drift.
+- Cost of a move with its crossing check, instructions, release, a convex sheet of 10 / 100 / 1000 / 10000 sides: pin 7.0k
+  / 51.9k / 493k / 4.91M, here 5.7k / 33.5k / 310k / 3.07M (as first ported 8.0k / 78.2k / 778k / 7.78M). Sides on a line:
+  pin 4.3k / 16.1k / 133k / 1.30M, here 2.7k / 12.6k / 112k / 1.10M. Sides along an edge: pin 4.3k / 16.1k / 133k /
+  1.30M, here 2.8k / 12.7k / 115k / 1.46M.
+- After review (12-22): a point's distance from a line is read from the line's own point, as the pin reads it. The foot placed
+  back among the coordinates was rounded there: at 1e9 and 1e12 from the origin a side 1e-5 to 7e-5 off read as on the line.
+- A corner's place on the line, or its slide, that a double cannot hold is refused (`NotFinite`), each corner on its own: as
+  NaN it passed the fold, crossing and travel checks. The pin has no such check. A negative coincidence is refused
+  (`NotPositive`), as a negative slack is.
+- On a sheet of any size: whether a changed edge crosses another is read from the moved corners themselves, each measured
+  from the tested edge's own end with a bound on the rounding, and asked exactly (`Expansion`) where that does not settle
+  it (`PlaneLine`). Counted from the moved corner, as the pin does, the corners of a notch 2^57 mm away round to one
+  place, and a crossing there read as none. A corner that rounds off its two lines by more than the coincidence is
+  refused (`Unplaced`). A slide is measured from the corner that slides, not from the far end of the edge beside it.
+- An edge's drift and its meeting with the line are read with every length and sine taken to scale. The products of two lengths,
+  which the pin compares, pass an `f64` on a sheet over about 1e154 mm, and a crossing there read as none. A distance
+  that still is no number is refused (`NotFinite`). Tests: `mid_move_limits.rs`
+  `a_crossing_is_seen_on_a_sheet_of_any_size`, `a_crossing_that_cannot_be_read_is_refused`,
+  `a_drift_is_read_on_an_edge_of_any_length`, `a_notch_is_crossed_at_the_far_end_of_a_long_sheet`,
+  `a_notch_within_the_coincidence_is_touched_at_any_size`, `a_long_side_drawn_out_through_a_spike_crosses_it`,
+  `a_corner_that_no_coordinate_can_place_is_refused`. Pin: docs/12 `moved-edge-crossing-lost-on-a-large-sheet`.
+- slow-downs: the crossing check now makes one difference and two products of three a corner, where the cost table above has two
+  products of two; not measured.
