@@ -28,7 +28,8 @@ use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface, Torus};
 use super::Held;
 use super::flat::Flat;
 use super::{
-    Band, Distances, RING_PIECES, outside_cylinder, outside_trim, planning, surface_pieces,
+    Band, Distances, RING_PIECES, net_apart, outside_cylinder, outside_trim, planning,
+    surface_pieces,
 };
 use crate::error::{LocalDefect, LocalError};
 
@@ -47,6 +48,15 @@ fn upright() -> Frame {
 
 /// The pieces of `s` over `over` against the circle of radius 10 about the z axis.
 fn pieces(s: &Surface, over: Extent2d) -> Option<Vec<Extent3d>> {
+    pieces_within(s, over, &mut Budget::unlimited()).unwrap()
+}
+
+/// [`pieces`] for no more work than `budget` holds.
+fn pieces_within(
+    s: &Surface,
+    over: Extent2d,
+    budget: &mut Budget,
+) -> Result<Option<Vec<Extent3d>>, LocalError> {
     let doc = Document::default();
     let body = scx_make::block(
         &upright(),
@@ -56,18 +66,18 @@ fn pieces(s: &Surface, over: Extent2d) -> Option<Vec<Extent3d>> {
     .unwrap()
     .body;
     let res = doc.resolution();
-    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let stop = Stop::new();
     let mut work = planning(
         &body,
         (res, res.xsect().mm()),
-        &mut budget,
+        budget,
         &stop,
         Distances::Automatic,
     );
     let curve = Curve::Circle(Circle::new(upright(), mm(10.0), Sense::Forward).unwrap());
     let period = curve.domain().period().unwrap();
     let ivl = Extent1d::new(0.0, period).unwrap();
-    surface_pieces(&mut work, s, over, 0.0, (&curve, ivl)).unwrap()
+    surface_pieces(&mut work, s, over, 0.0, (&curve, ivl))
 }
 
 /// The torus of the ring: tube radius 1 about the circle of radius 10, its inner quarter
@@ -959,4 +969,67 @@ fn a_trim_scan_cut_short_is_exhausted_not_a_contact() {
     let (out, used) = run(uses);
     assert!(matches!(out, Ok(true)), "{out:?}");
     assert_eq!(used, uses);
+}
+
+/// Whether `out` says that `limit` units of work ran out.
+fn ran_out<T>(out: &Result<T, LocalError>, limit: u64) -> bool {
+    matches!(
+        out,
+        Err(LocalError::Defect(LocalDefect::Curve(CurveError::Exhausted(x)))) if x.limit == limit
+    )
+}
+
+/// A cylinder's wall beside a box clear of it is shown apart on its control net, for one unit
+/// of work a patch. A limit short of that is an exhausted budget, never a face that is met.
+#[test]
+fn a_net_scan_cut_short_is_exhausted_not_a_contact() {
+    let doc = Document::default();
+    let body = scx_make::cylinder(&upright(), mm(1.0), mm(2.0), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let wall = body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .unwrap();
+    let away = Extent3d::hull([Point3::new(3.0, -1.0, 0.0), Point3::new(4.0, 1.0, 2.0)]).unwrap();
+    let run = |mut budget: Budget| {
+        let (res, stop) = (doc.resolution(), Stop::new());
+        let mut work = planning(
+            &body,
+            (res, res.xsect().mm()),
+            &mut budget,
+            &stop,
+            Distances::Automatic,
+        );
+        let out = net_apart(&mut work, wall.id(), &[away], 0.0);
+        (out, budget.used())
+    };
+    let (out, total) = run(Budget::unlimited());
+    assert!(matches!(out, Ok(true)), "{out:?}");
+    assert!(total > 1, "{total}");
+    for limit in 0..total {
+        let (out, _) = run(Budget::new(limit));
+        assert!(ran_out(&out, limit), "limit {limit} of {total}: {out:?}");
+    }
+    let (out, used) = run(Budget::new(total));
+    assert!(matches!(out, Ok(true)), "{out:?}");
+    assert_eq!(used, total);
+}
+
+/// Reading a ring in pieces under any limit short of the whole is an exhausted budget, never
+/// the one box over the whole ring, which can name a face the pieces clear.
+#[test]
+fn a_ring_scan_cut_short_is_exhausted_not_one_box() {
+    let (s, over) = ring_net(0);
+    let mut full = Budget::unlimited();
+    let whole = pieces_within(&s, over, &mut full).unwrap().unwrap();
+    let total = full.used();
+    // One unit a patch, and a piece for each: the feet are had in closed form.
+    assert_eq!(total, whole.len() as u64);
+    for limit in 0..total {
+        let out = pieces_within(&s, over, &mut Budget::new(limit));
+        assert!(ran_out(&out, limit), "limit {limit} of {total}: {out:?}");
+    }
+    let exact = pieces_within(&s, over, &mut Budget::new(total));
+    assert_eq!(exact.unwrap().unwrap().len(), whole.len());
 }
