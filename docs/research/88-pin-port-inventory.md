@@ -142548,3 +142548,26 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
   mesh record by label; it holds no geometry and stays there.
 - tests: `tests/qualify.rs`: the pin's seven but for `mesh_facet_edges` and the volume's, and the inputs above.
 - sampled: none. retries: none. slow-downs: none (new entries, not measured).
+
+## PF6560 as built, part 1 (2026-12-22): a conic on its chord
+
+- Case (PF5075, drawings): start `(279.605..., 38.307...)`, control and end `(100, 50)`, weight 0.5 is the straight run between the
+  two. `Segment::conic` held it as a `Segment::Ellipse` whose polyline ran to x = 339.47, 60 past its start; a region with that side
+  has the wrong area. The pin keeps its `Seg2::Conic` and is right.
+- Why: a `Segment::Ellipse` holds its arc by its two end points and reads their angles back. `conic_ellipse` gave three points in line,
+  on a slant, an ellipse whose axis across them was rounding alone, and on it an end's angle is noise.
+- Now, for every weight: a control exactly on the chord (`orient2d`), its ends counted, is a `Segment::Line`. With positive weights the
+  conic runs one way along the chord, so the points it passes and their order are the line's. No tolerance: a control off the chord by
+  one unit in the last place is not on it (part 2, the thin ellipses).
+- A control on the chord's line past an end goes out and back, and is held as its rational form (a cubic at weight 1).
+- `conic_ellipse` answers `None` for control points in line, so the DXF path writer writes a spline where it wrote an ellipse of no width.
+- Difference from the pin: the line's parameter is its length's, the pin's `Seg2::Conic` keeps the conic's (from 0 to 1 with control and
+  end at 1, weight 1: halfway is 0.5, not 0.75, and the speed at the end is 1, not 0). Who carries fractions over keeps the conic's own
+  form: `tidy::segment_of_curve` (a piece as it was given) and scx-make `loft/free` (a part of a held conic whose weight came out 1) take
+  `Segment::parabola`; at other weights both already took `Segment::rational`.
+- Callers read, none carries a fraction: scx-planar `loose`, `tidy::conic_spans`, `nurbs_segments` (its callers `curve_regions`,
+  `loop_offset`, scx-blend `round_into_wall`, scx-rig take the segments alone), `sketch_projection` (ends replaced: the line runs between
+  the replaced ends); scx-local `loops` (refuses parallel end tangents before it asks).
+- Tests: scx-planar `conic_held.rs` (a line at eight weights, out and back, a triangle's area), `nurbs_segments.rs` (a straight span whose
+  control is its joint: order, pick and cut, both ways round), `tidy.rs`, `recognition.rs`; scx-make `loft/free.rs`.
+- sampled: none. retries: none. slow-downs: one exact orientation test per conic, not measured.

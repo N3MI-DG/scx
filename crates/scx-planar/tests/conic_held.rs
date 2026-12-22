@@ -313,3 +313,57 @@ fn a_conics_segment_share_and_lift_hold_to_1e_11_across_every_switch() {
         assert!((c.y - lift).abs() < 1e-11, "w={w}: {} vs {lift}", c.y);
     }
 }
+
+/// A conic whose control lies on its chord, between its ends or at one, is the line between
+/// them, whatever its weight: at 0.5 with the control at the end it was an ellipse that ran 60
+/// past its start.
+#[test]
+fn a_conic_whose_control_is_on_its_chord_is_a_line() {
+    let (a, b) = (
+        p(279.605_342_235_579_2, 38.307_462_419_780_99),
+        p(100.0, 50.0),
+    );
+    let (c, d) = (p(-3.0, -5.0), p(5.0, 11.0));
+    for [a, apex, b] in [
+        [a, b, b],
+        [a, a, b],
+        [c, p(1.0, 3.0), d],
+        [d, p(-1.0, -1.0), c],
+    ] {
+        for w in [1e-6, 0.3, 0.5, 0.9, 1.0 - 1e-9, 1.0, 1.5, 40.0] {
+            let s = Segment::conic(a, apex, b, w).unwrap();
+            assert_eq!(s, Segment::line(a, b), "w={w}");
+        }
+    }
+}
+
+/// A control on the chord's line past an end takes the conic out and back along the line: it is
+/// no line, and is held as it is. One place three times over is no line either.
+#[test]
+fn a_conic_that_goes_out_and_back_along_its_line_is_held() {
+    let (a, b) = (p(0.0, 0.0), p(4.0, 2.0));
+    for apex in [p(6.0, 3.0), p(-2.0, -1.0)] {
+        for w in [0.5, 2.0] {
+            let s = Segment::conic(a, apex, b, w).unwrap();
+            assert_eq!(s, Segment::rational(a, apex, b, w).unwrap());
+        }
+    }
+    let same = Segment::conic(a, a, a, 0.5).unwrap();
+    assert_eq!(same.kind(), SegmentKind::Conic);
+}
+
+/// A triangle one side of which is given as a conic with its control at a corner is the triangle.
+#[test]
+fn a_triangle_with_a_side_given_as_a_straight_conic_has_the_triangles_area() {
+    let (a, b, c) = (p(279.6, 38.3), p(100.0, 50.0), p(150.0, -40.0));
+    for w in [0.5, 1.0, 2.0] {
+        let side = Segment::conic(a, b, b, w).unwrap();
+        let segments = vec![side, Segment::line(b, c), Segment::line(c, a)];
+        let r = Region::new(segments, vec![], res()).unwrap();
+        let twice = (b - a).cross(c - a);
+        assert!(
+            (r.outer().signed_area() - 0.5 * twice).abs() < 1e-9,
+            "w={w}"
+        );
+    }
+}
