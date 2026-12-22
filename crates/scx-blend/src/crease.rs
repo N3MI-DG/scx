@@ -1390,8 +1390,8 @@ fn along_rails(body: &Brep, r: &Round) -> Vec<FaceId> {
                 fmath::hypot(r1 - r0, h1 - h0)
             }
         };
-        let edges = body.face(f).into_iter().flat_map(|f| f.uses());
-        for e in edges.map(|u| u.edge()).filter(|e| e.id() != r.edge) {
+        let edges = body.face(f).into_iter().flat_map(scx_brep::Face::uses);
+        for e in edges.map(scx_brep::Use::edge).filter(|e| e.id() != r.edge) {
             let EdgeShape::Curve { curve, interval } = e.shape() else {
                 continue;
             };
@@ -1442,6 +1442,37 @@ fn side_run(
             None => return Some((at, last)),
         }
     }
+}
+
+/// The far ends of the side edges the turned round `r`'s rails run past ([`rail_past_side`]) at
+/// its end `only`, or at both. The edge runs into the wall there and the region is cut on
+/// the wall's plane, its open side kept: run on past the end to reach that plane, it takes
+/// nothing of the part behind the wall, though the side edge is concave.
+fn past_side_ends(body: &Brep, r: &Round, only: Option<VertexId>) -> Vec<VertexId> {
+    let mut out = Vec::new();
+    if r.turned.is_none() {
+        return out;
+    }
+    for v in r.ends {
+        if only.is_some_and(|x| x != v) {
+            continue;
+        }
+        let mut es: Vec<EdgeId> = body
+            .vertex(v)
+            .into_iter()
+            .flat_map(scx_brep::Vertex::edges)
+            .map(scx_brep::Edge::id)
+            .collect();
+        es.sort_unstable();
+        es.dedup();
+        let Some(g) = end_face(body, r.edge, &es) else {
+            continue;
+        };
+        for at in at_end(r, v).1.into_iter().zip(r.faces) {
+            out.extend(rail_past_side(body, r, v, at, g, &es).map(|(far, ..)| far));
+        }
+    }
+    out
 }
 
 /// Where the rail of `r` through `foot` from its end `pv` meets the plane through `pv` with
@@ -1810,10 +1841,12 @@ fn cut_rounds(
             // (a turned round's short end, row PF2306: [`turned_short_run_on`]); an end
             // plane touching a turned edge (row PF3983) leaves the section run on past v
             // through itself, clear of the body there however the faces at v bend
+            // (a rail past the far end of a side edge, row PF4948: [`past_side_ends`])
             if let Some(g) = cut.past
                 && (beyond
                     || !(cut.touches
                         || convex_edges_at(body, v, r, budget, cx)?
+                        || !past_side_ends(body, r, Some(v)).is_empty()
                         || turned_short_run_on(body, r, v, g, budget, cx)?))
             {
                 return Err(refuse(RollWhy::Cap { vertex: v }));
@@ -5928,7 +5961,8 @@ fn section_reach(r: &Round, w: Vec3, x0: Vec3) -> [f64; 2] {
 /// A face of `body` a turned round's region cut (`changes`) that it has no business with:
 /// not one of the edge's faces, a face across a face the round is off (where the region runs
 /// on to), a face a rail leaves onto (the crease it is cut at), a wall of an opening the rail
-/// of a whole turn runs over ([`openings`]), or a face at one of the edge's ends. Its region turns through the material about
+/// of a whole turn runs over ([`openings`]), a face at the far end of a side edge a rail runs
+/// past ([`past_side_ends`]), or a face at one of the edge's ends. Its region turns through the material about
 /// the axis, so it may reach another feature there (a second hole, a boss), whose faces the
 /// trim does not certify. `step` is the step's input and the edit to it from `body`, on which
 /// `changes` is read ([`changed_off`]); the face named is `body`'s. `also`: faces other
@@ -5977,6 +6011,14 @@ fn stray_ok(body: &Brep, plan: &Plan, r: &Round, walls: &[FillWall]) -> Vec<Face
         _ => None,
     }));
     ok.extend(openings(body, plan, r));
+    // the faces at the far end of a side edge a rail runs past (row PF4948)
+    for far in past_side_ends(body, r, None) {
+        let edges = body
+            .vertex(far)
+            .into_iter()
+            .flat_map(scx_brep::Vertex::edges);
+        ok.extend(edges.flat_map(|e| e.fins().map(|f| f.face)));
+    }
     // the walls a concave round is kept behind, its region added up against them
     ok.extend(walls.iter().map(|w| w.face));
     ok
