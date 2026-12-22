@@ -140,29 +140,32 @@ fn the_rim_chamfer_on_a_rod_and_a_torus_is_option_f() {
 
 /// PF6374: the torus's slit turned 20 degrees, its rims chamfered 1.5. The truth is the D59
 /// bevels trimmed on their own intersection (`tests/data/chamfer_wrap/exposed.py`; its grids
-/// agree to 3e-4, held here to 0.01; within 1e-4 of the independent sweep at zero tilt). scx holds one offset round each
-/// rim (PF1992): its setback on the walls runs from 1.217 to 1.999 and it cuts 11.68 too much.
+/// agree to 3e-4, held here to 0.01, and the slit straight, the same
+/// bevels trimmed at the mirror plane; the two scripts agree there within 1e-4). One offset held
+/// round each rim, whose wedge varies, cut 11.68 and 10.00 too much (PF1992): its setback on
+/// the walls ran from 1.217 to 1.999.
 #[test]
-#[ignore = "owed: PF1992 (one offset held round a rim whose wedge varies)"]
 fn the_tilted_torus_rims_are_chamfered_at_their_setback() {
-    let p = at(&[
-        ("host", Value::Text("torus".into())),
-        ("zA", Value::Num(7.2)),
-        ("half", Value::Num(32.5)),
-        ("s", Value::Num(1.5)),
-        ("tilt", Value::Num(20.0)),
-    ]);
-    let r = run(
-        &load(CASE, &p).unwrap_or_default(),
-        &[Mode::Sample, Mode::Prove],
-    );
-    assert_eq!(r.modes.len(), 2);
-    for m in &r.modes {
-        assert!(
-            m.unmet.is_empty()
-                && m.volume
-                    .is_some_and(|(v, _)| (v - 69_011.654_594).abs() < 1e-2),
-            "{m:?}"
+    let mut off = Vec::new();
+    for (tilt, want) in [(20.0, 69_011.654_594), (0.0, 69_015.426_567)] {
+        let p = at(&[
+            ("host", Value::Text("torus".into())),
+            ("zA", Value::Num(7.2)),
+            ("half", Value::Num(32.5)),
+            ("s", Value::Num(1.5)),
+            ("tilt", Value::Num(tilt)),
+        ]);
+        let r = run(
+            &load(CASE, &p).unwrap_or_default(),
+            &[Mode::Sample, Mode::Prove],
         );
+        assert_eq!(r.modes.len(), 2);
+        for m in &r.modes {
+            let near = m.volume.is_some_and(|(v, _)| (v - want).abs() < 1e-2);
+            if !(m.unmet.is_empty() && near) {
+                off.push(format!("tilt {tilt}: want {want}, {m:?}"));
+            }
+        }
     }
+    assert!(off.is_empty(), "{}", off.join("\n"));
 }
