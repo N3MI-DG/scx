@@ -41,10 +41,12 @@
 //!
 //! **The net's bound.** Certified, the check proves. Where the net is a sampled fit, its
 //! estimate, under [`Proofs::Sample`] and [`Proofs::Defer`] alone: the check then holds as far
-//! as the estimate does ([`Contact::Estimated`]) and the result owes what the round's face
-//! records of it. Under [`Proofs::Prove`] such a net is [`Contact::NoProof`].
+//! as the estimate does ([`Contact::Estimated`]) and the result owes what the round's rail
+//! records of it ([`debt`]). Under [`Proofs::Prove`] such a net is [`Contact::NoProof`].
 
+use scx_brep::{Brep, EdgeId};
 use scx_num::Proofs;
+use scx_num::cert::Basis;
 use scx_num::interval::Ivl;
 use scx_num::math::Affine;
 use scx_num::vector3d::Vec3;
@@ -58,10 +60,17 @@ pub(crate) enum Contact {
     /// The two meet only along the rail.
     Proved,
     /// They do as far as the net's sampled distance holds: the result owes its proof, which
-    /// the round's face records.
+    /// the round's rail records ([`debt`]).
     Estimated,
     /// Not this case, or not proved. It refutes nothing.
     NoProof,
+}
+
+/// What the rail `edge` of `own` records owing of the net it was cut from: `None` where it
+/// records no debt.
+pub(crate) fn debt(own: &Brep, edge: EdgeId) -> Option<Basis> {
+    let b = own.edge(edge)?.accuracy()?.basis;
+    (b.owed().is_some() || b.decided().is_some() || b.deferred().is_some()).then_some(b)
 }
 
 /// Whether `round` and `cone` meet only along the round's rail on the cone, `reach` the pair's

@@ -6672,24 +6672,23 @@ fn pairs<'o>(
                 _ => crate::tangent_along::Contact::TANGENT,
             };
             // a cone's round (row PF6586): proved from its definition, not its net's rows
-            if let (Surface::Cone(cone), crate::Fact::TangentAlong { order: 1, .. }) = (plane, fact)
+            if let (Surface::Cone(cone), crate::Fact::TangentAlong { order: 1, edge, .. }) =
+                (plane, fact)
             {
-                let round = match side {
-                    Side::A => face_a,
-                    Side::B => face_b,
+                let (own, round) = match side {
+                    Side::A => (ops.a, face_a),
+                    Side::B => (ops.b, face_b),
                 };
                 let refused =
                     || BooleanError::Unsupported(BooleanUnsupported::TangentFact { fact });
                 match crate::tangent_ball::meets_along(cone, round.surface(), reach, proofs) {
                     crate::tangent_ball::Contact::Proved => {}
-                    // the net's own debt, as its face records it: none recorded, none taken
+                    // the net's own debt, as its rail records it: none recorded, none taken
                     crate::tangent_ball::Contact::Estimated => {
-                        match round.accuracy().map(|r| r.basis) {
+                        match crate::tangent_ball::debt(own, edge) {
                             Some(Basis::Sampled { owed }) => out.sampled.push(([fa, fb], owed)),
-                            Some(b) if b.decided().is_some() || b.deferred().is_some() => {
-                                out.decided.push(([fa, fb], b));
-                            }
-                            _ => return Err(refused()),
+                            Some(b) => out.decided.push(([fa, fb], b)),
+                            None => return Err(refused()),
                         }
                     }
                     crate::tangent_ball::Contact::NoProof => return Err(refused()),

@@ -200,17 +200,21 @@ impl Fact {
             0.0,
         )
         .mm();
-        if let (scx_surface::Surface::Cone(cone), Self::TangentAlong { order: 1, .. }) =
-            (plane.surface(), self)
+        if let (
+            scx_surface::Surface::Cone(cone),
+            &Self::TangentAlong {
+                order: 1,
+                edge: along,
+                ..
+            },
+        ) = (plane.surface(), self)
         {
             return match crate::tangent_ball::meets_along(cone, net.surface(), reach, proofs) {
                 crate::tangent_ball::Contact::Proved => true,
-                // the Boolean owes what the face records of its net, so it must record it
-                crate::tangent_ball::Contact::Estimated => net.accuracy().is_some_and(|r| {
-                    r.basis.owed().is_some()
-                        || r.basis.decided().is_some()
-                        || r.basis.deferred().is_some()
-                }),
+                // the Boolean owes what the rail records of the net, so it must record it
+                crate::tangent_ball::Contact::Estimated => {
+                    crate::tangent_ball::debt(own, along).is_some()
+                }
                 crate::tangent_ball::Contact::NoProof => false,
             };
         }
