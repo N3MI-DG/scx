@@ -532,7 +532,7 @@ fn shared_blossom_levels_match_a_fresh_triangle_per_point() {
     let weights = vec![0.4, 1.1, 0.7, 2.0, 1.2, 0.3];
     let curve = Curve::new(knots, WAVE.to_vec(), Some(weights)).unwrap();
     for homogeneous in [false, true] {
-        let net = Net::new(&curve, [0.1, -0.5, 0.8], homogeneous);
+        let net = Net::new(&curve, [0.1, -0.5, 0.8], homogeneous).unwrap();
         for (k, s, e) in [(3, 0., 0.3), (3, 0.03, 0.14), (5, 0.3, 1.), (5, 0.37, 0.91)] {
             let piece = net.piece(k, s, e).unwrap();
             let (first, rows) = net.span_rows(k).unwrap();
