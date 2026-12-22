@@ -46,9 +46,11 @@
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UseGeom, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
+use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 
 use super::{away, ball_round, plane_round, size_of};
@@ -56,7 +58,7 @@ use crate::plan::{Bend, Plan};
 use crate::{BlendAsk, CornerKind, InsertError};
 use scx_num::budget::Stopped;
 use scx_nurbs::Approach;
-use scx_surface::SurfaceError;
+use scx_surface::{Surface, SurfaceError};
 
 /// How near square (a cosine) to both pair edges the odd edge stands square to `A` (the pin's
 /// `1e-6`): the first pass's cylinder then meets `A` on an exact circle square to the odd edge.
@@ -243,8 +245,10 @@ pub(crate) fn rolled(
         if sa == sb {
             return Ok(None);
         }
-        let make = |run: &[EdgeId], on, other| Beside::new(body, v, run, [on, other], big_r);
-        let (Some(beside_a), Some(beside_b)) = (make(&run_a, sa, sb), make(&run_b, sb, sa)) else {
+        let mut make =
+            |run: &[EdgeId], on, other| Beside::new(body, v, run, [on, other], big_r, budget, stop);
+        let (Some(beside_a), Some(beside_b)) = (make(&run_a, sa, sb)?, make(&run_b, sb, sa)?)
+        else {
             return Ok(None);
         };
         // the wedge `phi` the sides make at the vertex: cos phi = -(their normals' product)
@@ -370,43 +374,157 @@ struct Beside {
     on: FaceId,
     other: FaceId,
     radius: f64,
+    /// The side `other` as the round meets it where its surface has ends: continued past them
+    /// ([`Self::continued`]); `None` where the face's own surface is the whole of it.
+    support: Option<Surface>,
+    /// How far past the nearest point of the side a foot may be found: the search's own gap.
+    gap: f64,
 }
 
 impl Beside {
     /// The round of `radius` from the vertex `from` along `run`, resting on the first of the
     /// two sides; `None` where the run holds a closed edge or one with no curve.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::rest`] and [`Self::continued`].
     fn new(
         body: &Brep,
         from: VertexId,
         run: &[EdgeId],
         [on, other]: [FaceId; 2],
         radius: f64,
-    ) -> Option<Self> {
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Self>, InsertError> {
         let mut at = from;
         let mut pieces = Vec::with_capacity(run.len());
         for &e in run {
-            let edge = body.edge(e)?;
+            let Some(edge) = body.edge(e) else {
+                return Ok(None);
+            };
             let EdgeShape::Curve { interval, .. } = edge.shape() else {
-                return None;
+                return Ok(None);
             };
             let [s, t] = edge.ends();
             let (span, to) = match (s == at, t == at) {
                 (true, false) => ([interval.min(), interval.max()], t),
                 (false, true) => ([interval.max(), interval.min()], s),
-                _ => return None,
+                _ => return Ok(None),
             };
             pieces.push((e, span));
             at = to;
         }
         let mut pieces = pieces.into_iter();
-        Some(Self {
-            first: pieces.next()?,
+        let Some(first) = pieces.next() else {
+            return Ok(None);
+        };
+        let mut beside = Self {
+            first,
             then: pieces.collect(),
             from,
             on,
             other,
             radius,
-        })
+            support: None,
+            gap: 0.0,
+        };
+        beside.continued(body, budget, stop)?;
+        Ok(Some(beside))
+    }
+
+    /// Reads the side `other` as the round meets it. A plane or a quadric goes on by itself. A
+    /// net or a procedural surface ends where its face was cut from it, and the tangent plane
+    /// there says nothing of the continuation the round is traced on ([`scx_surface::extend`]),
+    /// so the side is continued past each end by twice the longer of the radius and the
+    /// setback `R cot(phi / 2)` of the wedge at the vertex: the round's contact is inside. Where
+    /// it has no continuation that long (a rational net's weights run out), by the longest of
+    /// the half, the quarter and the eighth of it that it has, else it stays as it is; what a
+    /// ball whose nearest point is an end of it says is not read ([`Stand::ended`]). A closed
+    /// direction has no end.
+    fn continued(
+        &mut self,
+        body: &Brep,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), InsertError> {
+        let (edge, p, n) = self.rest(body, 0.0)?;
+        let undecided = |cause| self.undecided(edge, self.other, cause);
+        let own = body
+            .face(self.other)
+            .ok_or_else(|| undecided(None))?
+            .surface();
+        if !matches!(own, Surface::Nurbs(_) | Surface::Procedural(_)) {
+            return Ok(());
+        }
+        let uv = match own.invert(p, None, None, budget, stop) {
+            Ok(uv) => uv.into_foot().at,
+            Err(SurfaceError::Exhausted(x)) => return Err(x.into()),
+            Err(SurfaceError::Stopped) => return Err(Stopped.into()),
+            Err(e) => return Err(undecided(Some(e))),
+        };
+        let m = own
+            .normal(uv, [Approach::Above; 2])
+            .and_then(|m| crate::chain::outward(body, self.other, Vec3::from(m)))
+            .ok_or_else(|| undecided(None))?;
+        // cot(phi / 2), phi the wedge: cos phi = -(n . m)
+        let cot = (1.0 - n.dot(m)) / n.cross(m).length();
+        let long = 2.0 * self.radius * cot.max(1.0);
+        let jet = own.jet::<1>(uv, [Approach::Above; 2]);
+        let tol = body.resolution().approx().mm();
+        let mut wide = own.clone();
+        for (axis, along) in [(0, jet.get(1, 0)), (1, jet.get(0, 1))] {
+            let d = wide.domain();
+            let (ParamDomain::Bounded(x), Some(speed)) =
+                (if axis == 0 { d.u } else { d.v }, along.map(Vec3::length))
+            else {
+                continue;
+            };
+            let other = if axis == 0 { d.v } else { d.u };
+            let across = if axis == 0 { uv.y } else { uv.x };
+            let at = |t: f64| {
+                wide.point(if axis == 0 {
+                    Point2::new(t, across)
+                } else {
+                    Point2::new(across, t)
+                })
+            };
+            let closed = (at(x.min()) - at(x.max())).length() <= tol;
+            let ParamDomain::Bounded(y) = other else {
+                continue;
+            };
+            if closed {
+                continue;
+            }
+            for share in [1.0, 0.5, 0.25, 0.125] {
+                let by = share * long / speed;
+                let to = if axis == 0 {
+                    Extent2d::from_bounds(x.min() - by, y.min(), x.max() + by, y.max())
+                } else {
+                    Extent2d::from_bounds(y.min(), x.min() - by, y.max(), x.max() + by)
+                };
+                if let Some(Ok(more)) = to.map(|to| scx_surface::extend(&wide, to)) {
+                    wide = more.surface;
+                    break;
+                }
+            }
+        }
+        let size = whole_box(&wide)
+            .and_then(|b| wide.box_over(b))
+            .map_or(0.0, |b| b.size().length());
+        // the search's gap (`Surface::invert`): 1e-12 of the net's size and the distance, which
+        // is no more than some radii here, four times over
+        self.gap = 4e-12 * (size + 8.0 * self.radius);
+        self.support = Some(wide);
+        Ok(())
+    }
+
+    /// The side the ball is to clear ([`Self::continued`]).
+    fn side<'a>(&'a self, body: &'a Brep) -> Option<&'a Surface> {
+        match &self.support {
+            Some(s) => Some(s),
+            None => Some(body.face(self.other)?.surface()),
+        }
     }
 
     /// The run's pieces in order.
@@ -494,10 +612,7 @@ impl Beside {
         let (edge, p, n) = self.rest(body, s)?;
         let centre = p - n * self.radius;
         let undecided = |cause| self.undecided(edge, self.other, cause);
-        let side = body
-            .face(self.other)
-            .ok_or_else(|| undecided(None))?
-            .surface();
+        let side = self.side(body).ok_or_else(|| undecided(None))?;
         let uv = match side.invert(centre, None, None, budget, stop) {
             Ok(uv) => uv.into_foot().at,
             Err(SurfaceError::Exhausted(x)) => return Err(x.into()),
@@ -509,17 +624,107 @@ impl Beside {
             .and_then(|m| crate::chain::outward(body, self.other, Vec3::from(m)))
             .ok_or_else(|| undecided(None))?;
         let to = side.point(uv) - centre;
+        let (depth, away) = (to.dot(m), to.length());
+        // an end's foot square to the side is a foot like any other (a closed side's seam); the
+        // search's gap lets a square one lean by sqrt(2 gap away)
+        let d = side.domain();
+        let end = |d: ParamDomain, x: f64| match d {
+            ParamDomain::Bounded(b) => !(b.min() < x && x < b.max()),
+            _ => false,
+        };
+        let lean = (to - m * depth).length();
+        let ended =
+            (end(d.u, uv.x) || end(d.v, uv.y)) && lean * lean > 16.0 * self.gap * (away + self.gap);
         Ok(Stand {
             at: p,
-            depth: to.dot(m),
-            away: to.length(),
+            centre,
+            depth,
+            away,
+            ended,
         })
+    }
+
+    /// Whether the ball's centre is outside the other side wherever it goes within `reach` of
+    /// where it stands at `ball`, outside: so it is nowhere there clear of it.
+    ///
+    /// The nearest point alone does not say so: a net may wind back beside itself, and the
+    /// nearest point jump from a turn seen from outside to one seen from inside. A plane, a
+    /// cylinder, a cone's nappe, a sphere or a ring torus parts space in two, so the centre
+    /// changes sides only by meeting it, farther than `reach`. On any other surface every part
+    /// near enough to be nearest from somewhere within `reach` is proved to show the centre its
+    /// outer side, piece by piece: a box of its points and a cone of its normals. No more than
+    /// [`PARTS`] pieces are looked at.
+    fn outside(
+        &self,
+        body: &Brep,
+        ball: &Stand,
+        reach: f64,
+        budget: &mut Budget,
+    ) -> Result<bool, InsertError> {
+        if !(ball.depth < 0.0 && ball.away - self.gap > reach) {
+            return Ok(false);
+        }
+        let Some(side) = self.side(body) else {
+            return Ok(false);
+        };
+        match side {
+            Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) => {
+                return Ok(true);
+            }
+            Surface::Torus(t) if t.major().mm().abs() > t.minor().mm().abs() => return Ok(true),
+            _ => {}
+        }
+        let Some(all) = whole_box(side) else {
+            return Ok(false);
+        };
+        let mut open = vec![all];
+        let mut parts = 0_usize;
+        while let Some(r) = open.pop() {
+            budget.charge(1)?;
+            parts += 1;
+            if parts > PARTS {
+                return Ok(false);
+            }
+            let Some(b) = side.box_over(r) else {
+                return Ok(false);
+            };
+            let c = ball.centre;
+            if b.min_distance_to_point(c) > ball.away + 2.0 * reach {
+                continue;
+            }
+            let to = b.mid() - c;
+            let shown = side
+                .normal_cone_over(r)
+                .and_then(|(axis, half)| {
+                    let axis = crate::chain::outward(body, self.other, axis)?;
+                    let lean = fmath::atan2(axis.cross(to).length(), axis.dot(to));
+                    let most = to.length() * fmath::cos((lean - half).max(0.0));
+                    Some(most + 0.5 * b.size().length() + reach < 0.0)
+                })
+                .unwrap_or(false);
+            if !shown {
+                let (x, y, m) = (r.min(), r.max(), r.mid());
+                for (a, b) in [
+                    (x, m),
+                    (Point2::new(m.x, x.y), Point2::new(y.x, m.y)),
+                    (Point2::new(x.x, m.y), Point2::new(m.x, y.y)),
+                    (m, y),
+                ] {
+                    match Extent2d::from_bounds(a.x, a.y, b.x, b.y) {
+                        Some(q) => open.push(q),
+                        None => return Ok(false),
+                    }
+                }
+            }
+        }
+        Ok(true)
     }
 
     /// How far the ball resting on the side at the run's `s` stands clear of the other side: its
     /// centre's depth under that side less its radius. Never positive at the vertex, nought where
     /// the round leaves the run. Between two flat sides it grows by the wedge's sine along the
-    /// side and is nought at the setback `R cot(phi / 2)`.
+    /// side and is nought at the setback `R cot(phi / 2)`. Below any number where the side's
+    /// nearest point is an end of it ([`Stand::ended`]).
     ///
     /// # Errors
     ///
@@ -531,7 +736,12 @@ impl Beside {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<f64, InsertError> {
-        Ok(self.stand(body, s, budget, stop)?.depth - self.radius)
+        let ball = self.stand(body, s, budget, stop)?;
+        Ok(if ball.ended {
+            f64::NEG_INFINITY
+        } else {
+            ball.depth - self.gap - self.radius
+        })
     }
 
     /// The farthest the ball's centre gets, over the places `[lo, hi]` of one piece of the run,
@@ -575,19 +785,17 @@ impl Beside {
     /// vertex, a piece at a time, and a piece is passed over only where the ball is proved not to
     /// stand clear by twice the margin anywhere on it. The centre's distance from the other side
     /// changes by no more than the centre moves ([`Self::reach`]) and is never less than its
-    /// depth, so the distance at the piece's middle and the reach bound every depth on it; and a
-    /// centre outside the side stays outside while it moves less than its distance. The distance
-    /// is to the nearest point of the whole surface, so it is as good a bound where that point
-    /// jumps from one part of it to another, and on a net that ends short of the ball it is no
-    /// less than to the net continued. Any other
-    /// piece is halved. One no longer than the margin is always settled, so what the search can
-    /// miss is a clearance between one margin and two (which also covers the foot's own error,
-    /// `1e-12` of the net).
+    /// depth, so the distance found at the piece's middle, itself no less than the true one, and
+    /// the reach bound every depth on it, wherever the nearest point jumps to; and a centre
+    /// proved outside the side all over the piece ([`Self::outside`]) is clear nowhere on it. Any
+    /// other piece is halved, down to the margin.
     ///
     /// # Errors
     ///
-    /// As [`Self::stand`]; [`InsertError::SideClearance`] too where [`PIECES`] pieces do not
-    /// settle it (a ball that all but touches the other side all along the run).
+    /// As [`Self::stand`]; [`InsertError::SideClearance`] too where a piece no longer than the
+    /// margin is not settled (the ball is farther from the side than its radius, but the nearest
+    /// point is an end of the side or the ball's side of it is not proved), or [`PIECES`] pieces
+    /// do not settle the run (a ball that all but touches the other side all along it).
     fn leaves(
         &self,
         body: &Brep,
@@ -608,15 +816,20 @@ impl Beside {
             }
             let ball = self.stand(body, mid, budget, stop)?;
             let reach = self.reach(body, [lo, hi], ball.at).unwrap_or(f64::INFINITY);
-            if ball.depth - self.radius > margin {
+            if !ball.ended && ball.depth - self.gap - self.radius > margin {
                 return Ok(Look::Clear {
                     fine: reach <= margin,
                 });
             }
-            let outside = ball.depth < 0.0 && ball.depth + ball.away <= margin;
-            let never =
-                ball.away + reach - self.radius <= 2.0 * margin || (outside && ball.away > reach);
-            Ok(if never { Look::Never } else { Look::Unsure })
+            if ball.away + reach - self.radius <= 2.0 * margin
+                || self.outside(body, &ball, reach, budget)?
+            {
+                return Ok(Look::Never);
+            }
+            if reach <= margin {
+                return Err(self.undecided(self.place(mid).0, self.other, None));
+            }
+            Ok(Look::Unsure)
         })
     }
 }
@@ -676,12 +889,29 @@ fn first_clear(
 struct Stand {
     /// The run's point there.
     at: Point3,
+    /// The ball's centre.
+    centre: Point3,
     /// The depth of the ball's centre under the other side, along that side's normal at the
     /// centre's nearest point on it: negative outside.
     depth: f64,
     /// The centre's distance from that nearest point, never less than `depth`.
     away: f64,
+    /// The nearest point is an end of the side as it was continued, and not square under the
+    /// centre: the side past it may come nearer, so nothing says the ball is clear.
+    ended: bool,
 }
+
+/// The whole parameter box of a surface bounded both ways.
+fn whole_box(s: &Surface) -> Option<Extent2d> {
+    let d = s.domain();
+    match (d.u, d.v) {
+        (ParamDomain::Bounded(u), ParamDomain::Bounded(v)) => Some(Extent2d::from_intervals(u, v)),
+        _ => None,
+    }
+}
+
+/// The most pieces of a side [`Beside::outside`] looks at in one look.
+const PARTS: usize = 256;
 
 /// The most pieces of a run [`Beside::leaves`] looks at before it says it cannot tell. A flat
 /// or evenly curved side takes some two for each halving of the run down to the margin, under
@@ -702,8 +932,8 @@ const PIECES: usize = 4096;
 /// may touch the other side's surface again (a bar whose ends are arcs of a small cylinder, a
 /// post's four round sides on one cylinder, row `PF6528`), which says nothing of the round. So
 /// each is looked for by itself, which also reads a side and its NURBS image alike where the
-/// image ends at its corners and does not come back; the run's middle (its end, for one round alone) is only asked
-/// first because it mostly answers for both.
+/// image goes on past its corners less far; the run's middle (its end, for one round alone) is
+/// only asked first because it mostly answers for both.
 ///
 /// # Errors
 ///
@@ -1591,7 +1821,18 @@ mod tests {
             };
             assert_eq!(run, want, "d {d}");
             let [on, other] = [faces(e1)[0], faces(e1)[1]];
-            let round = Beside::new(&slab, start, &run, [on, other], 1.0).unwrap();
+            let sides = [on, other];
+            let round = Beside::new(
+                &slab,
+                start,
+                &run,
+                sides,
+                1.0,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .unwrap();
             let (_, end, _) = round.rest(&slab, round.end()).unwrap();
             assert!((end - far).length() < 1e-9, "d {d}: {end:?}");
         }
@@ -1692,7 +1933,13 @@ mod tests {
             let faces = |e: EdgeId| body.edge(e).unwrap().fins().map(|f| f.face);
             let on = faces(foot).find(|f| faces(up).any(|g| g == *f)).unwrap();
             let other = faces(up).find(|f| *f != on).unwrap();
-            let round = |radius| Beside::new(body, from, &[foot], [on, other], radius).unwrap();
+            let made = |v, sides, radius| {
+                let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+                Beside::new(body, v, &[foot], sides, radius, budget, stop)
+                    .unwrap()
+                    .unwrap()
+            };
+            let round = |radius| made(from, [on, other], radius);
             let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
             let r3 = round(3.0);
             assert!((r3.clear_at(body, 0.0, budget, stop).unwrap() + 3.0).abs() < 1e-9);
@@ -1707,7 +1954,7 @@ mod tests {
                 .unwrap();
             let far = |radius: f64| {
                 let square = faces_at(body, to).find(|f| *f != on && !faces(foot).any(|g| g == *f));
-                Beside::new(body, to, &[foot], [on, square.unwrap()], radius).unwrap()
+                made(to, [on, square.unwrap()], radius)
             };
             let mut fits = |near: &Beside, far: Option<&Beside>| {
                 room(body, (near, 1e-4), far.map(|x| (x, 1e-4)), budget, stop).unwrap()
@@ -1757,6 +2004,85 @@ mod tests {
         // none before it, and none on the broad crest alone
         assert_eq!(run(&both, 1000.0, 0.829).0, None);
         assert_eq!(run(&broad, 1.0, 1.0), (None, 1));
+    }
+
+    /// Row `PF6494`: a side that winds back beside itself, two of its turns at `x` 0 and 2 seen
+    /// from the same side. A ball's centre at `x` 0.9 has the first turn nearest and is outside
+    /// it; moved 0.2 on, less than its distance, it has the second nearest and is inside that. So
+    /// the nearest point does not say it stays outside; without the second turn it does.
+    #[test]
+    fn a_side_that_winds_back_beside_itself_does_not_say_a_ball_stays_outside() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let sheet = |line: &[[f64; 2]]| {
+            let n = line.len();
+            #[allow(clippy::cast_precision_loss)]
+            let mut knots: Vec<f64> = (0..n).map(|k| k as f64).collect();
+            knots.insert(0, 0.0);
+            knots.push(knots[n]);
+            let points = (line.iter())
+                .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 10.0]])
+                .collect();
+            let net = Net::new(n, 2, points).unwrap();
+            let along = KnotVector::new(1, knots).unwrap();
+            let up = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            Surface::Nurbs(std::sync::Arc::new(
+                NurbsSurface::new(along, up, net, None).unwrap(),
+            ))
+        };
+        let body = block(10.0, 12.0, 20.0);
+        let [e, ..] = corner(&body);
+        let edge = body.edge(e).unwrap();
+        let [on, other] = {
+            let f: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+            [f[0], f[1]]
+        };
+        let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+        let from = edge.ends()[0];
+        let mut round = Beside::new(&body, from, &[e], [on, other], 0.5, budget, stop)
+            .unwrap()
+            .unwrap();
+        let turn = [
+            [0.0, 0.0],
+            [0.0, 10.0],
+            [5.0, 10.0],
+            [5.0, -3.0],
+            [2.0, -3.0],
+            [2.0, 8.0],
+        ];
+        let centre = Point3::new(0.9, 4.0, 5.0);
+        for flip in [false, true] {
+            for (line, stays) in [(&turn[..], false), (&turn[..2], true)] {
+                let mut line = line.to_vec();
+                if flip {
+                    line.reverse();
+                }
+                let side = sheet(&line);
+                let foot = side.invert(centre, None, None, budget, stop).unwrap();
+                let uv = foot.into_foot().at;
+                let natural = side.normal(uv, [Approach::Above; 2]).unwrap();
+                let m = crate::chain::outward(&body, other, Vec3::from(natural)).unwrap();
+                let to = side.point(uv) - centre;
+                round.support = Some(side);
+                let ball = Stand {
+                    at: centre,
+                    centre,
+                    depth: to.dot(m),
+                    away: to.length(),
+                    ended: false,
+                };
+                assert!((ball.away - 0.9).abs() < 1e-9);
+                // one of the two senses is the outside one
+                let outside = ball.depth < 0.0;
+                assert_eq!(
+                    round.outside(&body, &ball, 0.2, budget).unwrap(),
+                    outside && stays,
+                    "flip {flip}, {} turns, depth {}",
+                    line.len(),
+                    ball.depth
+                );
+            }
+        }
     }
 
     /// Row `PF6494`: a block 40 long and 7.2 wide between two ends that are arcs of radius 6
@@ -1824,7 +2150,10 @@ mod tests {
                 let up = sides(&upright(v));
                 let on = *up.iter().find(|f| sides(&foot).contains(f)).unwrap();
                 let other = *up.iter().find(|&&f| f != on).unwrap();
-                Beside::new(body, v, &[foot.id()], [on, other], radius).unwrap()
+                let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+                Beside::new(body, v, &[foot.id()], [on, other], radius, budget, stop)
+                    .unwrap()
+                    .unwrap()
             };
             let (near, far) = (beside(ends[0], 2.0), beside(ends[1], 2.0));
             let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
@@ -1858,8 +2187,30 @@ mod tests {
                     .unwrap()
                     .is_some()
             );
+            // no ball that wide rolls inside them: the whole cylinder proves it, and a net, whose
+            // continuation ends somewhere, never says there is room
             let wider = beside(ends[0], 6.5);
-            assert!(!whole || !room(body, (&wider, 1e-5), None, budget, stop).unwrap());
+            let said = room(body, (&wider, 1e-5), None, budget, stop);
+            if whole {
+                assert!(!said.unwrap());
+            } else {
+                assert!(
+                    matches!(said, Ok(false) | Err(InsertError::SideClearance { .. })),
+                    "{said:?}"
+                );
+                // the short net's own edge, read by its tangent plane, stands the ball 7 clear at
+                // the far end; that foot is an end of the net, and says nothing
+                let mut short = wider.clone();
+                short.support = None;
+                let ball = short.stand(body, 1.0, budget, stop).unwrap();
+                assert!(ball.ended && ball.depth > 6.5, "{}", ball.depth);
+            }
+            // while the ball leaves the end, the net run on past its corners reads the cylinder
+            let bow = |x: f64| fmath::hypot(x - 4.8, 1.6);
+            for x in [0.0, 0.5, 1.0, 1.5, 2.0, 3.0] {
+                let clear = near.clear_at(body, x / 40.0, budget, stop).unwrap();
+                assert!((clear - (4.0 - bow(x))).abs() < 1e-9, "at {x}: {clear}");
+            }
         }
     }
 }
