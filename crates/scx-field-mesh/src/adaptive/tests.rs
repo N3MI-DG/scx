@@ -1,6 +1,6 @@
 // Written for solidcorex.
 use super::*;
-use crate::{corner, mesh, norm, sub};
+use crate::{Vec3, corner, mesh, norm, sub};
 use scx_field::{BoxField, Sphere};
 
 const DOMAIN: Aabb = Aabb {
@@ -187,5 +187,79 @@ fn directed_distances_cover_original_leaf_and_mesh_motion() -> Result<(), MeshEr
         out.surface_to_mesh_bound(),
         work.used()
     );
+    Ok(())
+}
+
+// Distance from p to a closed triangle: the plane foot when it projects
+// inside, otherwise the nearest edge. Independent of the vertex map.
+fn triangle_distance(p: Vec3, [a, b, c]: [Vec3; 3]) -> f64 {
+    let dot = |[a, b, c]: Vec3, [x, y, z]: Vec3| a * x + b * y + c * z;
+    let along = |[a, b, c]: Vec3, [x, y, z]: Vec3, t: f64| [a + t * x, b + t * y, c + t * z];
+    let edge = |a: Vec3, b: Vec3| {
+        let e = sub(b, a);
+        let t = (dot(sub(p, a), e) / dot(e, e)).clamp(0., 1.);
+        norm(sub(p, along(a, e, t)))
+    };
+    let (e, f, d) = (sub(b, a), sub(c, a), sub(p, a));
+    let (ee, ef, ff, de, df) = (dot(e, e), dot(e, f), dot(f, f), dot(d, e), dot(d, f));
+    let det = ee * ff - ef * ef;
+    let (s, t) = ((de * ff - df * ef) / det, (df * ee - de * ef) / det);
+    let rim = edge(a, b).min(edge(b, c)).min(edge(c, a));
+    if s >= 0. && t >= 0. && s + t <= 1. {
+        rim.min(norm(sub(p, along(along(a, e, s), f, t))))
+    } else {
+        rim
+    }
+}
+
+#[test]
+fn displacement_bound_covers_sampled_points_of_both_surfaces() -> Result<(), MeshError> {
+    // Vertices alone would not test the bound inside the triangles.
+    let worst = |from: &Mesh, to: &Mesh| -> Result<f64, MeshError> {
+        let mut far = 0.0_f64;
+        for &face in &from.triangles {
+            let [a, b, c] = from.triangle(face)?;
+            for [u, v] in [
+                [0., 0.],
+                [0.5, 0.],
+                [0., 0.5],
+                [0.5, 0.5],
+                [0.25, 0.25],
+                [1. / 3.; 2],
+            ] {
+                let (e, f) = (sub(b, a), sub(c, a));
+                let p = [
+                    a[0] + u * e[0] + v * f[0],
+                    a[1] + u * e[1] + v * f[1],
+                    a[2] + u * e[2] + v * f[2],
+                ];
+                let mut near = f64::INFINITY;
+                for &other in &to.triangles {
+                    near = near.min(triangle_distance(p, to.triangle(other)?));
+                }
+                far = far.max(near);
+            }
+        }
+        Ok(far)
+    };
+    let coarse = Coarsening {
+        max_displacement: Length::from_mm(1.2),
+        levels: 3,
+        min_cosine: 0.7,
+        ..ADAPT
+    };
+    let fields: [&dyn Field; 2] = [&BALL, &BLOCK];
+    for field in fields {
+        let fine = mesh(field, DOMAIN, SETTINGS)?;
+        for options in [ADAPT, coarse] {
+            let budget = &mut Budget::unlimited();
+            let out = mesh_adaptive(field, DOMAIN, SETTINGS, options, budget, &Stop::new())?;
+            assert_eq!(out.original_triangles(), fine.triangles.len());
+            assert!(out.mesh().triangles.len() < fine.triangles.len());
+            let limit = out.displacement_bound().mm() + 1e-12;
+            let (there, back) = (worst(&fine, out.mesh())?, worst(out.mesh(), &fine)?);
+            assert!(there <= limit && back <= limit, "{there} {back} {limit}");
+        }
+    }
     Ok(())
 }
