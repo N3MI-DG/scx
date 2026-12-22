@@ -2663,30 +2663,33 @@ fn a_generator_is_a_meridian_by_the_parallel_it_leaves_and_as_far_as_it_is_run_o
             Point3::new(x + 0.01, y, 0.0),
             Point3::new(x + 1e8, 0.0, 1e6),
         );
-        let line = Curve::from(Line::new(a, b - a).unwrap());
-        (turned(&line, (b - a).length(), x), (b - a).length())
+        Curve::from(Line::new(a, b - a).unwrap())
     };
     let even = |s: &Surface, top: f64, side: Boundary, d: f64| {
         distance_is_uniform(s, boxed(0.0, 0.0, 1.0, top), side, d, ContinueAs::Natural).unwrap()
     };
-    for d in [1e-3, 1.0, 100.0] {
-        let (skew, top) = ruled(0.005, 0.0);
+    let skew = ruled(0.005, 0.0);
+    // run on so far along its line that a step of 1e-3 rounds to nothing: unsure is no
+    assert!(!even(&turned(&skew, 1e8, 0.0), 1e8, Boundary::VMin, 1e-3));
+    let skew = turned(&skew, 1.0, 0.0);
+    assert!(!even(&skew, 1.0, Boundary::VMin, 1e-3));
+    for d in [1.0, 100.0] {
         assert!(
-            !even(&skew, top, Boundary::VMin, d),
+            !even(&skew, 1.0, Boundary::VMin, d),
             "{d} past the small end"
         );
         // at the great end the parallel's own turn is 5e-3 / 1e8 off the line
         assert!(
-            even(&skew, top, Boundary::VMax, d),
+            even(&skew, 1.0, Boundary::VMax, d),
             "{d} past the great end"
         );
     }
     for x in [0.0, 16.0] {
-        let (on, top) = ruled(0.0, x);
-        assert!(even(&on, top, Boundary::VMin, 1e-3), "a meridian at {x}");
-        assert!(even(&on, top, Boundary::VMax, 1.0), "a meridian at {x}");
+        let on = turned(&ruled(0.0, x), 1.0, x);
+        assert!(even(&on, 1.0, Boundary::VMin, 1e-3), "a meridian at {x}");
+        assert!(even(&on, 1.0, Boundary::VMax, 1.0), "a meridian at {x}");
         // its first point is 0.01 from the axis
-        assert!(!even(&on, top, Boundary::VMin, 1.0), "past the axis at {x}");
+        assert!(!even(&on, 1.0, Boundary::VMin, 1.0), "past the axis at {x}");
     }
     let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
     let points = vec![[10.0, 0.0, 0.0], [10.0, 0.0, 0.5], [10.0, 1e-6, 1.0]];

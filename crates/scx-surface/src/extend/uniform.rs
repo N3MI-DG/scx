@@ -122,6 +122,16 @@ fn on_meridian(r: &Revolution, dom: Extent2d, side: Boundary, distance: f64) -> 
         .iter()
         .map(|&p| r.radial(Point3::from_array(p) - r.origin()))
         .collect();
+    // a stretch whose points round together shows no lean, and is not the distance
+    let read: f64 = piece
+        .points()
+        .iter()
+        .zip(piece.points().iter().skip(1))
+        .map(|(&a, &b)| (Point3::from_array(b) - Point3::from_array(a)).length())
+        .sum();
+    if read < distance {
+        return false;
+    }
     let rim = if high { radial.first() } else { radial.last() };
     let Some(out) = rim.and_then(|q| q.normalized()) else {
         return false;
