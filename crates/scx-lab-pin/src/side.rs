@@ -756,6 +756,7 @@ fn build(
             kind,
             size,
             overflow,
+            law,
         }) => {
             if from
                 .iter()
@@ -780,6 +781,24 @@ fn build(
                 BlendKind::Chamfer => Blend::Chamfer,
             };
             let pairs = blended_pairs(&m, &record, &order, &edges).map_err(|e| pin_error(i, &e))?;
+            if let Some(law) = law {
+                // SolidCraft's variable fillet on the pin (PF6354): one edge from its end
+                // nearest the start, or one law along a tangent chain from its end nearest it
+                let s = law.spline();
+                match edges.as_slice() {
+                    [e] => ops::fillet_variable_ordered(
+                        &m, &order, *e, law.start, s.degree, &s.knots, &s.radii,
+                    ),
+                    _ => native_edges(&m, &order, &edges).and_then(|native| {
+                        ops::fillet_variable_chain_from(
+                            &m, &native, law.start, s.degree, &s.knots, &s.radii,
+                        )
+                    }),
+                }
+                .map_err(|e| pin_error(i, &e))?;
+                joined_origins(&m, &pairs).map_err(|e| pin_error(i, &e))?;
+                return Ok(m);
+            }
             ops::blend_ordered(
                 &m,
                 &order,
@@ -803,6 +822,21 @@ fn build(
         }
         None => Err(lab_refusal(i, "lab_no_node")),
     }
+}
+
+/// The positions in `body`'s native edge list of the record edges `edges` (through `order`),
+/// as the pin's chain call takes them.
+fn native_edges(body: &Body, order: &Order, edges: &[usize]) -> ops::Result<Vec<usize>> {
+    ops::session::with_body("fillet_variable_chain", body, |_, b| {
+        let list = b.edge_list();
+        Ok(edges
+            .iter()
+            .filter_map(|&e| {
+                let id = order.edges.get(e)?;
+                list.iter().position(|x| x == id)
+            })
+            .collect::<Vec<usize>>())
+    })
 }
 
 /// For each record face, the faces next to it across its edges.

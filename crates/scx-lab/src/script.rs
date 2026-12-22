@@ -45,8 +45,14 @@
 //!   of all their edges), and an optional
 //!   fourth argument, the options map `#{ overflow: "keep_edges" | "roll_past" }` (what a round
 //!   larger than a face beside its edge does at that face's far edge; each kernel's default,
-//!   `keep_edges` on both, when not given);
-//! - `expect(shape, #{check: "clean", faces, edges, vertices})`, `show(shape)`;
+//!   `keep_edges` on both, when not given); a round's options may also give it a radius law,
+//!   `#{ law: [[t, r], ..], smooth: bool, start: [x, y, z] }`, `radius` then its radius at the
+//!   start ([`crate::law`], PF6354);
+//! - `expect(shape, #{check: "clean", faces, edges, vertices, rails, reduced})`, `show(shape)`,
+//!   `rails` a variable round's gate `#{ path: [#{ line: [a, b] } | #{ arc: [centre, axis,
+//!   from, sweep] }, ..], angle, tol }` ([`crate::law`]), `reduced` why the shape is held to
+//!   less than the case's full gate (words the report shows);
+//! - `law_most(radius, law, smooth)`, the largest radius of a round's law, inside its spans too;
 //! - `sweep(name, #{param: [values]})`, `steps(lo, hi, n)`, `gate(#{param: value})`;
 //! - `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sqrt`, `hypot`, `sin_deg`,
 //!   `cos_deg`, `pi()`.
@@ -69,6 +75,7 @@ use crate::case::{
     Bend, BlendKind, Case, Edges, Expect, FaceName, NURBS, Node, Op, Overflow, Param, Pick, Place,
     Point, Range, Sweep, Value,
 };
+use crate::law::{Law, Piece, Rails};
 
 /// The most operations one script run may take.
 const MAX_OPERATIONS: u64 = 5_000_000;
@@ -299,10 +306,105 @@ fn expect_of(node: usize, m: &Map) -> Fallible<Expect> {
                     _ => e.vertices = Some(n),
                 }
             }
+            "rails" => {
+                let Some(r) = v.read_lock::<Map>() else {
+                    return fail("expect rails: not a map of path, angle and tol".to_string());
+                };
+                e.rails = Some(rails_of(&r)?);
+            }
+            "reduced" => {
+                e.reduced = Some(
+                    v.clone()
+                        .into_string()
+                        .ok()
+                        .filter(|why| !why.is_empty())
+                        .ok_or("expect reduced: no reason given")?,
+                );
+            }
             other => return fail(format!("expect: no key {other}")),
         }
     }
     Ok(e)
+}
+
+/// A point given as `[x, y, z]`.
+fn point3(d: &Dynamic, what: &str) -> Fallible<[f64; 3]> {
+    let Some(a) = d.read_lock::<Array>() else {
+        return fail(format!("{what}: not a point"));
+    };
+    vec3(&a, what)
+}
+
+/// A rails gate ([`crate::law`]): `#{ path: [..], angle: degrees, tol: mm }`, each piece of
+/// the path `#{ line: [a, b] }` or `#{ arc: [centre, axis, from, sweep] }`.
+fn rails_of(m: &Map) -> Fallible<Rails> {
+    let (mut path, mut angle, mut tol) = (None, None, None);
+    for (k, v) in m {
+        match k.as_str() {
+            "path" => {
+                let Some(a) = v.read_lock::<Array>() else {
+                    return fail("expect rails path: not a list".to_string());
+                };
+                let mut pieces = Vec::new();
+                for p in a.iter() {
+                    let Some(p) = p.read_lock::<Map>() else {
+                        return fail("expect rails path: a piece is not a map".to_string());
+                    };
+                    let piece = match (p.get("line"), p.get("arc"), p.len()) {
+                        (Some(l), None, 1) => {
+                            match l.read_lock::<Array>().as_deref().map(Vec::as_slice) {
+                                Some([a, b]) => {
+                                    Piece::Line(point3(a, "rails line")?, point3(b, "rails line")?)
+                                }
+                                _ => return fail("expect rails line: not [a, b]".to_string()),
+                            }
+                        }
+                        (None, Some(c), 1) => {
+                            match c.read_lock::<Array>().as_deref().map(Vec::as_slice) {
+                                Some([c, n, f, w]) => Piece::Arc {
+                                    centre: point3(c, "rails arc centre")?,
+                                    axis: point3(n, "rails arc axis")?,
+                                    from: point3(f, "rails arc from")?,
+                                    sweep: num(w, "rails arc sweep")?,
+                                },
+                                _ => {
+                                    return fail(
+                                        "expect rails arc: not [centre, axis, from, sweep]"
+                                            .to_string(),
+                                    );
+                                }
+                            }
+                        }
+                        _ => {
+                            return fail(
+                                "expect rails path: a piece is not #{ line } or #{ arc }"
+                                    .to_string(),
+                            );
+                        }
+                    };
+                    piece.check()?;
+                    pieces.push(piece);
+                }
+                path = Some(pieces);
+            }
+            "angle" => angle = Some(num(v, "expect rails angle")?),
+            "tol" => tol = Some(num(v, "expect rails tol")?),
+            other => return fail(format!("expect rails: no key {other}")),
+        }
+    }
+    let (Some(path), Some(angle), Some(tol)) = (path, angle, tol) else {
+        return fail("expect rails: path, angle and tol are all needed".to_string());
+    };
+    if path.is_empty() {
+        return fail("expect rails: an empty path".to_string());
+    }
+    if !(angle > 0.0 && angle < 180.0) {
+        return fail(format!("expect rails angle: {angle} is not in (0, 180)"));
+    }
+    if !(tol.is_finite() && tol > 0.0) {
+        return fail(format!("expect rails tol: {tol} is not above 0"));
+    }
+    Ok(Rails { path, angle, tol })
 }
 
 fn values(d: &Dynamic, what: &str) -> Fallible<Vec<Value>> {
@@ -346,25 +448,80 @@ fn joints_of(name: &str, d: &Dynamic) -> Fallible<Vec<Edges>> {
         .collect()
 }
 
-/// The overflow law a blend's options map asks for, if any.
-fn overflow_of(name: &str, m: &Map) -> Fallible<Option<Overflow>> {
-    let mut out = None;
+/// The `[t, r]` pairs of a round law's `law` option.
+fn stations_of(name: &str, d: &Dynamic) -> Fallible<Vec<[f64; 2]>> {
+    let Some(a) = d.read_lock::<Array>() else {
+        return fail(format!("{name} law: not a list of [t, r] stations"));
+    };
+    a.iter()
+        .map(|s| {
+            let Some(p) = s.read_lock::<Array>() else {
+                return fail(format!("{name} law: a station is not [t, r]"));
+            };
+            match p.as_slice() {
+                [t, r] => Ok([
+                    finite(num(t, "law station t")?, "law station t")?,
+                    num(r, "law station r")?,
+                ]),
+                _ => fail(format!("{name} law: a station is not [t, r]")),
+            }
+        })
+        .collect()
+}
+
+/// What a blend's options map asks for: the overflow law, if any, and a round's radius law
+/// (`law`, `smooth`, `start`; [`crate::law`]) from `size`, its radius at the start.
+fn options_of(
+    name: &str,
+    kind: BlendKind,
+    m: &Map,
+    size: f64,
+) -> Fallible<(Option<Overflow>, Option<Law>)> {
+    let mut overflow = None;
+    let (mut stations, mut smooth, mut start) = (None, None, None);
     for (k, v) in m {
         match k.as_str() {
             "overflow" => {
                 let law = v.to_string();
-                out = Some(Overflow::named(&law).ok_or_else(|| {
+                overflow = Some(Overflow::named(&law).ok_or_else(|| {
                     format!("{name} overflow: {law} is not \"keep_edges\" or \"roll_past\"")
                 })?);
+            }
+            "law" => stations = Some(stations_of(name, v)?),
+            "smooth" => {
+                smooth = Some(
+                    v.as_bool()
+                        .map_err(|_| format!("{name} smooth: not true or false"))?,
+                );
+            }
+            "start" => {
+                let Some(a) = v.read_lock::<Array>() else {
+                    return fail(format!("{name} start: not a point"));
+                };
+                start = Some(vec3(&a, "start")?);
             }
             other => return fail(format!("{name} options: no key {other}")),
         }
     }
-    Ok(out)
+    let law = match (stations, smooth, start) {
+        (None, None, None) => None,
+        (Some(rest), smooth, Some(start)) => {
+            if kind != BlendKind::Round {
+                return fail(format!("{name}: a radius law is a round's"));
+            }
+            Some(
+                Law::new(size, &rest, smooth.unwrap_or(false), start)
+                    .map_err(|e| format!("{name}: {e}"))?,
+            )
+        }
+        (None, _, _) => return fail(format!("{name}: smooth and start go with a law")),
+        (Some(_), _, None) => return fail(format!("{name} law: no start point")),
+    };
+    Ok((overflow, law))
 }
 
 /// Declares a blend node: `round` or `chamfer` of `body` over the joints given, with the
-/// options map's overflow law if one is given.
+/// options map's overflow law and a round's radius law if given.
 fn blend(
     state: &Rc<Mutex<State>>,
     name: &str,
@@ -375,11 +532,11 @@ fn blend(
     opts: Option<&Map>,
 ) -> Fallible<Shape> {
     let joints = joints_of(name, joints)?;
-    let overflow = match opts {
-        Some(m) => overflow_of(name, m)?,
-        None => None,
-    };
     let size = finite(num(size, "blend size")?, "blend size")?;
+    let (overflow, law) = match opts {
+        Some(m) => options_of(name, kind, m, size)?,
+        None => (None, None),
+    };
     let mut st = state.lock().unwrap_or_else(PoisonError::into_inner);
     let body = st.known(body)?;
     for j in &joints {
@@ -393,6 +550,7 @@ fn blend(
         kind,
         size,
         overflow,
+        law,
     }))
 }
 
@@ -743,10 +901,28 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
     }
 
     let s = Rc::clone(state);
+    e.register_fn(
+        "law_most",
+        |r0: Dynamic, law: Dynamic, smooth: bool| -> Fallible<f64> {
+            let r0 = finite(num(&r0, "law_most radius")?, "law_most radius")?;
+            let rest = stations_of("law_most", &law)?;
+            Ok(Law::new(r0, &rest, smooth, [0.0; 3])?.most())
+        },
+    );
     e.register_fn("expect", move |shape: Shape, m: Map| -> Fallible<()> {
         let mut st = s.lock().unwrap_or_else(PoisonError::into_inner);
         let node = st.known(shape)?;
         let ex = expect_of(node, &m)?;
+        if ex.rails.is_some()
+            && !matches!(
+                st.case.nodes.get(node),
+                Some(Node::Blend { law: Some(_), .. })
+            )
+        {
+            return fail(format!(
+                "expect rails: shape {node} is not a round with a law"
+            ));
+        }
         st.case.expects.push(ex);
         Ok(())
     });

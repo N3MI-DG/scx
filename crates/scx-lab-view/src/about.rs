@@ -330,9 +330,23 @@ pub fn node_label(case: &Case, i: usize) -> String {
             )
         }
         Some(Node::Boolean { op, .. }) => format!("{op:?}").to_lowercase(),
-        Some(Node::Blend { kind, size, .. }) => {
+        Some(Node::Blend {
+            kind, size, law, ..
+        }) => {
             let kind = format!("{kind:?}").to_lowercase();
-            format!("{kind} {}", num(*size))
+            match law {
+                // a variable round: its radius at each station
+                Some(law) => format!(
+                    "{kind} {}{}",
+                    law.stations
+                        .iter()
+                        .map(|[t, r]| format!("{} at {}", num(*r), num(*t)))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    if law.cubic() { ", smooth" } else { "" }
+                ),
+                None => format!("{kind} {}", num(*size)),
+            }
         }
         Some(Node::Tapered(t)) => {
             format!(

@@ -5571,3 +5571,33 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 3be001b3ab, fixes on, `offset::construction::sheets::certify_regular(k, s, 0.0, None)`): `Regular` at `e = 1e-2`, `NotCertified` at `1e-3` and `1e-4` (0.29 s each, the budget spent); `NotCertified` on the cusp twin (`a = (1, 0)`, `b = (-1, 0)`, singular), correctly.
 - scx (PF6265): `Regular` at the surface's one patch (`N'_x = e > 0`), also turned and moved far from the origin; the cusp twin stays `NotCertified`. The skins of option H for the concave square loft at sag 4, 4.1 and 4.14 (PF6128) are the same kind.
 - Row: none (scx right). Seen: pin 3be001b3ab.
+
+### `linear-law-on-an-arc-off`
+
+**A round with a linear radius law 2 -> 3 -> 2 on a half-cylinder's arc takes 0.020 too little off.**
+
+- Input (case lab `variable_fillets`, points `arc_whole_linear` and `arc_split_linear`): the half (x > 0) of a cylinder of radius 10 and height 10, its top arc rounded by the rolling ball of radius 2, 3 at the middle, 2, linear in the arc's length (`fillet_variable_ordered`), the arc one edge; the same with the arc cut in two at the middle (`fillet_variable_chain_from`).
+- Truth: the half-cylinder less the points near the edge that no ball of the law reaches, integrated section by section with only the balls of the law itself: 1530.62121 (midpoint rule, 160, 320 and 640 divisions each way: 1530.620541, 1530.621072, 1530.621174). With the law carried on in a straight line past its ends, 1530.62127. The same integral gives the constant round of radius 1 as its closed form 1564.2050.
+- solidcore: 1530.641112 with one edge, a body its own check passes; `BlendFailed` with two.
+- scx: 1530.621238 for both, the rails at the law's radius at 32 samples inside each rail edge, the ends left out, to 1e-5 mm plus the edge's own accuracy (sampled: it does not certify that the rails cover the whole arc) (`crates/scx-lab/tests/variable_fillets.rs`, `case_41s_arc_does_not_depend_on_its_cut`).
+- Row: none (scx right). Seen: pin 784a872481.
+
+### `varying-law-on-an-arc-refused`
+
+**A round whose radius varies along a half-cylinder's arc is refused.**
+
+- Input (case lab `variable_fillets`, points `arc_split_two`, `arc_split_smooth`, `arc_whole_two`, `ratio_arc_2`, `ratio_arc_5`, `ratio_arc_closed`): the body above with the laws 2 -> 3, 1 -> 2, 1 -> 5, 2 -> 0 (linear) and, the arc in two edges, 2 -> 3 -> 2 (smooth).
+- Truth: the integral above gives 1530.56387 for 2 -> 3 and 1507.59968 for 1 -> 5 (1530.56387 and 1507.59970 with the law carried on past its ends).
+- solidcore: `BlendFailed`, with the arc in one edge (2 -> 3) or two.
+- scx: 1530.563833 and 1507.599651, the rails at the law's radius at 32 samples inside each rail edge, the ends left out, to 1e-5 mm plus the edge's own accuracy (sampled: it does not certify that the rails cover the whole arc).
+- Row: none (scx right). Seen: pin 784a872481.
+
+### `law-round-on-nurbs-faces-refused`
+
+**A round with a radius law is refused when the faces beside its edge are given as exact NURBS.**
+
+- Input (case lab `variable_fillets`, the NURBS twin of each point): the point's body with every face an exact NURBS image, then the same law round (`fillet_variable_ordered`): laws with an inner station on a straight edge, the loops' and the cube corner's rounds in turn, the step's inside edge.
+- Truth: the same solid in either form, so the same rounded body.
+- solidcore: `BlendFailed` (`Unported` for the constant law on the arc) on the twin of 31 points whose analytic form it builds.
+- scx: builds most of the twins as the analytic form; those it refuses are known failures with rows in `variable_fillets.points`.
+- Row: none for the pin. Seen: pin 784a872481.
