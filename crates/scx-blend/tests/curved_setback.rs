@@ -577,12 +577,8 @@ fn drawn_corner(how: Drawn) -> (Brep, impl Fn(Point3) -> Point3) {
 /// points of its law, evaluated apart from the kernel; the fill's patches are of one degree and
 /// the volumes one. The pin's follow the origin (docs/12 `cylinder-spring-follows-its-origin`):
 /// 2335.398225, 2335.530575, 2335.479820 and 2335.308554 from 0, 10, 100 and 1000 below. The
-/// volume is this build's (no closed form for the fill); the pin's, with the cylinder's origin
-/// put at the middle of that edge's heights (z 8), is 2335.399114857.
-///
-/// A leaning drawing is measured against the upright body turned to stand as it does: the
-/// volume is a flux through faces that meet within the resolution, not exactly, and what
-/// passes between them is counted by the pose, 1.5e-8 mm^3 here for the one body turned.
+/// volume, in every pose, is the pin's (54472e42f5) with its cylinder's origin put at the middle of
+/// that edge's heights (z 8), where its formula is this law: 2335.399114857.
 #[test]
 fn a_set_back_corner_does_not_follow_its_cylinder_s_origin() {
     let plain = Drawn {
@@ -609,7 +605,6 @@ fn a_set_back_corner_does_not_follow_its_cylinder_s_origin() {
         .unwrap()
         .value
     };
-    let mut upright: Option<Brep> = None;
     let mut said = Vec::new();
     for how in [
         plain,
@@ -661,27 +656,11 @@ fn a_set_back_corner_does_not_follow_its_cylinder_s_origin() {
             })
             .collect();
         degrees.sort_unstable();
-        let v = measured(&out);
-        let upright = upright.get_or_insert_with(|| out.clone());
-        let want = if how.leaning {
-            let third = 1.0 / 3.0;
-            let lean = Affine::from_axes(
-                Vec3::new(2.0, 1.0, -2.0) * third,
-                Vec3::new(-2.0, 2.0, -1.0) * third,
-                Vec3::new(1.0, 2.0, 2.0) * third,
-                p(30.0, -20.0, 5.0),
-            );
-            let mut turned = upright.edit();
-            turned.transform(&lean, &Document::default()).unwrap();
-            measured(&turned.finish(&Document::default()).unwrap().0)
-        } else {
-            2_335.399_114_822
-        };
-        said.push((how, degrees, v, want));
+        said.push((how, degrees, measured(&out)));
     }
-    for (how, degrees, v, want) in &said {
+    for (how, degrees, v) in &said {
         assert_eq!(degrees, &said[0].1, "{how:?}: {said:?}");
-        assert!((v - want).abs() <= 1e-8, "{how:?}: {said:?}");
+        assert!((v - 2_335.399_114_857).abs() <= 1e-8, "{how:?}: {said:?}");
     }
 }
 
