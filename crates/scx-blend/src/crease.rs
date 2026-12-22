@@ -2529,7 +2529,7 @@ fn take(
     let (changes, round_faces) = own_tools(changes.unwrap_or_default(), &table);
     let made = made_faces(plan, &rounds, &changes, &round_faces);
     if matches!(overflow, Overflow::End { .. })
-        && let Some(face) = opened(body, &at, &rounds, &changes, &made)
+        && let Some(face) = opened(body, &at, &rounds, &walls_of, &changes, &made)
     {
         return Err(refuse(RollWhy::Blocked { face }));
     }
@@ -2769,13 +2769,15 @@ pub(crate) fn tangent_ring(
 }
 
 /// A face of `body` that a made face of `out` shares an edge with and that is not one of a
-/// round's faces or at one of its ends: the round opened a pocket or a cavity there (row
+/// round's faces, at one of its ends, or a wall its region is kept behind (`walls_of`): the
+/// round opened a pocket or a cavity there (row
 /// `PF819`), which the room check ([`crate::room`]) refuses of a round trimmed on its own
 /// faces.
 fn opened(
     body: &Brep,
     out: &Brep,
     rounds: &[Round],
+    walls_of: &[Vec<FillWall>],
     changes: &Changes,
     made: &[MadeFace],
 ) -> Option<FaceId> {
@@ -2785,7 +2787,13 @@ fn opened(
         .filter_map(|v| body.vertex(v))
         .flat_map(scx_brep::Vertex::edges)
         .flat_map(|e| e.fins().map(|f| f.face));
-    let own: BTreeSet<FaceId> = rounds.iter().flat_map(|r| r.faces).chain(ends).collect();
+    let walls = walls_of.iter().flatten().map(|w| w.face);
+    let own: BTreeSet<FaceId> = rounds
+        .iter()
+        .flat_map(|r| r.faces)
+        .chain(ends)
+        .chain(walls)
+        .collect();
     made.iter()
         .filter_map(|m| out.face(m.face))
         .flat_map(|f| f.uses().flat_map(|u| u.edge().fins().map(|x| x.face)))
