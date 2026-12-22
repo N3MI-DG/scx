@@ -143159,3 +143159,73 @@ no floating-point foot and no `uv` of the piece stands in. Nothing in scx-boolea
 - tests: scx-drawing `view_break.rs`, `dimension.rs`, `dimension_snap.rs`, `view_reading.rs`: every pin test of the modules but the
   work count's, and closed forms for the strokes, marks and boxes, which the pin does not test.
 - sampled: none. retries: none. slow-downs: none.
+
+## PF6346 / PF5763 as built (12-21, area-corner-overflow-2): foot rounds capped by a low box's top
+
+- Case: a sphere and a box standing 0.5 above its top, the junction rounded past about 0.62 (2 mm wide box): the
+  long sides' rails rise past the box's top edge where the sphere is highest and come back down before the
+  corners. The trace runs on the side's surface end to end, so the plan had no overflow; the insert's routed path
+  refused the corner (`CornerSolve` `Apart`, gap 2.3 to 3.3).
+- Pin route: `rails_fit::concave_blend_walls_past` (p5/rails_fit.rs) takes the walled leave as a fill, the wall
+  the top continued; the corners are built on the continued faces and `trim_at_creases` cuts by the top's plane.
+  scx counterpart: the crease trim's concave turned fill (`fill_walls`, row PF2225) now reads arcs
+  (`Continued::arc_behind`, closed form over the arc; the edges at an arc's ends are the turn's), entered up front
+  by `crease::walled_fill` (no overflow in the plan, every chain concave, some rail past a wall; its refusal is the
+  answer). The corner of two tori of different axes is the existing `crossed` turn (PF5936: `(W1 n F2+) u (W2 n
+  F1+) u (W1 n W2)`), its common part now kept behind both rounds' walls (`behind_walls`). `end_cut` no longer
+  counts a face's seam ending at the vertex (both its sides one face) as a corner edge (the sphere's seam through
+  a box corner); a sheet's free edge, one side only, still counts.
+- Truth: the mitred tori (`capped_truth`) with every fill capped by the top's plane, quadrature split at the kinks
+  to 1e-10. scx matches within 1e-9 in Prove and Sample, Full clean: 2 x 8 at 0.7, 0.8, 1, 1.2, 1.5 (the pin builds
+  0.7 to 1 at the same volumes, refuses 1.2 and 1.5 `TooLarge`), 2 x 2 at 0.7, 1, 1.5 (the pin refuses; docs/12
+  `sphere-box-capped-foot-round-refused`). 2 x 8 at 0.6 keeps the insert's 10/27/18 body; rise 4 at 1 and 1.5
+  unchanged (10/27/18).
+- The same route takes a concave chamfer whose rail rises past the rim (row `PF4255`; `PF4241` had it refused
+  `TooLarge` 0.19): the slot of `rail_touches_rim.rs`, chamfered deeper than its wall's 0.2, is capped by the block's
+  top, 14/36/24 as the pin builds at 0.201 and from 0.205 (it refuses some sizes between).
+- The NURBS twin (row `PF6388`) still refuses `blend_via_setback`: the crease trim reads planes, cylinders, cones,
+  spheres and tori, and the twin runs with geometry promotion off, so it needs the general setback route capped.
+- Tests: scx-blend `sphere_box_seam_corner.rs` `a_foot_round_over_a_low_box_s_top_is_capped_by_the_top`,
+  `a_foot_round_over_a_low_square_box_s_corners_is_capped_by_the_top` (truth `capped_truth`, derived in the test),
+  `rail_touches_rim.rs` `a_chamfer_whose_rail_crosses_the_rim_is_capped_by_the_top`,
+  `a_foot_round_under_a_low_box_s_top_keeps_the_insert_s_body`; case-lab `sphere_box` point `seam_in_turn_round`
+  now a truth point.
+- sampled: none new (the crossed corner's Booleans as before). retries: none (the route is chosen before anything
+  is built). slow-downs: `walled_fill` reads every link's section once on concave plans with a circle edge and no
+  overflow (a closed form per rim edge): 4.2e4 of 6.9e7 instructions, +0.06%, on the 2 x 8 box at 0.6 (release, op
+  only, Sample and Prove alike); a plan of lines reads none.
+
+### The rim itself is read (12-22, area-corner-overflow-4)
+
+- Fault: `fill_walls` took a neighbour of the round's face as a wall wherever its surface, continued, met the rail's
+  circle, wherever the rim itself was. On the 2 x 8 box rounded 1 under a roof flat at 11.2 to y = 3 and rising to
+  11.4 at y = 4, all of it over the rail (sqrt(117) = 10.817 at y = 0), the rising strip's plane continued passes
+  y = 0 at 10.6, over the foot and under the rail: the round was cut where nothing ends it.
+- Now (module `swath`): an edge of the face counts where some of it lies between the rounded edge's circle and the
+  rail's, over the sweep, whether the rail crosses it or passes wholly beyond it (the 2 x 2 box). The rim is read as
+  the line or circle its neighbour cuts the face's plane in, between its own ends; its meetings with the part are
+  closed forms.
+- What the wall, continued, cuts off must lie past a real rim: where the rim ends inside the part, its line or circle
+  runs on past the face across the next edge there (`rim_ends`). At a corner turned into the face (a roof's
+  valley), or where the line enters the part again apart from the rim, the walls do not describe what ends the
+  round, and it is not taken.
+- Past an arc's end the round runs on to the end's own rim, so where that leans out the part of the face read runs
+  on past the end ray to it (`ends_run_out`): a rim there, wholly outside the sweep, clips the round too. Where the
+  end's rim is not a line on a plane, any rim that a whole ring would reach leaves the round unread.
+- Three answers are kept apart (`Fill`): the walls (none: clear); unread, where the trim does not apply and the
+  insert answers as before; and crossed, a rim reached whose clipping is not resolved, refused by the crease trim
+  naming the edge and the face (`Unrolled`, `Off`, `Concave`). One crossing is the insert's: a rim the arc's
+  own End runs on into without turning, on walls that run on into each other too (`end_runs_on`, `walls_run_on`).
+  Traced on the ledge (row PF901): the convex round's end is an arc
+  on the wall y = 0, from the bore (End, on the end face) to the ledge's top (a join). The End's own rim is the bore's
+  circle, which runs on at the origin into the flat wall's edge x = 0, and that is the rim the rail crosses. Bore and
+  flat wall share the generator from the origin along the arc's axis and one outward normal all along it: one smooth
+  wall, and the insert closes the round on it. The rims alone do not show that: a wall x = k z has the upright one's
+  rim and parts from the bore by atan |k|. So each wall must be a plane or a cylinder ruled along the axis, with an
+  edge between them along it and one normal there. A leaning wall, a cone, a rim that turns off the End's, or one that
+  stands anywhere else, is refused. Test: `an_end_runs_on_into_an_upright_wall_only` (crease.rs).
+- An arc that turns into another round at its end runs on past the ray to their mitre, which is not read: a rim a whole
+  ring would reach leaves it unread. On a box flared at 45 degrees under a roof stepped down past the end ray (rail over
+  the step, all of it outside the sweep) the round is refused in both modes, naming the edge and the side.
+- The same reading serves the whole rings (rows PF2225, PF3042, PF4580). Line rounds (`line_fill_walls`) already ask
+  for a rim along the whole edge.

@@ -165,6 +165,7 @@ mod split_back;
 mod split_support;
 mod stand_in;
 mod still_line;
+mod swath;
 mod taken_whole;
 mod tangent_roll;
 mod tangent_split;
