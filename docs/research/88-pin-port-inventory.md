@@ -144471,13 +144471,14 @@ it and from R 14.1422 up round 1 builds. In between some sizes are refused (`ble
   nothing, or for a station or a span that is not proved there. A spent budget, a stop, a turn proved at the least step
   and any other refusal come out as themselves; the first two also from a step past the edge's end, which read them as
   the rails running out. A turn proved by a longer try is cut for as before (the rails or the edge may end short of it)
-  and is the answer where no shorter span settles the wedge. Tests `a_kept_span_does_not_answer_for_a_hard_error`,
+  and is the answer in place of a refusal that leaves the wedge unsettled; a later refusal of another kind (no foot, no
+  box) is still the answer as it is, so not every longer turn is reported. Tests `a_kept_span_does_not_answer_for_a_hard_error`,
   `a_march_past_the_edges_end_passes_on_a_spent_budget` (every budget short of the march's own).
 - Results (Prove, slit cut under Prove; truths by `wrap_truth.py`): 1.2 69036.954404 (69036.95441), 1.41 69019.201662
-  (69019.201669), 1.42 69018.243192 (69018.243199), 1.5 69010.152428 (69010.15243). Test
+  (69019.201669), 1.42 69018.243192 (69018.243199), 1.5 69010.152428 (69010.15243). At s 0.3 the reference is
+  69073.76064, itself good to 1e-5; the test asks a volume within 3.9e-4 of it (its rail allowance). Test
   `a_slit_torus_is_chamfered_at_option_f_under_prove`, the slit cut both ways.
-- Open: the slit cut under Prove and chamfered in Sample at 1.41 (`a piece the imprint needs is missing`, PF6109): both
-  operands of the last subtract hold the same rail on x = 0, fitted twice.
+- The slit cut under Prove and chamfered in Sample at 1.41: row PF6816, below.
 - Pin route: none to port (the certified march and its bound are ours).
   `a_lead_inside_another_supports_surface_is_read_by_the_same_rule`.
 
@@ -145950,3 +145951,21 @@ goes on refusing there.
   the full check is clean. At `1.0001e-5` it has no finding, and may leave only the sliver's own two edges undecided
   (`EdgesWithinCoincidence`, at the allowance).
 - sampled: none new. retries: none. slow-downs: one closed-form point and its place per face, for circle and line pieces only.
+
+## PF6816 as built (12-22): a crossing read on a rim edge is the touch its edge's end makes
+
+- Case: the torus slit (zA 6.15, half 5) cut under Prove, both rims chamfered 1.41 in Sample: refused at option F's last
+  subtract (`a piece the imprint needs is missing`).
+- Traced: both operands hold the bevels' cut edge on x = 0 (e30, e71, `6.8e-7` apart at the corner), and that is not the
+  fault: the two are read as lying along each other, corner to corner. The bevels' rails on the torus meet at that corner
+  at `1.4e-2` radians, so one operand's rail crosses the other's bevel `4.3e-5` along (`6.8e-7 / 1.4e-2`) and not at the
+  corner. Stage 2 reads that crossing on the rim edges it lies within coincidence of (e22 and e30). Stage 3 made it a
+  point of its own, past the reach of the corner, which cut e30 and not e71: no piece of one matched the other's.
+- Rule: `face_touch_of_vertex` (PF3279) already takes a crossing with a face as the end vertex's touch where the piece
+  between is proved within reach and within the crossing's own uncertainty. It read contacts with a face only. A contact
+  read on an edge of the face now asks the same, against each face the edge bounds and against the edge itself
+  (`within_edge_crossing`, `piece_near_edge`). No tolerance is wider.
+- Also closed by it: PF6279, the R 9.2 dimple rounded 2 under Prove (`wide_round_2_prove`): the pin's 17 faces and
+  volume, in every order of the picks.
+- perf: the edges' angle is read before any foot, so edges that cross at an open angle charge nothing more.
+- sampled: none new. retries: none. Pin: `is_same_edge_face_crossing` proves a piece in the band the same way (#17595).

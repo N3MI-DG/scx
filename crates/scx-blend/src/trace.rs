@@ -12277,8 +12277,9 @@ impl<'a> Tracer<'a> {
         // a later span whose bound is wider than the span, and by how much: the answer where
         // cutting it brings the two no nearer
         let mut wide: Option<(Tried, f64)> = None;
-        // a longer try's proof that the wedge turns over ahead: the answer where no shorter
-        // span is proved to stay in the wedge
+        // a longer try's proof that the wedge turns over ahead: the answer in place of a
+        // refusal that leaves the wedge unsettled ([`TraceError::LeavesWedge`] with no turn). A
+        // later refusal of another kind (no foot, no box) is still the answer as it is
         let mut turned = None;
         let ends = |tried: Tried, turned: Option<TraceError>| match (&tried, turned) {
             (Err(TraceError::LeavesWedge { turns: false, .. }), Some(turn)) => Err(turn),
