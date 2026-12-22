@@ -872,18 +872,18 @@ fn a_thin_strips_walls_to_the_chord_do_not_carry_their_edges_cuts_across() {
     );
     clean(&strip, 1, "strip");
     let chord = 0.9;
-    let proved = |s: &TessSpec| mesh_with(&strip, s).0;
-    let sample = |s: &TessSpec| sampled(&strip, s);
-    let meshers: [(&str, &dyn Fn(&TessSpec) -> Mesh); 2] =
-        [("proved", &proved), ("sampled", &sample)];
-    for (what, mesher) in meshers {
+    for what in ["proved", "sampled"] {
         for (planar, curved, pin) in [
             (PlanarFaces::Shaped, CurvedFaces::Shaped, 20356),
             (PlanarFaces::Shaped, CurvedFaces::Chord, 8380),
             (PlanarFaces::Compact, CurvedFaces::Shaped, 260),
             (PlanarFaces::Compact, CurvedFaces::Chord, 260),
         ] {
-            let m = mesher(&export(chord).with_faces(FaceModes { planar, curved }));
+            let spec = export(chord).with_faces(FaceModes { planar, curved });
+            let m = match what {
+                "proved" => mesh_with(&strip, &spec).0,
+                _ => sampled(&strip, &spec),
+            };
             let at = format!("{what} {planar:?} {curved:?}");
             assert_eq!(open_sides(&m, 1e-7), 0, "{at}");
             let (n, sag) = (m.triangles.len(), wall_sag(&strip, &m));
