@@ -13,10 +13,10 @@
 //   R = a sqrt 2   a touch: the cube edges have shrunk to their middles, 12 vertices where two of
 //                  the faces' circles touch and four arcs meet: still 24 arcs and 14 faces, a proper
 //                  solid (it is convex) that both kernels build. No cube edge is left to pick, so
-//                  the rounds of two faces are to meet in a sharp line, as they do below
-//                  (Blends that run into each other, below). Today's round here is wrong: both
-//                  kernels roll the ball from one cube face to the next over each touch, 12
-//                  cylinders and 24 ball corners too many, 74 faces (row PF6404).
+//                  the rounds of two faces meet in a sharp line, as they do below (Blends that
+//                  run into each other, below): 20 faces. The pin rolls the ball from one cube
+//                  face to the next over each touch instead, 12 cylinders and 24 ball corners
+//                  too many, 74 faces (docs/12 pin-round-at-the-arcs-touch-refused).
 //   R < a sqrt 2   the triangles have merged: one sphere face with 6 whole circles, 7 faces, none of
 //                  the cube's own edges left (so `edges` all is the same as arcs). Down to R = a, where
 //                  the ball would only touch the faces.

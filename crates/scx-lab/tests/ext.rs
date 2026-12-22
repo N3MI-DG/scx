@@ -481,23 +481,22 @@ fn sharp_blend(r: f64, s: f64, blend: &str) -> f64 {
 
 /// Rounds that run into each other meet in a sharp line, each cut where it meets the next,
 /// continuous from the smaller sizes, and so at the exact touch R = a sqrt 2 too (Brett's
-/// decision D97, 12-22; row PF6404 owes it). [`sharp_blend`] is the volume check for that row:
-/// it gives the separated rings' body and the arcs' round and chamfer at R 15, which scx
+/// decision D97, 12-22; row PF6404). [`sharp_blend`] is the volume check for that row: it gives the separated rings' body and the arcs' round and chamfer at R 15, which scx
 /// builds, and runs through the touch without a jump.
 ///
-/// At the touch scx builds the rolling ball's body today, which is wrong. That it builds shows
-/// only that a body can be built there. Here it may give that body or the sharp one, nothing
-/// else; the points `touch_round` and `touch_round_0_25` hold today's as known failures.
+/// At the touch, and half a micron above it, scx builds that body: 20 faces, the 14 and a round
+/// for each circle (scx-blend's `arcs_used_up` holds the 12 sharp lines themselves). The rolling
+/// ball's body is no answer there. R 14 is owed still (row PF6453).
 #[test]
-fn box_sphere_cap_rounds_that_run_into_each_other_are_owed_a_sharp_line() {
+fn box_sphere_cap_rounds_that_run_into_each_other_meet_in_a_sharp_line() {
     let touch = 200.0_f64.sqrt();
     for (r, s, blend, known) in [
-        // apart, or some of each cube edge left: built today
+        // apart, or some of each cube edge left
         (12.0, 1.0, "round", 6_381.343_797_796),
         (14.0, 0.25, "round", 7_673.377_659_908),
         (15.0, 1.0, "round", 7_895.887_371_890),
         (15.0, 1.0, "chamfer", 7_838.941_131_178),
-        // run into each other: owed (points ball_14_round, ball_14_chamfer, corners_collide,
+        // run into each other (points ball_14_round and ball_14_chamfer, owed; corners_collide,
         // chamfer_too_big)
         (14.0, 1.0, "round", 7_665.846_737_604),
         (14.0, 1.0, "chamfer", 7_559.811_157_221),
@@ -519,14 +518,12 @@ fn box_sphere_cap_rounds_that_run_into_each_other_are_owed_a_sharp_line() {
         // for comparison only: what a ball rolled over each touch would leave
         let rolled = rolling_ball_body(touch, s);
         assert!(want - rolled > 0.3, "s {s}: {want} {rolled}");
-        let (v, _) = built(
-            BOX_SPHERE_CAP,
-            &[("R", Value::Num(touch)), ("s", Value::Num(s))],
-        );
-        assert!(
-            (v - want).abs() <= 1e-6 || (v - rolled).abs() <= 1e-6,
-            "s {s}: {v}, neither the sharp line's {want} nor today's known wrong {rolled}"
-        );
+        for r in [touch, touch + 5e-7] {
+            let want = sharp_blend(r, s, "round");
+            let (v, faces) = built(BOX_SPHERE_CAP, &[("R", Value::Num(r)), ("s", Value::Num(s))]);
+            assert!((v - want).abs() <= 1e-6, "R {r} s {s}: {v} {want}");
+            assert_eq!(faces, 20, "R {r} s {s}");
+        }
     }
 }
 
