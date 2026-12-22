@@ -1758,7 +1758,7 @@ fn procedural_surfaces_extend_on_every_side_in_turn() {
         assert!((p.z - z).abs() < 1e-6, "{p:?}");
         assert!((hypot(p.x, p.y) - 5.0).abs() < 1e-9, "{p:?}");
     }
-    let c = scx_curve::Circle::new(Frame::WORLD, mm(5.0), Sense::Forward).unwrap();
+    let c = Circle::new(Frame::WORLD, mm(5.0), Sense::Forward).unwrap();
     let ext: Surface = Procedural::new(
         Extrusion::new(
             &Curve::Circle(c),
@@ -1793,7 +1793,7 @@ fn procedural_surfaces_extend_on_every_side_in_turn() {
 
 /// The revolution of `circle` over `[0, pi/2]` about z, with its face box: a quarter turn in
 /// `u` and the generator's whole range in `v`.
-fn revolved_arc(circle: scx_curve::Circle) -> (Surface, Extent2d) {
+fn revolved_arc(circle: Circle) -> (Surface, Extent2d) {
     use core::f64::consts::FRAC_PI_2;
     use scx_surface::{Procedural, Revolution};
     let rev: Surface = Procedural::new(
@@ -1833,7 +1833,7 @@ fn turn_about_z(a: Point3, b: Point3) -> f64 {
 #[test]
 fn a_revolved_circle_arc_turns_on_round_its_axis_as_a_torus() {
     use core::f64::consts::PI;
-    let circle = scx_curve::Circle::new(
+    let circle = Circle::new(
         Frame::new(
             Point3::new(10.0, 0.0, 0.0),
             Vec3::new(0.0, -1.0, 0.0),
@@ -1902,7 +1902,7 @@ fn a_revolved_circle_arc_turns_on_round_its_axis_as_a_torus() {
 /// axis are left (`AroundAxis`), as any other generator's.
 #[test]
 fn a_revolved_circle_off_the_axis_plane_keeps_its_sides_round_the_axis() {
-    let circle = scx_curve::Circle::new(
+    let circle = Circle::new(
         Frame::new(
             Point3::new(10.0, 0.0, 0.0),
             Vec3::new(0.0, -1.0, 0.5),
@@ -1952,7 +1952,7 @@ fn offset_of(base: Surface, face: Extent2d, d: f64) -> Surface {
 #[test]
 fn an_offset_of_a_revolved_circle_arc_turns_on_round_its_axis_as_its_base() {
     use core::f64::consts::PI;
-    let circle = scx_curve::Circle::new(
+    let circle = Circle::new(
         Frame::new(
             Point3::new(10.0, 0.0, 0.0),
             Vec3::new(0.0, -1.0, 0.0),
@@ -2023,7 +2023,7 @@ fn an_offset_of_a_revolved_circle_arc_turns_on_round_its_axis_as_its_base() {
 /// keeps its sides round the axis (`AroundAxis`), as the pin leaves its base's.
 #[test]
 fn an_offset_of_a_revolution_of_no_torus_keeps_its_sides_round_the_axis() {
-    let circle = scx_curve::Circle::new(
+    let circle = Circle::new(
         Frame::new(
             Point3::new(10.0, 0.0, 0.0),
             Vec3::new(0.0, -1.0, 0.5),
