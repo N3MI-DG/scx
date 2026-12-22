@@ -99,8 +99,71 @@ pub(crate) fn whole_turn(
     negligible(curve, to, from + per, tol)
 }
 
+/// The range `was` of closed `curve`, of period `per`, grown to the feet `[t0, t1]` of its new
+/// ends: `t0` read back from the old start and `t1` on from the old end, each a turn off where it
+/// must be. A foot inside `was` is an end that did not grow only where the arc it cuts off is
+/// proved no longer than `tol` ([`negligible`]); every other is read outwards, so the old range is
+/// kept, and the result can be more than a turn. The two can cross only where `was` is itself
+/// no longer than two such arcs.
+///
+/// # Errors
+///
+/// As [`negligible`].
+pub(crate) fn grown_range(
+    curve: &Curve,
+    was: &Extent1d,
+    [t0, t1]: [f64; 2],
+    per: f64,
+    tol: f64,
+) -> Result<[f64; 2], CurveError> {
+    let (from, to) = (was.min(), was.max());
+    let start = from_on(t0, from, per);
+    let end = up_to(t1, to, per);
+    Ok([
+        if negligible(curve, from, start, tol)? {
+            start
+        } else {
+            up_to(t0, from, per)
+        },
+        if negligible(curve, end, to, tol)? {
+            end
+        } else {
+            from_on(t1, to, per)
+        },
+    ])
+}
+
+/// The feet `[t0, t1]` of new ends as a range inside `was`, trimmed at will: `None` where one lies
+/// outside `was` by more than an arc proved no longer than `tol` ([`negligible`]), or where they
+/// do not run on from the first to the second.
+///
+/// # Errors
+///
+/// As [`negligible`].
+pub(crate) fn trimmed(
+    curve: &Curve,
+    was: &Extent1d,
+    [t0, t1]: [f64; 2],
+    per: f64,
+    tol: f64,
+) -> Result<Option<Extent1d>, CurveError> {
+    let (from, to) = (was.min(), was.max());
+    let within = |t: f64| -> Result<Option<f64>, CurveError> {
+        let on = from_on(t, from, per);
+        if on <= to || negligible(curve, to, on, tol)? {
+            return Ok(Some(on));
+        }
+        let back = up_to(t, from, per);
+        Ok(negligible(curve, back, from, tol)?.then_some(back))
+    };
+    let (Some(a), Some(b)) = (within(t0)?, within(t1)?) else {
+        return Ok(None);
+    };
+    Ok(Extent1d::new(a, b).filter(|_| b > a))
+}
+
 /// `tol` as a step of `curve`'s parameter at `t`.
-pub(crate) fn param_tol(curve: &Curve, t: f64, tol: f64) -> f64 {
+fn param_tol(curve: &Curve, t: f64, tol: f64) -> f64 {
     tol / curve.jet::<1>(t, Approach::Above).d[0].length().max(tol)
 }
 
@@ -259,6 +322,97 @@ mod tests {
             assert!(whole(0.2, 0.2 + TAU));
             assert!(whole(0.2, 0.3 + TAU));
             assert!(!whole(0.2, 3.0));
+        }
+    }
+
+    /// The ellipse of [`a_turn_is_whole_by_the_length_it_leaves`].
+    fn flat() -> Curve {
+        let at = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let mm = Length::from_mm;
+        Curve::Ellipse(Ellipse::new(at, mm(100.0), mm(0.01), Sense::Forward).unwrap())
+    }
+
+    /// That ellipse from its tip on to 1, grown: a foot 8e-4 inside its old start would leave out
+    /// an arc of 3.36e-5, so it is read a turn back and the range is more than a turn; one 4e-4
+    /// inside leaves out 9.29e-6 and is that end. Both ends, by mirror, and whole turns off.
+    #[test]
+    fn a_foot_inside_the_old_range_is_its_end_only_within_the_tolerance() {
+        let e = flat();
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        for off in [0.0, TAU, -TAU, 1.0e3 * TAU] {
+            for foot in [0.0, TAU, -TAU] {
+                let run = |was: [f64; 2], t: [f64; 2]| {
+                    let was = Extent1d::new(was[0] + off, was[1] + off).unwrap();
+                    let [a, b] = grown_range(&e, &was, t.map(|t| t + foot), TAU, 1e-5).unwrap();
+                    let full = whole_turn(&e, a, b, TAU, 1e-5).unwrap();
+                    ([a - off, b - off], full)
+                };
+                let what = format!("{off} {foot}");
+                let (r, full) = run([0.0, 1.0], [8.0e-4, 1.1]);
+                assert!(
+                    near(r[0], 8.0e-4 - TAU) && near(r[1], 1.1) && full,
+                    "{what}: {r:?}"
+                );
+                let (r, full) = run([0.0, 1.0], [4.0e-4, 1.1]);
+                assert!(
+                    near(r[0], 4.0e-4) && near(r[1], 1.1) && !full,
+                    "{what}: {r:?}"
+                );
+                let (r, full) = run([-1.0, 0.0], [-1.1, -8.0e-4]);
+                assert!(
+                    near(r[0], -1.1) && near(r[1], TAU - 8.0e-4) && full,
+                    "{what}: {r:?}"
+                );
+                let (r, full) = run([-1.0, 0.0], [-1.1, -4.0e-4]);
+                assert!(
+                    near(r[0], -1.1) && near(r[1], -4.0e-4) && !full,
+                    "{what}: {r:?}"
+                );
+                // grown at both ends, and at neither
+                let (r, full) = run([0.0, 1.0], [-0.3, 1.1]);
+                assert!(
+                    near(r[0], -0.3) && near(r[1], 1.1) && !full,
+                    "{what}: {r:?}"
+                );
+                let (r, full) = run([0.0, 1.0], [0.0, 1.0]);
+                assert!(near(r[0], 0.0) && near(r[1], 1.0) && !full, "{what}: {r:?}");
+            }
+        }
+    }
+
+    /// Mated, the same ellipse is trimmed anywhere inside its old range, and a foot past an end
+    /// is taken only by the arc it adds: 4e-4 past the tip, not 8e-4. Both ends, by mirror.
+    #[test]
+    fn a_trim_past_an_old_end_is_held_to_the_length_it_adds() {
+        let e = flat();
+        for off in [0.0, TAU, -TAU, 1.0e3 * TAU] {
+            for foot in [0.0, TAU, -TAU] {
+                let run = |was: [f64; 2], t: [f64; 2]| {
+                    let was = Extent1d::new(was[0] + off, was[1] + off).unwrap();
+                    let on = trimmed(&e, &was, t.map(|t| t + foot), TAU, 1e-5).unwrap();
+                    on.map(|r| [r.min() - off, r.max() - off])
+                };
+                let what = format!("{off} {foot}");
+                for (was, t) in [
+                    ([0.0, 1.0], [8.0e-4, 0.9]),
+                    ([0.0, 1.0], [0.4, 0.5]),
+                    ([0.0, 1.0], [-4.0e-4, 0.9]),
+                    ([-1.0, 0.0], [-0.9, -8.0e-4]),
+                    ([-1.0, 0.0], [-0.9, 4.0e-4]),
+                ] {
+                    let r = run(was, t).unwrap();
+                    let off = (r[0] - t[0]).abs().max((r[1] - t[1]).abs());
+                    assert!(off < 1e-9, "{what}: {t:?} {r:?}");
+                }
+                for (was, t) in [
+                    ([0.0, 1.0], [-8.0e-4, 0.9]),
+                    ([-1.0, 0.0], [-0.9, 8.0e-4]),
+                    ([0.0, 1.0], [0.9, 0.4]),
+                    ([0.0, 1.0], [0.4, 1.1]),
+                ] {
+                    assert_eq!(run(was, t), None, "{what}: {t:?}");
+                }
+            }
         }
     }
 }

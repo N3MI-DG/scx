@@ -157,7 +157,7 @@ use crate::loops::{plane_region_loops, uv_loops};
 use crate::motion::TANGENT_ANGLE;
 use crate::remove::remove_faces;
 use crate::replace::{NewCurve, Work, absent};
-use crate::turns::{before, from_on, holds_step, param_tol, past, up_to, whole_turn};
+use crate::turns::{before, grown_range, holds_step, past, trimmed, whole_turn};
 
 mod curved;
 mod each_other;
@@ -1994,17 +1994,9 @@ impl Grow<'_, '_> {
                 if !holds_step(old, interval, tol) {
                     return Err(ExtendUnsupported::Curve(e).into());
                 }
-                let from = interval.min() - param_tol(old, interval.min(), tol);
-                let to = interval.max() + param_tol(old, interval.max(), tol);
-                let (t0, t1) = (self.foot_of(old, p0)?, self.foot_of(old, p1)?);
-                let into = |t: f64| from_on(t, from, per);
-                let (a, b) = (into(t0), into(t1));
-                let inside = |t: f64| t <= to;
-                if inside(a) && inside(b) && b > a {
-                    return Ok((
-                        old.clone(),
-                        Extent1d::new(a, b).ok_or(ExtendRefusal::Flips(e))?,
-                    ));
+                let feet = [self.foot_of(old, p0)?, self.foot_of(old, p1)?];
+                if let Some(ivl) = trimmed(old, interval, feet, per, tol)? {
+                    return Ok((old.clone(), ivl));
                 }
             }
             let ivl = self.grown_round(e, old, interval, per, [p0, p1])?;
@@ -2065,10 +2057,10 @@ impl Grow<'_, '_> {
     }
 
     /// The range of edge `e`'s old periodic curve (period `per`) from beside `p0` to beside `p1`,
-    /// both outward of its old range `was` or at its ends; a full turn, one short of it by no more
-    /// than the tolerance along the curve, or more is refused, and
-    /// an edge whose range lies so many turns from zero that its parameter cannot hold a step of
-    /// the tolerance there is not taken ([`ExtendUnsupported::Curve`]).
+    /// both outward of its old range `was` or at its ends to within the tolerance along the curve
+    /// ([`grown_range`]); a full turn, one short of it by no more than that, or more is refused, and an
+    /// edge whose range lies so many turns from zero that its parameter cannot hold a step of the
+    /// tolerance there is not taken ([`ExtendUnsupported::Curve`]).
     fn grown_round(
         &mut self,
         e: EdgeId,
@@ -2081,9 +2073,8 @@ impl Grow<'_, '_> {
         if !holds_step(old, was, tol) {
             return Err(ExtendUnsupported::Curve(e).into());
         }
-        let (t0, t1) = (self.foot_of(old, p0)?, self.foot_of(old, p1)?);
-        let t0 = up_to(t0, was.min() + param_tol(old, was.min(), tol), per);
-        let t1 = from_on(t1, was.max() - param_tol(old, was.max(), tol), per);
+        let feet = [self.foot_of(old, p0)?, self.foot_of(old, p1)?];
+        let [t0, t1] = grown_range(old, was, feet, per, tol)?;
         let Some(ivl) = Extent1d::new(t0, t1).filter(|_| t1 > t0) else {
             return Err(ExtendRefusal::Flips(e).into());
         };
