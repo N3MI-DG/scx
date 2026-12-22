@@ -2698,9 +2698,9 @@ fn a_generator_is_a_meridian_by_the_parallel_it_leaves_and_as_far_as_it_is_run_o
         let line = Line::new(Point3::new(x, 1.0, 0.0), Vec3::new(dx, 0.0, 1.0)).unwrap();
         turned(&Curve::from(line), 1.0, x)
     };
-    for x in [0.0, 2f64.powi(30)] {
+    for x in [0.0, 1_073_741_824.0] {
         for side in [Boundary::VMin, Boundary::VMax] {
-            let d = 2f64.powi(-10);
+            let d = 1.0 / 1024.0;
             assert!(!even(&near(x, 6e-5), 1.0, side, d), "a lean at {x}");
             assert!(even(&near(x, 0.0), 1.0, side, d), "no lean at {x}");
         }
