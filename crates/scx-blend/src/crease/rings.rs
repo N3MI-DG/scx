@@ -56,7 +56,7 @@
 
 use crate::Chamfer;
 use scx_num::expansion::Expansion;
-use scx_num::interval::norm3_upper;
+use scx_num::interval::round_up;
 use scx_surface::{Plane, Sphere};
 
 use super::{
@@ -1002,9 +1002,10 @@ impl Sector {
     /// cut in pieces enters exactly where one of its pieces does. Points within `zone` of the
     /// axis are at no turn's middle.
     ///
-    /// Found at a point, or by the curve's two ends lying on either side of the middle; ruled
-    /// out by the curve's enclosures over a piece; otherwise the piece is halved, down to the
-    /// rounding of its points, where it stays undecided.
+    /// Yes only on evidence: a point whose whole enclosure is in, or two points proved on
+    /// either side of the middle. No only where the enclosures over a piece rule out every
+    /// point. Else the piece is cut, down to the rounding of its points, where it stays
+    /// undecided: rounding that reaches the middle or the zone is evidence of neither.
     fn entered(
         &self,
         curve: &Curve,
@@ -1017,99 +1018,156 @@ impl Sector {
         while let Some([a, b]) = left.pop() {
             budget.charge(1)?;
             match self.piece(curve, [a, b], zone) {
-                Some(Entered::Yes) => return Ok(Entered::Yes),
-                Some(Entered::No) => {}
-                Some(Entered::Undecided) => answer = Entered::Undecided,
-                None => {
-                    let mid = a + (b - a) * 0.5;
-                    left.extend([[a, mid], [mid, b]]);
-                }
+                Asked::Told(Entered::Yes) => return Ok(Entered::Yes),
+                Asked::Told(Entered::No) => {}
+                Asked::Told(Entered::Undecided) => answer = Entered::Undecided,
+                Asked::Cut(t) => left.extend([[a, t], [t, b]]),
             }
         }
         Ok(answer)
     }
 
-    /// [`Self::entered`] for one piece, `None` where it is to be halved.
-    fn piece(&self, curve: &Curve, [a, b]: [f64; 2], zone: f64) -> Option<Entered> {
-        let mid = a + (b - a) * 0.5;
+    /// `v`, enclosed, along the middle and square to it.
+    fn flat(&self, v: [Ivl; 3]) -> [Ivl; 2] {
+        [self.x, self.y]
+            .map(|d| v[0] * Ivl::from(d.x) + v[1] * Ivl::from(d.y) + v[2] * Ivl::from(d.z))
+    }
+
+    /// An enclosed point's place from the axis, as [`Self::flat`].
+    fn place(&self, p: &Point3<Ivl>) -> [Ivl; 2] {
         let c = self.centre;
-        let p = curve.point(mid);
-        // the rounding of a point's coordinates and of the lengths read from them
-        let size = [c.x, c.y, c.z, p.x, p.y, p.z]
-            .iter()
-            .fold(0.0_f64, |m, v| m.max(v.abs()));
-        if !size.is_finite() {
-            return Some(Entered::Undecided);
-        }
-        let err = 64.0 * f64::EPSILON * size;
-        let flat = |p: Point3| ((p - c).dot(self.x), (p - c).dot(self.y));
-        let ends = [flat(curve.point(a)), flat(curve.point(b))];
-        let (x, y) = flat(p);
-        for (x, y) in [ends[0], ends[1], (x, y)] {
-            let deep = (self.half - fmath::atan2(y, x).abs()) * fmath::hypot(x, y);
-            if deep > zone + err || (y.abs() <= err && x > zone) {
-                return Some(Entered::Yes);
+        self.flat([
+            p.x - Ivl::from(c.x),
+            p.y - Ivl::from(c.y),
+            p.z - Ivl::from(c.z),
+        ])
+    }
+
+    /// How far into the sector a place is, and its angle from the middle and distance from the
+    /// axis, all enclosed.
+    fn depth(&self, [x, y]: [Ivl; 2]) -> (Ivl, Ivl, Ivl) {
+        let out = (x.square() + y.square()).sqrt();
+        let angle = fmath::atan2(y.mid(), x.mid()).abs();
+        // the directions within the box turn from its middle's by no more than this
+        let off = fmath::hypot(half_width(x), half_width(y));
+        let from = fmath::hypot(x.mid(), y.mid());
+        let turn = if from > off {
+            fmath::atan2(off, from - off)
+        } else {
+            std::f64::consts::PI
+        };
+        let turn = turn + 8.0 * f64::EPSILON * (angle + turn);
+        let angle = Ivl::new((angle - turn).max(0.0), angle + turn);
+        ((Ivl::from(self.half) - angle) * out, angle, out)
+    }
+
+    /// [`Self::entered`] for one piece, or where to cut it.
+    fn piece(&self, curve: &Curve, [a, b]: [f64; 2], zone: f64) -> Asked {
+        let at = |t: f64| self.place(&curve.point_over(Ivl::from(t)));
+        let mid = a + (b - a) * 0.5;
+        let middle = at(mid);
+        let ends = [at(a), at(b)];
+        for p in [ends[0], ends[1], middle] {
+            let (deep, _, out) = self.depth(p);
+            // on the middle: no part of the enclosure off it by more than `x`'s own rounding
+            // is at that distance
+            if deep.lo > zone || (p[0].lo > zone && p[1].mag() <= RAY * out.lo) {
+                return Asked::Told(Entered::Yes);
             }
         }
 
-        // no point of the piece is further than `reach` from its middle's
+        // the places over the piece: the box, and the middle's moved by the derivative
         let jet = curve.enclose_jet_over(a, b);
         let [d] = jet.d;
-        let w = (b - mid).max(mid - a);
-        let speed = norm3_upper([d.x.mag(), d.y.mag(), d.z.mag()]);
-        let off = |v: Ivl, at: f64| (v.hi - at).max(at - v.lo);
-        let boxed = norm3_upper([
-            off(jet.point.x, p.x),
-            off(jet.point.y, p.y),
-            off(jet.point.z, p.z),
-        ]);
-        let moved = (speed * w).min(boxed);
-        let reach = moved + err;
-        if x - reach > zone && (ends[0].1 < 0.0) != (ends[1].1 < 0.0) {
-            return Some(Entered::Yes);
-        }
-        // the derivative along `v` over the piece: its middle, and how far either side
-        let along = |v: Vec3| {
-            let half = |i: Ivl| (i.hi - i.lo) * 0.5;
-            let m = Vec3::new(d.x.mid(), d.y.mid(), d.z.mid()).dot(v);
-            let r = half(d.x) * v.x.abs() + half(d.y) * v.y.abs() + half(d.z) * v.z.abs();
-            (m, r)
+        let rate = self.flat([d.x, d.y, d.z]);
+        let w = round_up((b - mid).max(mid - a));
+        let boxed = self.place(&jet.point);
+        let over = |from: Ivl, rate: Ivl, boxed: Ivl| {
+            let moved = from + rate * Ivl::new(-w, w);
+            Ivl::new(moved.lo.max(boxed.lo), moved.hi.min(boxed.hi))
         };
-        let (m, r) = along(self.y);
-        let aside = ((m.abs() + r) * w).min(moved) + err;
-        let short_of_middle = y.abs() - aside > err || x + reach <= zone;
+        let x = over(middle[0], rate[0], boxed[0]);
+        let y = over(middle[1], rate[1], boxed[1]);
+        let below = |p: [Ivl; 2]| p[1].hi < 0.0;
+        let above = |p: [Ivl; 2]| p[1].lo > 0.0;
+        if x.lo > zone && (below(ends[0]) && above(ends[1]) || above(ends[0]) && below(ends[1])) {
+            return Asked::Told(Entered::Yes);
+        }
+        let (deep, angle, out) = self.depth(middle);
+        if !deep.is_finite() {
+            return Asked::Told(Entered::Undecided);
+        }
+        let speed = fmath::hypot(rate[0].mag(), rate[1].mag());
+        let far = |piece: Ivl, from: Ivl| (piece.hi - from.mid()).max(from.mid() - piece.lo);
+        let moved = (speed * w).min(fmath::hypot(far(x, middle[0]), far(y, middle[1])));
+        let ray = RAY * (out.hi + moved);
+        let off_middle = y.lo > ray || y.hi < -ray || x.hi <= zone;
 
         // the most any point is into the sector: its angle and its distance from the axis each
         // at their worst, or, second order in the piece's length, the depth at its middle and
         // the depth's own derivative
-        let (angle, out) = (fmath::atan2(y, x).abs(), fmath::hypot(x, y));
-        let (away, away_r) = along((self.x * x + self.y * y) * (1.0 / out.max(err)));
-        let (round, round_r) = along((self.y * x - self.x * y) * (1.0 / out.max(err)));
-        // no point's direction from the axis is turned further than this from the middle's
-        let turn = if out > reach {
-            let across = ((round.abs() + round_r) * w).min(moved) + err;
-            fmath::atan2(across, out - reach)
+        let (mx, my) = (middle[0].mid(), middle[1].mid());
+        let from = fmath::hypot(mx, my).max(f64::MIN_POSITIVE);
+        let (ux, uy) = (Ivl::from(mx / from), Ivl::from(my / from));
+        let away = rate[0] * ux + rate[1] * uy;
+        let round = rate[1] * ux - rate[0] * uy;
+        let turn = if out.lo > moved {
+            fmath::atan2((round.mag() * w).min(moved), out.lo - moved)
         } else {
             std::f64::consts::PI
         };
-        let inside = self.half - (angle - turn).max(0.0);
-        let mut deepest = inside * (out + reach);
-        if inside <= 0.0 {
-            deepest = 0.0;
-        } else if angle + turn < std::f64::consts::PI {
-            let side = if y < 0.0 { -1.0 } else { 1.0 };
-            let g = self.half - angle;
-            let rate = (g * away - side * round).abs()
-                + round_r
-                + g.abs() * away_r
-                + speed * turn * (2.0 + g.abs());
-            deepest = deepest.min(g * out + rate * w);
+        let inside = self.half - (angle.lo - turn).max(0.0);
+        let mut deepest = if inside > 0.0 {
+            inside * (out.hi + moved)
+        } else {
+            0.0
+        };
+        let mut change = f64::INFINITY;
+        if inside > 0.0 && angle.hi + turn < std::f64::consts::PI {
+            let side = if my < 0.0 { -1.0 } else { 1.0 };
+            let g = Ivl::from(self.half) - angle;
+            // half as much again on the second-order part covers the rounding of `turn`, of
+            // the unit direction and of the sums
+            change = ((away * g - round * Ivl::from(side)).mag()
+                + 1.5 * speed * (turn + RAY) * (2.0 + g.mag()))
+                * w;
+            deepest = deepest.min(deep.hi + change);
         }
-        if short_of_middle && deepest + err <= zone {
-            return Some(Entered::No);
+        let shallow = round_up(round_up(deepest)) <= zone;
+        if off_middle && shallow {
+            return Asked::Told(Entered::No);
         }
-        (moved <= err || !(a < mid && mid < b)).then_some(Entered::Undecided)
+
+        // cutting tells no more once the piece is read as closely as a point of it is
+        let told = |k: Ivl| 4.0 * (half_width(k) + ray);
+        let side_told = off_middle || half_width(y) <= told(middle[1]);
+        let depth_told = shallow || change <= told(deep);
+        if side_told && depth_told || !(a < mid && mid < b) {
+            return Asked::Told(Entered::Undecided);
+        }
+        // cut where the side is known, so that a crossing shows between two cuts
+        let t = [0.5, 0.4375, 0.5625, 0.375, 0.625]
+            .map(|k| a + (b - a) * k)
+            .into_iter()
+            .find(|t| a < *t && *t < b && (below(at(*t)) || above(at(*t))));
+        Asked::Cut(t.unwrap_or(mid))
     }
+}
+
+/// The rounding of a unit direction, over its length: how wide the middle of a [`Sector`] is
+/// held, a millimetre from the axis.
+const RAY: f64 = 16.0 * f64::EPSILON;
+
+/// What [`Sector::piece`] says of a piece of a curve.
+enum Asked {
+    Told(Entered),
+    /// To be asked again either side of this parameter.
+    Cut(f64),
+}
+
+/// Half the width of `v`.
+fn half_width(v: Ivl) -> f64 {
+    round_up((v.hi - v.lo) * 0.5)
 }
 
 /// The runs of picked arcs of a circle, each one round: the whole circle where every arc is
@@ -1330,9 +1388,16 @@ mod tests {
     }
 
     fn enters(len: f64, curve: &Curve, over: [f64; 2]) -> Entered {
+        enters_at(Vec3::new(0.0, 0.0, 0.0), len, curve, over)
+    }
+
+    /// [`enters`] with the sector moved by `by`.
+    fn enters_at(by: Vec3, len: f64, curve: &Curve, over: [f64; 2]) -> Entered {
         // no more pieces than a face's edge may cost
         let mut budget = Budget::new(2_000);
-        sector(len).entered(curve, over, ZONE, &mut budget).unwrap()
+        let mut s = sector(len);
+        s.centre += by;
+        s.entered(curve, over, ZONE, &mut budget).unwrap()
     }
 
     /// The circle of radius 10 from `a` to `b`, millimetres along it from the sector's middle,
@@ -1381,7 +1446,8 @@ mod tests {
     }
 
     /// Either side of a zone in, short of the middle: the same on every arc that has such a
-    /// point, 2.2 and 3 zones long too. An end a zone in to the last digit is undecided.
+    /// point, 2.2 and 3 zones long too. A generator a zone in, on a part so far off that its
+    /// coordinates hold no more than 1.5e-8, is undecided.
     #[test]
     fn an_arc_is_entered_past_the_zone() {
         for len in [2.2e-5, 3.0e-5, 1.0] {
@@ -1389,21 +1455,33 @@ mod tests {
                 (0.5e-5, Entered::No),
                 (0.99e-5, Entered::No),
                 (1.01e-5, Entered::Yes),
-                (1e-5, Entered::Undecided),
             ] {
                 assert_eq!(turns_in(len, 0.5 * len - deep, 3.0), want, "{len} {deep}");
             }
+        }
+        let by = Vec3::new(0.0, 1e8, 0.0);
+        for (deep, want) in [
+            (0.98e-5, Entered::No),
+            (1e-5, Entered::Undecided),
+            (1.02e-5, Entered::Yes),
+        ] {
+            let g = moved_generator(2.5 - deep, by);
+            assert_eq!(enters_at(by, 5.0, &g, [0.0, 1e-4]), want, "far, {deep}");
         }
     }
 
     /// The generator of the cone `r = 10 + z` at `aside` millimetres (at the radius 10) past
     /// the sector's middle.
     fn generator(aside: f64) -> Curve {
+        moved_generator(aside, Vec3::new(0.0, 0.0, 0.0))
+    }
+
+    fn moved_generator(aside: f64, by: Vec3) -> Curve {
         let f = 0.1 * aside;
         let k = std::f64::consts::FRAC_1_SQRT_2;
         let dir = Vec3::new(fmath::cos(f) * k, fmath::sin(f) * k, k);
         let from = Point3::new(10.0 * fmath::cos(f), 10.0 * fmath::sin(f), 0.0);
-        Curve::Line(scx_curve::Line::new(from, dir).unwrap())
+        Curve::Line(scx_curve::Line::new(from + by, dir).unwrap())
     }
 
     /// A generator split anywhere enters the arc exactly where one of its pieces does. The
@@ -1441,6 +1519,50 @@ mod tests {
                 assert_eq!(pieces, [want(cut), want(end)], "{len} {aside} cut at {cut}");
             }
         }
+    }
+
+    /// Rounding is evidence of nothing. The generator a tenth of a zone past the middle of the
+    /// 1.8-zone arc stays on its side and under a zone in: it does not enter, whole or cut, and
+    /// a move of 1e8 along the axis, which changes no direction about it, changes no answer
+    /// (t2's case: an allowance taken from the largest coordinate reached the middle). One on
+    /// the middle, or that only ends there, enters in both places. Moved by 1e8 across
+    /// the middle, the coordinates hold 1.5e-8 and no more: 1e-6 past it is still told, on it is
+    /// not, and that is undecided; a curve that crosses it is told by its two sides.
+    #[test]
+    fn a_far_body_s_rounding_is_no_reason_to_enter() {
+        let len = 1.8e-5;
+        let up = Vec3::new(0.0, 0.0, 1e8);
+        for by in [Vec3::new(0.0, 0.0, 0.0), up] {
+            let g = moved_generator(1e-6, by);
+            for over in [[0.0, 0.01], [0.0, 0.004], [0.004, 0.01]] {
+                assert_eq!(enters_at(by, len, &g, over), Entered::No, "{by:?} {over:?}");
+            }
+            let g = moved_generator(0.0, by);
+            assert_eq!(enters_at(by, len, &g, [0.0, 0.01]), Entered::Yes, "{by:?}");
+            // across the turn at the height of the centre, up to the middle and past it
+            let to = Point3::new(10.0, 0.0, 0.0) + by;
+            let across = Curve::Line(scx_curve::Line::new(to, Vec3::Y).unwrap());
+            for (over, want) in [
+                ([-3.0, 0.0], Entered::Yes),
+                ([0.0, 3.0], Entered::Yes),
+                ([-3.0, 3.0], Entered::Yes),
+                ([-3.0, -1e-6], Entered::No),
+                ([1e-6, 3.0], Entered::No),
+            ] {
+                let got = enters_at(by, len, &across, over);
+                assert_eq!(got, want, "{by:?} {over:?}");
+            }
+        }
+        let by = Vec3::new(0.0, 1e8, 0.0);
+        for (aside, want) in [(1e-6, Entered::No), (0.0, Entered::Undecided)] {
+            let g = moved_generator(aside, by);
+            for over in [[0.0, 0.01], [0.0, 0.004], [0.004, 0.01]] {
+                assert_eq!(enters_at(by, len, &g, over), want, "{aside} {over:?}");
+            }
+        }
+        let to = Point3::new(10.0, 0.0, 0.0) + by;
+        let across = Curve::Line(scx_curve::Line::new(to, Vec3::Y).unwrap());
+        assert_eq!(enters_at(by, len, &across, [-3.0, 3.0]), Entered::Yes);
     }
 
     /// A line across the axis is at every turn's edge there and in none: only where it runs

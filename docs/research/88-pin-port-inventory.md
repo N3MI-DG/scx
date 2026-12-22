@@ -144269,8 +144269,11 @@ The whole check of the hull of two circles ended in 17 s in place and not in 30 
   zone into the turn, measured along the circle through that point. It is asked of points, so an edge cut in pieces
   answers as it does whole; an arc no face answers for is the one named as taken, by the same question. A piece of an
   edge is ruled out by its enclosures, the change of its distance from the axis included, else halved. The halving does
-  not always decide: an edge whose deepest point is a zone in to the last digits (64 roundings of the coordinates) stays
-  open, and the blend is then refused by name (`RollWhy::BesideUndecided`), never the arc named as taken. What may be
+  not always decide: an edge whose deepest point is a zone in, or whose nearest point is at the middle, only to within the
+  rounding of the coordinates stays open, and the blend is then refused by name (`RollWhy::BesideUndecided`). Rounding is
+  no evidence either way: a face is credited only at a point whose whole enclosure is in (at the middle: within 16
+  roundings of the direction itself) or between two points proved on either side of the middle, and the enclosures are of
+  the place about the axis, so a body moved along the axis answers as before. What may be
   named as taken is a rest that goes no more than a zone into the turn and stops short of its middle.
 - CI, Sample and Prove alike, no Full findings: R 14.2 round 1, 1.5, 2, 4, 4.3 and chamfer 0.1 to 2.4; R 14.5 round 1.15
   to 2 and chamfer 0.5, 0.6; R 15 round 2.5, 3 and chamfer 1.2, 1.7, 2. Brett's setting 7720.732413355 (chamfer

@@ -501,7 +501,8 @@ pub enum RollWhy {
         edge: EdgeId,
     },
     /// Whether a face of the round of a circle is made along its arc `edge` is not decided: the
-    /// face goes one zone into the arc's turn, to the last digits (row `PF6404`).
+    /// face goes one zone into the arc's turn, or up to its middle, to within the rounding of
+    /// the coordinates (row `PF6404`).
     BesideUndecided {
         /// The arc.
         edge: EdgeId,
@@ -681,7 +682,7 @@ impl fmt::Display for RollWhy {
             Self::BesideUndecided { .. } => write!(
                 f,
                 "whether a face of the blend is made along this arc is not decided: \
-                 it reaches one resolution into the arc's turn, to the last digits"
+                 how far it reaches into the arc's turn is within rounding of the limit"
             ),
             Self::OffFace { .. } => {
                 write!(
