@@ -5,41 +5,44 @@
 //! can miss at scx's resolution).
 //!
 //! The piece is a rectangle of the first patch's parameters. It is cut into cells at the first
-//! patch's knots and into an even grid; each grid point is paired with its foot on the second patch. Over a
-//! cell the pairing is the bilinear map `M` of the four feet, so the pieces of the two patches
-//! correspond one to one over the whole piece (neighbouring cells share their corners' feet,
-//! and a bilinear map's edges are straight). With `E = B(M(s, t)) - A(s, t)`, the claim over
-//! every cell is that `B(M(s, t))` lies within the limit of `A`: the smaller of
+//! patch's knots and into an even grid, and each cell carries a bicubic map `M` into the second
+//! patch's extent, through the feet of the cell's `4 x 4` even points, its control points held
+//! inside the extent. Neighbouring cells share the feet of their common side and so `M` along
+//! it: `M` is one continuous map of the piece, and its image never leaves the covered part of
+//! the second patch. `M` is only a pairing; nothing is asked of the feet. The claims are:
 //!
-//! - `|E|`, the rational Bernstein form of each patch's span read on the same `(s, t)`, so that
-//!   what the two fits have in common cancels; and
-//! - `|E . n|`, `n` `A`'s normal at `(s, t)` (the polynomial `N_s x N_t` of the net, over a
-//!   lower bound of its length), plus `bend |dx|^2`: the tangential part of `E` is reached by
-//!   `A(x + dx)` with `J dx = E_t`, `|dx| <= |E| / sigma` (`sigma` a lower bound of the
-//!   Jacobian's least singular value) and Taylor's remainder bounded by `A`'s second
-//!   derivatives over the cell grown by `|dx|`. So the pairing may drift along the patches
-//!   (a bilinear map of the true correspondence, off by `|B_u| f'' h^2 / 8`) at no cost. The
-//!   foot `x + dx` of a point beside a knot or a side of `A` may lie on the span's own
-//!   continuation, within `|dx|` of it. The other way, every `A(x)` of the piece but a rim
-//!   `|dx|` wide is `A(x' + dx')` for some cell point `x'` (the step moves the piece by at
-//!   most `|dx|`), so lies within the same bound of `B`.
+//! - **`|A(s, t) - B(M(s, t))|` is within the limit at every point of every cell**, the
+//!   rational Bernstein form of each patch's span read on the same `(s, t)`, so that what the
+//!   two fits have in common cancels. The whole paired distance is bounded, not its normal
+//!   part, so it holds the drift along the patches too: every point of the piece is within the
+//!   limit of a point of the second patch's extent, and every point of the image within the
+//!   limit of a point of the piece, with no strip left out at a side or a knot. (The cubic
+//!   pairing's drift falls 256 times a refinement, a bilinear one's 4 times.)
+//! - **`M` is one-to-one.** With `L` the inverse of its mean derivative over the piece, the
+//!   symmetric part of `L DM` is positive definite in every cell. The piece is convex, so along
+//!   the segment between two of its points `L M` moves forward, and no two share an image: one
+//!   check of the whole piece, not of each cell's turn.
+//! - **The normals keep one sense over the piece**: a cone of each over every cell
+//!   ([`Surface::normal_cone_over`]), the two within a quarter turn of each other or of its
+//!   reverse, the same one in every cell. A fold or a second sheet within the distance cannot
+//!   pass.
 //!
-//! - `B` composed with `M` is a polynomial: each span of `B` that `M`'s image box meets is read
-//!   in its own coordinates, past its knots where the box crosses them (a span's polynomial is
-//!   the patch's own only inside the span, so the bound over the cell is the largest over those
-//!   spans: at every point of the cell one of them is the patch). A cell across a knot of the
-//!   second patch is refined like any other.
-//! - Every coefficient carries its rounding ([`Bounded`]), the spans' nets their distance from
-//!   the patch ([`Net::delta`]), so the bound is outward.
-//! - The patches' normals are proved to keep one sense over the piece: a cone of each over every
-//!   cell ([`Surface::normal_cone_over`]), the two within a quarter turn of each other or of its
-//!   reverse, the same one in every cell, and `M` turning the same way in every cell. A fold or a
-//!   second sheet within the distance cannot pass.
+//! `B` composed with `M` is a polynomial: each span of `B` that `M`'s image box meets is read in
+//! its own coordinates, past its knots where the box crosses them (a span's polynomial is the
+//! patch's own only inside the span, so the bound over the cell is the largest over those spans:
+//! at every point of the cell one of them is the patch). Where such spans join with unlike
+//! speeds the feet are not smooth across the knot and the cell stays undecided: not one place.
+//! Every coefficient carries its rounding ([`Bounded`]), the spans' nets their distance from the
+//! patch ([`Net::delta`]), so the bound is outward.
 //!
 //! The grid is refined evenly while a cell's bound is over the limit, to a fixed depth: an
-//! adaptive subdivision by a stated bound, not a retry. Every cell is charged to the budget.
+//! adaptive subdivision by a stated bound, not a retry. Every foot and every cell is charged to
+//! the budget and polls the stop, those of a refinement given up too.
+//!
+//! The proof is of the piece alone: what the region holds away from it is the caller's lattice
+//! ([`Region`](super::region::Region)), sampled, owing `Owed::CoincidentPatches`.
 
-use scx_algo::bernstein::{Bernstein2, Bounded, Bounded3, Poly3};
+use scx_algo::bernstein::{Bernstein2, Bounded, Poly3};
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
@@ -52,20 +55,26 @@ use super::net::{Net, up};
 use super::rims::Cut;
 use crate::SsiError;
 
-/// The deepest even refinement of the piece: `2^DEPTH` cells a side, past its knots.
-const DEPTH: usize = 5;
+/// The deepest even refinement of the piece: `2^DEPTH` cells a side, past its knots. A cap of
+/// the cost, not a tolerance.
+const DEPTH: usize = 4;
 
-/// Whether `a` over `piece` and `b` are one place, within `tol` everywhere over it, with the
-/// pairing above. `feet` gives a point's foot on `b`, from a start near it (`None` where there
-/// is none inside `b`'s extent); `near` is the foot of `piece`'s first corner's neighbourhood.
-/// `false` where the bound does not prove it: undecided reads as not one place.
+/// Even points a side of a cell its map goes through, both ends counted: a cubic's.
+const NODES: usize = 4;
+
+/// Whether `a` over `piece` and `b` over `eb` are one place, within `tol` everywhere over it,
+/// with the pairing above. `feet` gives a point's foot on `b`, from a start near it (`None`
+/// where there is none inside `eb`); `near` is the foot of a point of `piece`. `false` where
+/// the bound does not prove it: undecided reads as not one place.
 ///
 /// # Errors
 ///
 /// [`Cut::End`] when `budget` runs out or `stop` is set.
+#[allow(clippy::too_many_arguments)] // the pair, the piece and the limits
 pub(super) fn one_place(
     [a, b]: [&Surface; 2],
     piece: &Extent2d,
+    eb: &Extent2d,
     near: Point2,
     tol: f64,
     feet: &dyn Fn(Point2, Point2) -> Option<Point2>,
@@ -83,25 +92,24 @@ pub(super) fn one_place(
             cuts(piece.x_min(), piece.x_max(), depth, knots_a[0]),
             cuts(piece.y_min(), piece.y_max(), depth, knots_a[1]),
         ];
-        let Some(grid) = Grid::of(&cuts, near, feet) else {
+        let Some(grid) = Grid::of([a, b], &cuts, near, tol, feet, budget, stop)? else {
             return Ok(false);
         };
-        // A foot over the limit already disproves the piece, at the price of its points.
-        if !grid.is_near(&cuts, a, b, tol) {
+        let Some(steady) = Steady::of(piece, &grid) else {
             return Ok(false);
-        }
-        let mut sense: Option<(bool, bool)> = None;
+        };
+        let mut sense: Option<bool> = None;
         for i in 0..cuts[0].len() - 1 {
             for j in 0..cuts[1].len() - 1 {
-                budget.charge(1).map_err(|x| Cut::End(x.into()))?;
-                stop.check().map_err(|_| Cut::End(SsiError::Stopped))?;
-                let Some(cell) = grid.cell(&cuts, i, j) else {
+                pay(budget, stop)?;
+                let Some(cell) = grid.cell(&cuts, eb, i, j) else {
                     return Ok(false);
                 };
-                // A bound over the limit, or normals too spread for one cone, asks for smaller
-                // cells.
-                let near = gap(a, b, &cell, &knots_b, &dom_b).is_some_and(|gap| gap <= tol);
-                let Some(here) = near.then(|| cell.sense(a, b)).flatten() else {
+                // A bound over the limit, a map not proved to move forward, or normals too
+                // spread for one cone, asks for smaller cells.
+                let held = steady.holds(&cell)
+                    && gap(a, b, &cell, &knots_b, &dom_b).is_some_and(|gap| gap <= tol);
+                let Some(here) = held.then(|| cell.sense(a, b)).flatten() else {
                     continue 'depth;
                 };
                 if *sense.get_or_insert(here) != here {
@@ -112,6 +120,12 @@ pub(super) fn one_place(
         return Ok(true);
     }
     Ok(false)
+}
+
+/// One foot or cell of the proof: a unit of `budget`, and `stop` polled.
+pub(super) fn pay(budget: &mut Budget, stop: &Stop) -> Result<(), Cut> {
+    budget.charge(1).map_err(|x| Cut::End(x.into()))?;
+    stop.check().map_err(|_| Cut::End(SsiError::Stopped))
 }
 
 /// The cuts of `lo..hi`: `2^depth` even parts, and the knots inside.
@@ -133,89 +147,116 @@ fn cuts(lo: f64, hi: f64, depth: usize, knots: &[f64]) -> Vec<f64> {
     out
 }
 
-/// The grid points' feet on the second patch, `feet[i][j]` at `(cuts[0][i], cuts[1][j])`.
+/// The feet on the second patch of every cell's even points, `feet[i][j]` at the `i`-th and
+/// `j`-th of the points each way ([`NODES`] a cell, its ends shared with its neighbours).
 struct Grid {
     feet: Vec<Vec<Point2>>,
 }
 
 impl Grid {
     /// Each foot found from its neighbour's (the first from `near`): along each row from the
-    /// row's start, and each row's start from the one before.
+    /// row's start, and each row's start from the one before. `None` where a point has no foot,
+    /// or one over `tol` from it, which disproves the piece.
     fn of(
-        cuts: &[Vec<f64>; 2],
+        [a, b]: [&Surface; 2],
+        [cu, cv]: &[Vec<f64>; 2],
         near: Point2,
+        tol: f64,
         feet: &dyn Fn(Point2, Point2) -> Option<Point2>,
-    ) -> Option<Self> {
-        let mut out: Vec<Vec<Point2>> = Vec::with_capacity(cuts[0].len());
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Self>, Cut> {
+        let (us, vs) = (nodes(cu), nodes(cv));
+        let mut out: Vec<Vec<Point2>> = Vec::with_capacity(us.len());
         let mut start = near;
-        for &u in &cuts[0] {
-            let mut row = Vec::with_capacity(cuts[1].len());
-            let mut from = start;
-            for &v in &cuts[1] {
-                let f = feet(Point2::new(u, v), from)?;
-                row.push(f);
-                from = f;
+        for &u in &us {
+            let mut row: Vec<Point2> = Vec::with_capacity(vs.len());
+            for &v in &vs {
+                pay(budget, stop)?;
+                let at = Point2::new(u, v);
+                let from = row.last().copied().unwrap_or(start);
+                match feet(at, from) {
+                    Some(f) if (a.point(at) - b.point(f)).length() <= tol => row.push(f),
+                    _ => return Ok(None),
+                }
             }
-            start = *row.first()?;
+            start = row.first().copied().unwrap_or(start);
             out.push(row);
         }
-        Some(Self { feet: out })
+        Ok(Some(Self { feet: out }))
     }
 
-    /// Whether every grid point of `a` is within `tol` of its foot on `b`.
-    fn is_near(&self, [cu, cv]: &[Vec<f64>; 2], a: &Surface, b: &Surface, tol: f64) -> bool {
-        cu.iter().zip(&self.feet).all(|(&u, row)| {
-            cv.iter()
-                .zip(row)
-                .all(|(&v, &f)| (a.point(Point2::new(u, v)) - b.point(f)).length() <= tol)
-        })
+    /// The feet of the piece's corners: `(0, 0)`, `(0, 1)`, `(1, 0)`, `(1, 1)`.
+    fn corners(&self) -> Option<[Point2; 4]> {
+        let (lo, hi) = (self.feet.first()?, self.feet.last()?);
+        Some([*lo.first()?, *lo.last()?, *hi.first()?, *hi.last()?])
     }
 
-    fn cell(&self, [cu, cv]: &[Vec<f64>; 2], i: usize, j: usize) -> Option<Cell> {
-        let at = |i: usize, j: usize| self.feet.get(i).and_then(|r| r.get(j)).copied();
-        Some(Cell {
-            uv: Extent2d::from_bounds(*cu.get(i)?, *cv.get(j)?, *cu.get(i + 1)?, *cv.get(j + 1)?),
-            feet: [at(i, j)?, at(i, j + 1)?, at(i + 1, j)?, at(i + 1, j + 1)?],
-        })
+    /// The cell `(i, j)` of the cuts, its map held inside `eb`.
+    fn cell(&self, [cu, cv]: &[Vec<f64>; 2], eb: &Extent2d, i: usize, j: usize) -> Option<Cell> {
+        let uv = Extent2d::from_bounds(*cu.get(i)?, *cv.get(j)?, *cu.get(i + 1)?, *cv.get(j + 1)?)?;
+        // Along v at each of the four rows of points, then across them: a side's control points
+        // come from its own feet alone, in the same steps from either cell.
+        let (i, j) = (i * (NODES - 1), j * (NODES - 1));
+        let mut rows = [[Point2::new(0.0, 0.0); NODES]; NODES];
+        for (k, row) in rows.iter_mut().enumerate() {
+            let at: [Point2; NODES] = self.feet.get(i + k)?.get(j..j + NODES)?.try_into().ok()?;
+            *row = control(at);
+        }
+        let mut net = [Point2::new(0.0, 0.0); NODES * NODES];
+        for l in 0..NODES {
+            let column = control(rows.map(|r| r[l]));
+            for (k, p) in column.into_iter().enumerate() {
+                net[k * NODES + l] = eb.clamp_point(p);
+            }
+        }
+        Some(Cell { uv, net })
     }
 }
 
-/// A cell of the first patch and its corners' feet on the second, as the bilinear map's
-/// Bernstein coefficients: `(0, 0)`, `(0, 1)`, `(1, 0)`, `(1, 1)`.
+/// The points of every cell of `cuts`: its ends and the even points between.
+#[allow(clippy::cast_precision_loss)] // under NODES
+fn nodes(cuts: &[f64]) -> Vec<f64> {
+    let mut out: Vec<f64> = cuts.first().copied().into_iter().collect();
+    for w in cuts.windows(2) {
+        let [lo, hi] = *w else { continue };
+        let n = NODES - 1;
+        out.extend((1..n).map(|k| lo + (hi - lo) * (k as f64 / n as f64)));
+        out.push(hi);
+    }
+    out
+}
+
+/// The control points of the cubic through `f` at `0, 1/3, 2/3, 1`; its ends are `f`'s own.
+fn control(f: [Point2; NODES]) -> [Point2; NODES] {
+    let inner = |a: Point2, b: Point2, c: Point2, d: Point2| {
+        let of =
+            |x: fn(&Point2) -> f64| (-5.0 * x(&a) + 18.0 * x(&b) - 9.0 * x(&c) + 2.0 * x(&d)) / 6.0;
+        Point2::new(of(|p| p.x), of(|p| p.y))
+    };
+    let [a, b, c, d] = f;
+    [a, inner(a, b, c, d), inner(d, c, b, a), d]
+}
+
+/// A cell of the first patch and its map into the second patch's extent: bicubic, by its
+/// Bernstein coefficients, `net[4 i + j]` that of `B_i(s) B_j(t)`.
 struct Cell {
-    uv: Option<Extent2d>,
-    feet: [Point2; 4],
+    uv: Extent2d,
+    net: [Point2; NODES * NODES],
 }
 
 impl Cell {
-    /// The box of the feet, which holds the bilinear map's image.
+    /// The box of the control points, which holds the map's image.
     fn image(&self) -> Option<Extent2d> {
-        let xs = self.feet.map(|p| p.x);
-        let ys = self.feet.map(|p| p.y);
-        let lo = |v: [f64; 4]| v.into_iter().fold(f64::INFINITY, f64::min);
-        let hi = |v: [f64; 4]| v.into_iter().fold(f64::NEG_INFINITY, f64::max);
-        Extent2d::from_bounds(lo(xs), lo(ys), hi(xs), hi(ys))
+        let lo = |f: fn(&Point2) -> f64| self.net.iter().map(f).fold(f64::INFINITY, f64::min);
+        let hi = |f: fn(&Point2) -> f64| self.net.iter().map(f).fold(f64::NEG_INFINITY, f64::max);
+        Extent2d::from_bounds(lo(|p| p.x), lo(|p| p.y), hi(|p| p.x), hi(|p| p.y))
     }
 
-    /// The way the map turns (the sign of its Jacobian, the same at all four corners) and
-    /// whether the normals' cones over the cell and over the image agree (`true`) or are
-    /// reversed (`false`); `None` where either is not proved.
-    fn sense(&self, a: &Surface, b: &Surface) -> Option<(bool, bool)> {
-        let [p00, p01, p10, p11] = self.feet;
-        // The Jacobian's determinant at each corner: `(d/ds, d/dt)` there.
-        let dets = [
-            (p10 - p00).cross(p01 - p00),
-            (p10 - p00).cross(p11 - p10),
-            (p11 - p01).cross(p01 - p00),
-            (p11 - p01).cross(p11 - p10),
-        ];
-        let size = self.image()?.max_dimension();
-        let least = 1e-9 * size * size;
-        let turn = dets.iter().all(|&d| d > least);
-        if !turn && !dets.iter().all(|&d| d < -least) {
-            return None;
-        }
-        let (na, ha) = a.normal_cone_over(self.uv?)?;
+    /// Whether the normals' cones over the cell and over the image agree (`true`) or are
+    /// reversed (`false`); `None` where neither is proved.
+    fn sense(&self, a: &Surface, b: &Surface) -> Option<bool> {
+        let (na, ha) = a.normal_cone_over(self.uv)?;
         let (nb, hb) = b.normal_cone_over(self.image()?)?;
         let (na, nb) = (na.normalized()?, nb.normalized()?);
         let cos = na.as_vec().dot(nb.as_vec());
@@ -225,18 +266,78 @@ impl Cell {
         }
         let angle = fmath::acos(cos.clamp(-1.0, 1.0));
         if angle < room {
-            Some((turn, true))
+            Some(true)
         } else if std::f64::consts::PI - angle < room {
-            Some((turn, false))
+            Some(false)
         } else {
             None
         }
     }
 }
 
-/// A bound over the cell of the distance from `B(M(s, t))` to `A` (module docs): the
-/// smaller of `|A - B o M|` and its normal part plus the second-order step to the foot;
-/// `None` where a net cannot be read or a weight or the normal is not proved positive.
+/// The check that the cells' maps are together one-to-one over the piece (module docs): `L`,
+/// the inverse of the mean derivative over the piece, its parameters taken from 0 to 1.
+struct Steady {
+    /// The piece's size.
+    size: [f64; 2],
+    /// `L`'s rows.
+    l: [[f64; 2]; 2],
+}
+
+impl Steady {
+    fn of(piece: &Extent2d, grid: &Grid) -> Option<Self> {
+        let [p00, p01, p10, p11] = grid.corners()?;
+        let du = ((p10 - p00) + (p11 - p01)) * 0.5;
+        let dv = ((p01 - p00) + (p11 - p10)) * 0.5;
+        let det = du.cross(dv);
+        let l = [[dv.y / det, -dv.x / det], [-du.y / det, du.x / det]];
+        l.iter().flatten().all(|x| x.is_finite()).then_some(Self {
+            size: [piece.x_length(), piece.y_length()],
+            l,
+        })
+    }
+
+    /// Whether the symmetric part of `L DM` is positive definite over `cell`: with `P = L M`,
+    /// `4 min(P1_s) min(P2_t) > (max |P1_t| + max |P2_s|)^2`, each by the coefficients of the
+    /// derivative.
+    fn holds(&self, cell: &Cell) -> bool {
+        let [p1, p2] = self.l.map(|[x, y]| cell.net.map(|p| x * p.x + y * p.y));
+        // The rounding of a coefficient of `P`, twice over in a difference of two.
+        let err = |[x, y]: [f64; 2]| {
+            let most =
+                |f: fn(&Point2) -> f64| cell.net.iter().map(|p| f(p).abs()).fold(0.0, f64::max);
+            up(2.0 * gamma(8) * (x.abs() * most(|p| p.x) + y.abs() * most(|p| p.y)))
+        };
+        let [e1, e2] = self.l.map(err);
+        let degree = 3.0;
+        let along = [
+            degree * self.size[0] / cell.uv.x_length(),
+            degree * self.size[1] / cell.uv.y_length(),
+        ];
+        // The least and the largest size of a derivative's coefficients, outward.
+        let range = |c: &[f64; NODES * NODES], axis: usize, err: f64| -> [f64; 2] {
+            let step = if axis == 0 { NODES } else { 1 };
+            let (mut lo, mut hi) = (f64::INFINITY, 0.0_f64);
+            for (k, (x, y)) in c.iter().zip(c.iter().skip(step)).enumerate() {
+                if axis == 1 && k % NODES == NODES - 1 {
+                    continue;
+                }
+                lo = lo.min(y - x);
+                hi = hi.max((y - x).abs());
+            }
+            [
+                (lo - err) * along[axis] * (1.0 - gamma(8)),
+                up((hi + err) * along[axis] * (1.0 + gamma(8))),
+            ]
+        };
+        let ([a, _], [d, _]) = (range(&p1, 0, e1), range(&p2, 1, e2));
+        let cross = up(range(&p1, 1, e1)[1] + range(&p2, 0, e2)[1]);
+        a > 0.0 && d > 0.0 && 4.0 * a * d * (1.0 - gamma(8)) > up(cross * cross)
+    }
+}
+
+/// A bound over the cell of `|A - B o M|` (module docs); `None` where a net cannot be read or a
+/// weight is not proved positive.
 fn gap(
     a: &Surface,
     b: &Surface,
@@ -244,8 +345,7 @@ fn gap(
     knots_b: &[&[f64]; 2],
     dom: &Extent2d,
 ) -> Option<f64> {
-    let na = Net::of(a, cell.uv.as_ref()?)?;
-    let frame = Frame::of(&na);
+    let na = Net::of(a, &cell.uv)?;
     let image = cell.image()?;
     let spans = |lo: f64, hi: f64, knots: &[f64], dlo: f64, dhi: f64| -> Vec<(f64, f64)> {
         let mut k: Vec<f64> = knots
@@ -284,159 +384,36 @@ fn gap(
             let span = Extent2d::from_bounds(u0, v0, u1, v1)?;
             let nb = Net::of(b, &span)?;
             let local = |f: fn(&Point2) -> f64, lo: f64, len: f64| {
-                bilinear(cell.feet.map(|p| (f(&p) - lo) / len))
+                bicubic(cell.net.map(|p| (f(&p) - lo) / len))
             };
             let lu = local(|p| p.x, u0, u1 - u0)?;
             let lv = local(|p| p.y, v0, v1 - v0)?;
-            most = most.max(apart(&na, &nb, frame.as_ref(), &lu, &lv)?);
+            most = most.max(apart(&na, &nb, &lu, &lv)?);
         }
     }
     Some(most)
 }
 
-/// The first patch's net over a cell as the normal bound reads it ([`apart`]), all on the
-/// cell's unit square: `N_s = H_s W - H W_s` and `N_t` (`W^2` times the derivatives),
-/// `N = N_s x N_t` (`W^4` times the normal `A_s x A_t`) with `least`, a lower bound of `|N|`
-/// (its part along its own direction at the middle), and the weight's bounds.
-struct Frame {
-    n: Bounded3,
-    least: f64,
-    ns: Bounded3,
-    nt: Bounded3,
-    w: Bounded,
-    ws: Bounded,
-    wt: Bounded,
-}
-
-impl Frame {
-    fn of(net: &Net) -> Option<Self> {
-        let [hx, hy, hz] = net.h.clone().map(Bounded::exact);
-        let h = Poly3::new(hx, hy, hz);
-        let w = Bounded::exact(net.w.clone());
-        let (ws, wt) = (w.deriv_u(), w.deriv_v());
-        let ns = h
-            .deriv_u()
-            .mul_each(&w)
-            .ok()?
-            .sub(&h.mul_each(&ws).ok()?)
-            .ok()?;
-        let nt = h
-            .deriv_v()
-            .mul_each(&w)
-            .ok()?
-            .sub(&h.mul_each(&wt).ok()?)
-            .ok()?;
-        let n = ns.cross(&nt).ok()?;
-        let mid = n.clone().unbounded().eval(0.5, 0.5);
-        let d = mid.normalized()?.as_vec();
-        let along =
-            n.x.scale(d.x)
-                .add(&n.y.scale(d.y))
-                .ok()?
-                .add(&n.z.scale(d.z))
-                .ok()?;
-        // `d` is a unit vector to within its rounding: `|N| >= N . d / |d|`.
-        let least = least(&along) / (1.0 + gamma(6));
-        (least > 0.0).then_some(Self {
-            n,
-            least,
-            ns,
-            nt,
-            w,
-            ws,
-            wt,
-        })
-    }
-
-    /// A lower bound of the least singular value of `A`'s Jacobian over the cell:
-    /// `|A_s x A_t| / sqrt(|A_s|^2 + |A_t|^2)`.
-    fn speed(&self) -> Option<f64> {
-        let (lw, hw) = (least(&self.w), most(&self.w));
-        if lw.is_nan() || lw <= 0.0 {
-            return None;
-        }
-        let cross = self.least / (up(hw * hw) * up(hw * hw) * (1.0 + gamma(2)));
-        let (s, t) = (
-            up(up(norm(&self.ns, 0.0) / lw) / lw),
-            up(up(norm(&self.nt, 0.0) / lw) / lw),
-        );
-        let out = cross / up(up(up(s * s) + up(t * t)).sqrt() * (1.0 + gamma(6)));
-        (out.is_finite() && out > 0.0).then_some(out)
-    }
-
-    /// A bound of `A`'s second derivatives over the cell grown by `m` on every side (the
-    /// span's own polynomial there): `A_ss = (N_s,s W - 2 N_s W_s) / W^3`, and so on.
-    fn bend(&self, m: f64) -> Option<f64> {
-        let low = least(&self.w);
-        let fall = up(m * up(reach(&self.ws, m) + reach(&self.wt, m)));
-        let lw = low - fall - gamma(2) * low;
-        if lw.is_nan() || lw <= 0.0 {
-            return None;
-        }
-        let second = |d: &Bounded3, n: &Bounded3, dw: &Bounded| -> Option<f64> {
-            let num = d
-                .mul_each(&self.w)
-                .ok()?
-                .sub(&n.mul_each(&dw.scale(2.0)).ok()?)
-                .ok()?;
-            Some(norm(&num, m))
-        };
-        let most = [
-            second(&self.ns.deriv_u(), &self.ns, &self.ws)?,
-            second(&self.ns.deriv_v(), &self.ns, &self.wt)?,
-            second(&self.nt.deriv_v(), &self.nt, &self.wt)?,
-        ]
-        .into_iter()
-        .fold(0.0_f64, f64::max);
-        let out = up(most / (lw * lw * lw * (1.0 - gamma(4))));
-        out.is_finite().then_some(out)
-    }
-}
-
-/// The least coefficient of `x` less its error: a lower bound of it over the square.
-fn least(x: &Bounded) -> f64 {
-    let c = x.f.min_coefficient();
-    c - x.err - gamma(2) * c.abs()
-}
-
-/// The largest coefficient of `x` plus its error.
-fn most(x: &Bounded) -> f64 {
-    up(x.f.max_coefficient() + x.err)
-}
-
-/// How much the square grown by `m` on every side can raise a polynomial's largest
-/// coefficient: `sum |B_i(t)| = (|1 - t| + |t|)^n <= (1 + 2m)^n` there, per parameter.
-fn grown(f: &Bernstein2, m: f64) -> f64 {
-    let (p, q) = f.degrees();
-    let k = i32::try_from(p + q).unwrap_or(i32::MAX);
-    up(fmath::powi(up(1.0 + 2.0 * m), k) * (1.0 + gamma(p + q + 1)))
-}
-
-/// A bound of `|x|` over the square grown by `m` on every side.
-fn reach(x: &Bounded, m: f64) -> f64 {
-    up(up(x.f.max_abs_coefficient() + x.err) * grown(&x.f, m))
-}
-
-/// A bound of the length of `v` over the square grown by `m`.
-fn norm(v: &Bounded3, m: f64) -> f64 {
-    let (x, y, z) = (reach(&v.x, m), reach(&v.y, m), reach(&v.z, m));
-    up(up(up(up(x * x) + up(y * y)) + up(z * z)).sqrt() * (1.0 + gamma(1)))
-}
-
-/// The bilinear polynomial with corner values `c` (Bernstein order), each within its own
-/// rounding of the exact one.
-fn bilinear(c: [f64; 4]) -> Option<Bounded> {
+/// The bicubic with coefficients `c`, each within its own rounding of the exact one.
+fn bicubic(c: [f64; NODES * NODES]) -> Option<Bounded> {
     let size = c.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
-    let f = Bernstein2::new(1, 1, c.to_vec()).ok()?;
+    let f = Bernstein2::new(NODES - 1, NODES - 1, c.to_vec()).ok()?;
     Some(Bounded {
         f,
         err: up(gamma(3) * size),
     })
 }
 
+/// A bound of the length of `v` over the square.
+fn norm(v: &Poly3<Bounded>) -> f64 {
+    let most = |x: &Bounded| up(x.f.max_abs_coefficient() + x.err);
+    let (x, y, z) = (most(&v.x), most(&v.y), most(&v.z));
+    up(up(up(up(x * x) + up(y * y)) + up(z * z)).sqrt() * (1.0 + gamma(1)))
+}
+
 /// A bound of `|H_a / W_a - H_b(M) / W_b(M)|` over the square, `M = (lu, lv)`, plus `nb`'s
 /// own distance from its patch.
-fn apart(na: &Net, nb: &Net, frame: Option<&Frame>, lu: &Bounded, lv: &Bounded) -> Option<f64> {
+fn apart(na: &Net, nb: &Net, lu: &Bounded, lv: &Bounded) -> Option<f64> {
     let (p, q) = nb.w.degrees();
     let one = Bounded::exact(Bernstein2::constant(1.0));
     let minus = |x: &Bounded| one.sub(x).ok();
@@ -493,30 +470,7 @@ fn apart(na: &Net, nb: &Net, frame: Option<&Frame>, lu: &Bounded, lv: &Bounded) 
     let diff = Poly3::new(dx, dy, dz);
     let low = la * lb * (1.0 - gamma(4));
     let deltas = up(na.delta + nb.delta);
-    // `|A - B o M|` over the cell.
-    let full = up(norm(&diff, 0.0) / low);
-    if !full.is_finite() {
-        return None;
-    }
-    // Its part along `A`'s normal at the same point, `|E . N| / |N|`, and the step to the
-    // foot: `B(M(x))`'s tangential part `E_t` is reached by `A(x + dx)`, `J dx = E_t`, with
-    // `|dx| <= |E| / sigma` and a remainder of at most `bend |dx|^2` (Taylor, the cell grown
-    // by `|dx|`). Where it cannot be read, the whole distance stands.
-    let normal = (|| {
-        let frame = frame?;
-        let dot = diff.dot(&frame.n).ok()?;
-        let along =
-            up(up(dot.f.max_abs_coefficient() + dot.err) / (low * frame.least * (1.0 - gamma(4))));
-        let step = up(full / frame.speed()?);
-        if step > 0.5 {
-            return None;
-        }
-        let rest = up(frame.bend(step)? * up(step * step));
-        // The foot may lie `step` outside the cell, where `A`'s net is off by that much more.
-        let out = up(up(along + rest) + up(na.delta * up(grown(&na.w, step) - 1.0)));
-        out.is_finite().then_some(out)
-    })();
-    let out = up(normal.map_or(full, |x| x.min(full)) + deltas);
+    let out = up(up(norm(&diff) / low) + deltas);
     out.is_finite().then_some(out)
 }
 

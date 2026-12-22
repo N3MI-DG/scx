@@ -142581,12 +142581,18 @@ asks `same_place::one_place` instead of the shape test: a certified bound of the
 patch to the other over a piece beside the stretch. Other pairs keep the shape test. One decision,
 chosen from the input kinds before any conversion, the same in either order and in Prove and Sample.
 
-- The piece is cut into a grid; each cell pairs its corners with their feet on the other patch by a
-  bilinear map `M`. The bound is the smaller of `|A - B o M|` and its part along `A`'s normal plus
-  Taylor's remainder for the step to the foot, all in rational Bernstein form with the rounding
-  carried outward. The pairing may so drift along the patches at no cost.
+- The piece is cut into a grid; each cell carries a bicubic map `M` through the feet of its 4 x 4
+  even points on the other patch, held inside that patch's extent. The bound is of the whole
+  paired distance `|A - B o M|`, in rational Bernstein form with the rounding carried outward, so
+  it covers both patches both ways up to their sides and knots. (The first version bounded the part
+  along `A`'s normal, which says nothing of a side bowed past the other patch in one plane; review
+  zzVZ.)
+- `M` is one-to-one over the piece by one check of the whole of it: the symmetric part of its
+  derivative, taken against its mean, is positive definite in every cell.
 - The normals' cones must keep one sense over every cell; a cone too wide, or a bound over the
-  limit, halves the grid (to 32 cells a side, each charged to the caller's budget). A grid point
-  whose foot is over the limit ends it at once.
+  limit, halves the grid (to 16 cells a side; every foot and cell charged to the caller's budget and
+  polling its stop). A grid point whose foot is over the limit ends it at once.
+- The proof is of a seed beside the stretch. Away from it a flat piece with a point that stands off
+  the other patch's inside is searched for a crossing, whatever its other points read.
 - Undecided reads as not one place, never as coincident. What is still sampled (the lattice walk,
   the flat pieces' five sites, the rims' ranges) stays under `Owed::CoincidentPatches`.

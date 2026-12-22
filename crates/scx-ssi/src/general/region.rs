@@ -165,11 +165,13 @@ impl<'s> Region<'s> {
     /// Whether `pair`'s flat pieces are one place, or only neighbours, by the points of each read
     /// against the other: one of them is on the other piece with its normal, or none has a foot
     /// inside that piece. Flat pieces that are one place in part, and stay so to the patches'
-    /// sides ([`Self::is_bounded`]), do not cross as well.
+    /// sides ([`Self::is_bounded`]), do not cross as well. A point whose foot is inside the other
+    /// piece and farther than the zone says they part there, whatever the other points read, and
+    /// the pair is searched for a crossing (sampled: the points owe `Owed::CoincidentPatches`).
     pub(super) fn is_shared(&self, pair: &PiecePair) -> bool {
         let [a, b] = self.s;
         let [ea, eb] = self.e;
-        let mut apart = false;
+        let (mut apart, mut together) = (false, false);
         for (s, p, t, te, q) in [(a, &pair.a, b, eb, &pair.b), (b, &pair.b, a, ea, &pair.a)] {
             for [x, y] in READ_AT {
                 let uv = Point2::new(p.uv.x_interval().evaluate(x), p.uv.y_interval().evaluate(y));
@@ -182,15 +184,15 @@ impl<'s> Region<'s> {
                     continue;
                 }
                 apart = true;
-                if (t.point(f.uv) - at).length() <= self.tol
-                    && let (Some(n), Some(m)) = (normal(s, uv), normal(t, f.uv))
-                    && are_parallel(n, m)
-                {
-                    return true;
+                if (t.point(f.uv) - at).length() > self.tol {
+                    return false;
                 }
+                together |= normal(s, uv)
+                    .zip(normal(t, f.uv))
+                    .is_some_and(|(n, m)| are_parallel(n, m));
             }
         }
-        !apart
+        together || !apart
     }
 }
 
@@ -282,10 +284,20 @@ fn shared_at(
     let same = if own {
         // Row PF4990, scx's own design: one certified decision, chosen from the kinds as
         // given, over the piece beside the stretch that lies on both patches.
-        let Some(piece) = beside_stretch(this, this_e, side, here, there, &feet) else {
+        let Some(piece) = beside_stretch(this, this_e, side, here, there, &feet, budget, stop)?
+        else {
             return Ok(None);
         };
-        same_place::one_place([this, other], &piece, there, tol, &feet, budget, stop)?
+        same_place::one_place(
+            [this, other],
+            &piece,
+            other_e,
+            there,
+            tol,
+            &feet,
+            budget,
+            stop,
+        )?
     } else {
         one_shape(s, uv, tol, angle)
     };
@@ -328,7 +340,13 @@ fn same_side(
 /// The piece of `this` beside its side `side` at `here` that is asked: a step of its lattice
 /// ([`Lattice`]) inward and a step each way along the side, inside `e`, drawn in towards
 /// `here` by halves while a corner has no foot inside `other` (where `other` ends first, its
-/// side supplies the end). `None` where none is left.
+/// side supplies the end). `None` where none is left. The proof over it is of a seed of the
+/// region, not of the region ([`Region::is_bounded`] samples the rest).
+///
+/// # Errors
+///
+/// [`Cut::End`] when `budget` runs out or `stop` is set.
+#[allow(clippy::too_many_arguments)] // the pair, the stretch's middle and the limits
 fn beside_stretch(
     this: &Surface,
     e: &Extent2d,
@@ -336,8 +354,12 @@ fn beside_stretch(
     here: Point2,
     there: Point2,
     feet: &dyn Fn(Point2, Point2) -> Option<Point2>,
-) -> Option<Extent2d> {
-    let grid = Lattice::of(this, e)?;
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Extent2d>, Cut> {
+    let Some(grid) = Lattice::of(this, e) else {
+        return Ok(None);
+    };
     let [m, n] = grid.n;
     #[allow(clippy::cast_precision_loss)] // a few hundred steps
     let (du, dv) = (e.x_length() / m as f64, e.y_length() / n as f64);
@@ -347,7 +369,10 @@ fn beside_stretch(
         Side::VLow => ([here.x - du, here.x + du], [e.y_min(), e.y_min() + dv]),
         Side::VHigh => ([here.x - du, here.x + du], [e.y_max() - dv, e.y_max()]),
     };
-    let mut piece = Extent2d::from_bounds(u[0], v[0], u[1], v[1])?.intersect(*e)?;
+    let whole = Extent2d::from_bounds(u[0], v[0], u[1], v[1]).and_then(|p| p.intersect(*e));
+    let Some(mut piece) = whole else {
+        return Ok(None);
+    };
     // Halving: each corner moves half way to `here` (a fixed number of halvings, to a piece
     // a millionth of the lattice step).
     for _ in 0..HALVINGS {
@@ -357,18 +382,29 @@ fn beside_stretch(
             Point2::new(piece.x_max(), piece.y_min()),
             Point2::new(piece.x_max(), piece.y_max()),
         ];
-        if corners.iter().all(|&c| feet(c, there).is_some()) {
-            return Some(piece);
+        let mut inside = true;
+        for c in corners {
+            same_place::pay(budget, stop)?;
+            inside = feet(c, there).is_some();
+            if !inside {
+                break;
+            }
+        }
+        if inside {
+            return Ok(Some(piece));
         }
         let half = |x: f64, to: f64| to + 0.5 * (x - to);
-        piece = Extent2d::from_bounds(
+        let Some(next) = Extent2d::from_bounds(
             half(piece.x_min(), here.x),
             half(piece.y_min(), here.y),
             half(piece.x_max(), here.x),
             half(piece.y_max(), here.y),
-        )?;
+        ) else {
+            return Ok(None);
+        };
+        piece = next;
     }
-    None
+    Ok(None)
 }
 
 /// `uv` moved by whole `periods` (each parameter's, where the patch closes across it) to the

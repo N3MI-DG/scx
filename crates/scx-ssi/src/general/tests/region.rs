@@ -10,12 +10,14 @@ use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::units::{Accuracy, Resolution};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::Surface;
 
-use super::super::{SharedRegion, Traced, intersect_sampled};
+use super::super::rims::Cut;
+use super::super::{SharedRegion, Traced, intersect_sampled, same_place};
 use super::{acc, frame, mm};
 use crate::SsiError;
 
@@ -105,7 +107,7 @@ fn arch(f: &Frame, [a, b]: [f64; 2], y: [f64; 2], rise: [f64; 4]) -> Patch {
 }
 
 /// The points given with a region.
-fn beside(t: &Traced) -> &[[scx_num::vector2d::Point2; 2]] {
+fn beside(t: &Traced) -> &[[Point2; 2]] {
     match &t.coincident[..] {
         [SharedRegion::InBothFaces(at)] => at,
         c => panic!("{c:?}"),
@@ -512,8 +514,90 @@ fn a_refit_that_stands_off_its_sheet_shares_nothing() {
         sheet_and_refit(|_, _| 1e-4),
         sheet_and_refit(|i, j| if (i, j) == (3, 1) { 1e-5 } else { 0.0 }),
     ] {
-        for (t, _) in both_orders(&pair).into_iter().flatten() {
-            assert!(t.coincident.is_empty(), "{t:?}");
+        for got in both_orders(&pair) {
+            match got {
+                Ok((t, _)) => assert!(t.coincident.is_empty(), "{t:?}"),
+                // The refit's sides run a hair off the sheet: where the search cannot tell a
+                // touch from a crossing there it says so, at the place. Nothing else may
+                // end it.
+                Err(SsiError::Unresolved { .. }) => {}
+                Err(e) => panic!("{e:?}"),
+            }
         }
     }
+}
+
+/// One plane, no normal distance anywhere: the unit square of `z = 0`, and a piece over it
+/// whose side `v = 0` bows past the square's own between its corners, which lie on it (row
+/// PF4990, the review's example). The bow is a tangential gap only, and its strip is covered
+/// by the square only where it is within the limit: at `1e-7` the piece is one place with the
+/// square, at `1e-4` it is not, and neither is the piece moved `1e-4` along the plane.
+#[test]
+fn a_side_bowed_past_the_other_patch_in_one_plane_is_not_covered() {
+    let unit = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    // Quadratic in u, linear in v; the bow's middle is half its control point's.
+    let patch = |bow: f64, dx: f64| {
+        let mut net = Vec::new();
+        for (x, y) in [(0.0, 0.0), (0.5, -2.0 * bow), (1.0, 0.0)] {
+            net.push([x + dx, y, 0.0]);
+            net.push([x + dx, 1.0, 0.0]);
+        }
+        let n = NurbsSurface::new(
+            KnotVector::new(2, [[0.0; 3], [1.0; 3]].concat()).unwrap(),
+            KnotVector::new(1, [[0.0; 2], [1.0; 2]].concat()).unwrap(),
+            Net::new(3, 2, net).unwrap(),
+            None,
+        )
+        .unwrap();
+        Surface::Nurbs(Arc::new(n))
+    };
+    let square = patch(0.0, 0.0);
+    for (bow, dx, want) in [(1e-7, 0.0, true), (1e-4, 0.0, false), (0.0, 1e-4, false)] {
+        let a = patch(bow, dx);
+        let feet = |p: Point2, _: Point2| {
+            let at = a.point(p);
+            Some(unit.clamp_point(Point2::new(at.x, at.y)))
+        };
+        let got = same_place::one_place(
+            [&a, &square],
+            &unit,
+            &unit,
+            Point2::new(0.0, 0.0),
+            TOL,
+            &feet,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        assert_eq!(got.ok(), Some(want), "bow {bow}, moved {dx}");
+    }
+}
+
+/// The proof is metered from its first foot: a budget of a few units ends it before the grid
+/// is built, and a stop set before it does.
+#[test]
+fn the_proof_of_one_place_is_charged_from_its_first_foot() {
+    let [(a, piece), _] = sheet_and_refit(|_, _| 0.0);
+    let feet = |p: Point2, _: Point2| Some(p);
+    let run = |budget: &mut Budget, stop: &Stop| {
+        same_place::one_place(
+            [&a, &a],
+            &piece,
+            &piece,
+            Point2::new(0.0, 0.0),
+            TOL,
+            &feet,
+            budget,
+            stop,
+        )
+    };
+    assert!(matches!(
+        run(&mut Budget::new(3), &Stop::new()),
+        Err(Cut::End(SsiError::Budget(_)))
+    ));
+    let stop = Stop::new();
+    stop.set();
+    assert!(matches!(
+        run(&mut Budget::unlimited(), &stop),
+        Err(Cut::End(SsiError::Stopped))
+    ));
 }
