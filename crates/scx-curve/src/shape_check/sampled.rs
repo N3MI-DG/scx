@@ -34,6 +34,10 @@
 //! ([`ShapeCheck::limit_start`], row `PF2421`) passes a first piece it does not prove, and a
 //! real tight turn can lie inside it.
 //!
+//! The search has no value at a stop itself, so it misses a straight stop whose limit radius is
+//! below the tolerance; that limit is read enclosed at the end ([`ShapeCheck::tight_stop`], row
+//! `PF6634`).
+//!
 //! Every answer is a sample: a least between guesses that no Brent search reaches is missed.
 //! The edge owes `Owed::SampledCurveMinimum`; a re-run under `Proofs::Prove` proves it.
 
@@ -161,6 +165,24 @@ pub(super) fn tests_12_14(
     } else {
         least(licence, &curve, Least::Radius, sep, budget, stop)?
     };
+    // The objective has no value at a stop, so the search cannot answer there: a straight stop
+    // whose limit radius is proved below the tolerance is read by itself (row `PF6634`).
+    if !radius_clears {
+        for (end, at) in [lo_t, hi_t].into_iter().enumerate() {
+            if tests.stops.get(end) == Some(&true)
+                && check.stops_straight(end)
+                && check.tight_stop(end, tests.radius_tol)
+            {
+                if let Some(v) = fail(ShapeTest::Radius, at, true) {
+                    return Ok(Some(v));
+                }
+                // listed: the pin reports one problem
+                if tests.every {
+                    return Ok(None);
+                }
+            }
+        }
+    }
     // Test 14: the first answer not inside a zero-speed end's stretch. The stretches are read
     // only where an answer is below the tolerance (perf: `grows` is a certified search).
     let mut stretch = [None; 2];
