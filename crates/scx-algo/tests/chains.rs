@@ -451,6 +451,7 @@ fn joints_that_make_no_path_say_why() {
 
 /// The path of `pieces` listed as `list` says, told by the pieces' own numbers: walked the way
 /// piece 0 runs, from it where the path closes.
+#[allow(clippy::indexing_slicing)]
 fn told(
     pieces: &[Piece],
     list: &[usize],
@@ -478,6 +479,7 @@ fn told(
 }
 
 /// Asserts every order of `pieces` gives one answer, and returns it.
+#[allow(clippy::indexing_slicing)]
 fn one_answer(pieces: &[Piece], reach: f64) -> Result<Vec<(usize, bool)>, NotOnePath> {
     let lists = orders(pieces.len());
     let first = told(pieces, &lists[0], reach);
