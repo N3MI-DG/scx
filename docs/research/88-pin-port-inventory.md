@@ -144326,8 +144326,11 @@ The whole check of the hull of two circles ended in 17 s in place and not in 30 
   10.5 chamfer stands 3.1e-6, 3e-7 and 2e-9 off, the 12 one 4.4e-6, 4.6e-7 and 2.1e-7 (the integrator's own last
   change there is 3e-8), and the built net 1.2e-6 and 1.2e-7 mm at most off the exact chords. The volume's asked
   accuracy, 1e-6 to 1e-13, moves no digit.
-- Cost (op only, instructions, against main): Sample 0.5 % more at 0.5 and 8, 1 % at 9.8, 3 % at 10.4, 10 % on
-  the R 8 round at 9; Prove 2 to 5.5 % more. Past the break-out, refused before: 10.5 5.0 G to 10.9 G Sample.
+- Cost (op only, instructions, release, one core, against PF6641 on the same main): R 10, sizes 0.5 and 8: Sample 1.7 and
+  2 % more, Prove 25 and 23 %; 9.8: 4 and 14 %; 10.4: 12 and 11 %; R 8 at 9: 4 and 12 %. Past the break-out, refused before:
+  10.5 7.5 G to 14.0 G Sample, 6.9 G to 14.8 G Prove. Nearly all of it is `wedge::keeps_side`, 1.3 G under Prove at 8, in the
+  control hull of a charted curve (`OnChart::hull_local`, row PF6293). On a main before that row the same proof's whole cost was
+  2 to 5.4 % of Prove; the change was not bisected.
 - Truths: a second section integrator, given with the pin's refusals in docs/12
   `rim-chamfer-past-the-wall-foot-refused`.
 - Not built: d 10 exactly (PF5548), the NURBS twin past the break-out, and R 8 where the foot crosses the round's
