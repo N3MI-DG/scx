@@ -145998,6 +145998,10 @@ sampled: none. retries: none. slow-downs: two or more rational comparisons on a 
   the axis (the pin sweeps the same arc as a B-spline of revolution). The end on the axis is the revolution's pole: the
   wall has no rail there, but a collapsed edge at the vertex, a line in `u` in its pcurve (`Build::general_wall`), as the
   revolve writes its spindle arcs. One rule for every arc whose circle crosses the axis; nothing is split by angle.
+- An end up to the zone past the axis counts as on it. The arc then stops where its circle meets the axis
+  (`stopped_at_axis`), and its walls, rims and caps are read from the shorter arc; run on, its wall would have a pole
+  inside it and its radius turned about beyond. The part left out must lie within the zone of the end. On a steep arc it
+  need not (tip 8e-6 past the axis, the circle meeting it 8e-5 away): refused `TightArc`, naming the reach.
 - Still refused: a vertex turning in place farther than the zone from the axis on such a circle (`TightArc`, PF3346), an
   arc in a section that is not rigid (`SpindleTorus`).
 - A wall snapped to the horn torus (`Snaps`) is snapped only where its circle passes the axis by at most the zone.

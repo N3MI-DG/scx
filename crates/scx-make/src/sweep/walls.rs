@@ -1463,6 +1463,26 @@ impl Plan {
             zone,
         )?;
 
+        // An arc that runs past an arc piece's axis to an end turning in place there stops at
+        // the axis (PF6370), before its walls, rims and caps are read from it.
+        let given = loops
+            .first()
+            .map_or_else(Vec::new, |lp| lp.segments.clone());
+        let m = given.len().max(1);
+        for (p, (&run, &(place, _))) in runs.iter().zip(&rigid).enumerate() {
+            let axis = on_axis.get(p).map_or(&[][..], Vec::as_slice);
+            let Some(lp) = loops.first_mut().filter(|_| !oblique) else {
+                continue;
+            };
+            for (i, (s, given)) in lp.segments.iter_mut().zip(&given).enumerate() {
+                let ends = [i, i + 1].map(|j| axis.get(j % m) == Some(&true));
+                if [i, i + 1].iter().any(|&j| snaps.contains(&(p, j % m))) {
+                    continue;
+                }
+                *s = stopped_at_axis((p, run), &place, (s, given), ends, zone)?;
+            }
+        }
+
         // Every wall's surface.
         let mut surfaces = Vec::with_capacity(n);
         let mut removed = BTreeMap::new();
@@ -1624,6 +1644,86 @@ pub(super) fn rail_width(run: Run, a: Point3) -> Option<Bounded> {
         bound: gamma(20) * value
             + 32.0 * gamma(32) * ((centre - Point3::ORIGIN).length() + r)
             + UNDERFLOW_ROOT,
+    })
+}
+
+/// The arc `s` with each of its `ends` that turns in place past piece `p`'s axis drawn back to
+/// where its circle meets the axis (PF6370). Past it the arc's revolution would have a pole
+/// inside its wall and run on beyond it with its radius turned about. An end counts as on the
+/// axis while it is within the zone of it square to it, but along a steep arc the circle may
+/// meet the axis far from there: the part drawn off fits the vertex's allowance only while that
+/// place is within the zone of the end as `given`. The arc is monotone in its distance from the
+/// axis over so short a part (its circle passes the axis by more than the zone), so the part
+/// stays as near. A circle on the axis or passing it by at most the zone is a sphere's or a horn
+/// torus's ([`wall`]) and is left as it is.
+///
+/// # Errors
+///
+/// [`Refusal::TightArc`] where the circle meets the axis farther than the zone from the end:
+/// the profile's piece past the axis is resolved.
+fn stopped_at_axis(
+    (p, run): (usize, Run),
+    place: &Place,
+    (s, given): (&Segment, &Segment),
+    ends: [bool; 2],
+    zone: f64,
+) -> Result<Segment, MakeError> {
+    let (Run::Arc { foot, axis, u, .. }, Segment::Arc { centre, .. }, Some(g)) = (run, *s, arc2(s))
+    else {
+        return Ok(*s);
+    };
+    // distances from the axis (positive on the path's side) and heights along it
+    let rh = |q: Point2| {
+        let w = place.point(q) - foot;
+        (w.dot(u), w.dot(axis))
+    };
+    let (cr, ch) = rh(centre);
+    if cr.abs() <= zone || g.radius - cr.abs() <= zone {
+        return Ok(*s);
+    }
+    let half = ((g.radius - cr) * (g.radius + cr)).sqrt();
+    let [(ux, uy), (ax, ay)] = [place.coords(u), place.coords(axis)];
+    let drawn_back = |q: Point2, given: Point2| {
+        let (r, h) = rh(q);
+        let magnitudes = (place.point(q) - Point3::ORIGIN).length()
+            + (foot - Point3::ORIGIN).length()
+            + g.radius;
+        if !keeps_off_axis(-r, magnitudes) {
+            return Ok(q);
+        }
+        let up = if h < ch { -half } else { half };
+        let on = Point2::new(centre.x - cr * ux + up * ax, centre.y - cr * uy + up * ay);
+        if on.distance(given) > zone {
+            let radius = rh(Point2::ORIGIN).0;
+            return Err(MakeError::Refused(Refusal::TightArc {
+                piece: p,
+                radius,
+                reach: radius - rh(given).0,
+            }));
+        }
+        Ok(on)
+    };
+    let Segment::Arc {
+        centre,
+        mut start,
+        mut end,
+        sense,
+    } = *s
+    else {
+        return Ok(*s);
+    };
+    let [first, last] = ends;
+    if first {
+        start = drawn_back(start, given.start())?;
+    }
+    if last {
+        end = drawn_back(end, given.end())?;
+    }
+    Ok(Segment::Arc {
+        centre,
+        start,
+        end,
+        sense,
     })
 }
 

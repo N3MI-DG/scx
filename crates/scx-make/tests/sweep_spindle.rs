@@ -11,7 +11,7 @@ use core::f64::consts::{FRAC_PI_2, FRAC_PI_6, PI};
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Scope};
-use scx_make::{Path, PathFrame, Piece, Shape, sweep};
+use scx_make::{MakeError, Path, PathFrame, Piece, Refusal, Shape, sweep};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -56,6 +56,11 @@ fn swept(outer: Vec<Segment>, doc: Document) -> Brep {
 
 /// [`swept`], `angle` round.
 fn turned(outer: Vec<Segment>, angle: f64, doc: Document) -> Brep {
+    try_turned(outer, angle, doc).unwrap()
+}
+
+/// [`turned`], or why it is refused.
+fn try_turned(outer: Vec<Segment>, angle: f64, doc: Document) -> Result<Brep, MakeError> {
     let region = Region::new(outer, Vec::new(), doc.resolution()).unwrap();
     let path = Path::new(
         &[Piece::Arc {
@@ -75,8 +80,7 @@ fn turned(outer: Vec<Segment>, angle: f64, doc: Document) -> Brep {
         &PathFrame::Shaped(Shape::PLAIN),
         &mut PlainCx::new().cx(&doc),
     )
-    .unwrap()
-    .body
+    .map(|made| made.body)
 }
 
 /// Checked clean as a solid, one procedural face (the arc's wall) of 6 and its volume `want`.
@@ -89,8 +93,8 @@ fn assert_faces(b: &Brep, doc: Document, counts: [usize; 2], want: f64) {
     assert_faces_open_at(b, doc, counts, want, None);
 }
 
-/// [`assert_faces`]; with `pole`, the check may leave open the touch, at that vertex, of the
-/// two walls pointed there, and of no other pair (row PF6800).
+/// [`assert_faces`]; with `pole`, the check may leave open, once, the touch at that vertex
+/// of the two walls pointed there, and of no other pair (row PF6800).
 fn assert_faces_open_at(
     b: &Brep,
     doc: Document,
@@ -116,7 +120,7 @@ fn assert_faces_open_at(
         _ => false,
     };
     assert!(
-        found.list.is_empty() && found.undecided.iter().all(open),
+        found.list.is_empty() && found.undecided.len() <= 1 && found.undecided.iter().all(open),
         "{pointed:?}: {found:?}"
     );
     assert_eq!(found.class, Class::Solid);
@@ -136,7 +140,7 @@ fn assert_faces_open_at(
     )
     .unwrap();
     assert!(
-        (m.volume - want).abs() <= 1e-9 * want,
+        (m.volume - want).abs() <= (1e-9 * want).min(1e-6),
         "volume {} vs {want}",
         m.volume
     );
@@ -275,4 +279,72 @@ fn a_spindle_arc_ending_on_the_axis_sweeps_to_its_pole() {
             assert_faces_open_at(&b, doc, [faces, walls], want, at);
         }
     }
+}
+
+/// A lens whose tip lies `a` off the axis, a part of the zone (PF6370, t2's review), either way:
+/// it builds the same body. Past the axis (`a < 0`) its two arcs stop at the axis, so neither
+/// wall has a pole inside itself. The part left out is within the zone of the tip while the arcs
+/// are flat there; on steep ones (centres 1.8 off the lens's middle, not 43.2) the circles meet
+/// the axis `sqrt(1.8^2 + 36 |a| - a^2) - 1.8` = 8e-5 from the tip at `a` = -8e-6, a resolved
+/// piece past the axis: refused, the reach named.
+#[test]
+fn an_arc_ending_a_hair_past_the_axis_stops_at_it() {
+    let doc = Document::default();
+    let zone = 1e-5;
+    let lens = |c: f64, a: f64| {
+        let (tip, far) = (q(a - PATH_R, 0.0), q(a + PATH_R, 0.0));
+        vec![
+            Segment::arc(q(a, c), tip, far, Sense::Forward),
+            Segment::arc(q(a, -c), far, tip, Sense::Forward),
+        ]
+    };
+    for (c, a) in [
+        (43.2, -0.8 * zone),
+        (43.2, -0.4 * zone),
+        (43.2, 0.4 * zone),
+        (43.2, 0.8 * zone),
+        (1.8, -8e-7),
+        (1.8, 0.0),
+        (1.8, 8e-6),
+    ] {
+        let outer = lens(c, a);
+        let b = turned(outer.clone(), FRAC_PI_2, doc);
+        let pole = b
+            .vertices()
+            .map(scx_brep::Vertex::point)
+            .find(|p| fmath::hypot(p.x, p.y) < 1e-6);
+        assert!(pole.is_some(), "{c} {a}: no vertex on the axis");
+        let want = FRAC_PI_2 * moment_of(&outer);
+        assert_faces_open_at(&b, doc, [4, 2], want, pole);
+        // every rim's distance from the axis at its end by the pole: none past it
+        let pole = pole.unwrap();
+        let mut ends = 0;
+        for e in b.edges() {
+            let scx_brep::EdgeShape::Curve {
+                curve, interval, ..
+            } = e.shape()
+            else {
+                continue;
+            };
+            for t in [interval.min(), interval.max()] {
+                let p = curve.point(t);
+                if p.distance(pole) < 1e-4 {
+                    ends += 1;
+                    let off = fmath::hypot(p.x, p.y);
+                    assert!((off - a.max(0.0)).abs() < 1e-12, "{c} {a}: {off}");
+                    assert!(p.distance(pole) <= zone, "{c} {a}: {p:?}");
+                }
+            }
+        }
+        assert_eq!(ends, 4, "{c} {a}");
+    }
+    let e = try_turned(lens(1.8, -8e-6), FRAC_PI_2, doc).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            MakeError::Refused(Refusal::TightArc { reach, .. })
+                if (reach - PATH_R - 8e-6).abs() < 1e-12
+        ),
+        "{e:?}"
+    );
 }
