@@ -1196,8 +1196,13 @@ fn a_foot_round_under_a_low_box_s_top_keeps_the_insert_s_body() {
 /// `|y| < 4` under the roof `roof`, its points from y = 4 down to y = -4: the body, and it
 /// with the foot rounded 1 (built, Full clean).
 fn roofed(roof: &[[f64; 2]], proofs: Proofs) -> Result<(Brep, Brep), InsertError> {
+    roofed_from(4.0, roof, proofs)
+}
+
+/// [`roofed`] on the bottom `|y| < half`, 1 under the foot's corners at `|y|` = 4.
+fn roofed_from(half: f64, roof: &[[f64; 2]], proofs: Proofs) -> Result<(Brep, Brep), InsertError> {
     let bottom = (R * R - 17.0_f64).sqrt() - 1.0;
-    let pts: Vec<Point2> = [[-4.0, bottom], [4.0, bottom]]
+    let pts: Vec<Point2> = [[-half, bottom], [half, bottom]]
         .iter()
         .chain(roof)
         .map(|p| Point2::new(p[0], p[1]))
@@ -1324,5 +1329,42 @@ fn a_foot_round_over_a_valley_roof_is_refused() {
         let made = roofed(&[[4.0, 10.7], [0.0, 10.5], [-4.0, 10.7]], proofs)
             .map(|(body, out)| vol(&out) - vol(&body));
         assert!(made.is_err(), "{proofs:?}: added {made:?}");
+    }
+}
+
+/// The 2 x 8 box flared at 45 degrees along y (its foot's corners at |y| = 4 as before) under a
+/// roof at 10.5, and the same with the roof stepped down to 9.7 beyond y = 4.4. The long sides'
+/// rails run on past the arcs' ends, up to the leaning edges ((4.65, 9.76) on the side), where the
+/// round turns: over the step's rim, all of which lies past the end ray (y / z = 0.439). So the
+/// step's round is the flat roof's less what of it stands over the step, or refused.
+fn flared_step(proofs: Proofs) -> (Result<f64, InsertError>, Result<f64, InsertError>) {
+    let foot = (R * R - 17.0_f64).sqrt();
+    let side = |z: f64| 4.0 + z - foot;
+    let end = side(10.5);
+    let flat = roofed_from(3.0, &[[end, 10.5], [-end, 10.5]], proofs);
+    let step = [[side(9.7), 9.7], [4.4, 9.7], [4.4, 10.5], [-end, 10.5]];
+    let stepped = roofed_from(3.0, &step, proofs).map(|(body, out)| vol(&out) - vol(&body));
+    let truth = flat.map(|(body, out)| {
+        // over the step: |x| < 4, 4.4 < y < 9, 9.7 < z < 13
+        let over = |b: &Brep| {
+            with_cx(proofs, |cx| {
+                let f = Frame::new(Point3::new(-4.0, 4.4, 9.7), Vec3::Z, Vec3::X).unwrap();
+                let tool = block(&f, [mm(8.0), mm(4.6), mm(3.3)], cx).unwrap().body;
+                vol(&boolean(b, &tool, BooleanOp::Intersect, cx).unwrap().body)
+            })
+        };
+        (vol(&out) - vol(&body)) - (over(&out) - over(&body))
+    });
+    (stepped, truth)
+}
+
+#[test]
+fn a_mitred_round_past_a_flared_box_s_end_ray_is_not_built_over_a_step() {
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let (stepped, truth) = flared_step(proofs);
+        if let Ok(v) = stepped {
+            let truth = truth.unwrap();
+            assert!((v - truth).abs() <= 1e-6, "{proofs:?}: {v} vs {truth}");
+        }
     }
 }
