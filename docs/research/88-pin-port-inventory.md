@@ -142173,16 +142173,21 @@ SolidCraft's `cad_geom::{chain, run}` at 54472e42f5 (both as at the pin 784a8724
   leaves a circle one way round only, so the walk that goes round against it passes the fork by.
 - **Short joints.** A joint no longer than the reach is a point there: its ends count towards no branch, and either may meet
   either neighbour. `Chain::of` tries every way up to six of them go in and takes the one whose gaps sum least; two as close, or
-  more than six, are `Ambiguous`. The pin takes the first listed that is near, so its answer depends on the order. Ends are
+  more than six, are `Ambiguous`. The closest two are kept and compared once all are found, their gaps summed least first, so the
+  sums and the answer are the same to the bit in every order; as close is within 8 roundings of the sum, and the search leaves out only
+  what is past that. The pin takes the first listed that is near, so its answer depends on the order. Ends are
   compared as rounded squares, like the pin's. An end that is not finite is refused.
 - `JointRun::part` asks first whether the piece has a length along the run: on a run shorter than twice the tolerance every
   place is within it of both ends.
 - Same bits otherwise: a probe ran the pin's two files beside these on random runs, joints and curves (200,000,
-  200,000 and 2,000,000), every answer equal to the bit but the branches above.
+  200,000 and 2,000,000), every answer equal to the bit but the branches above; since then a chain's
+  length is its pieces' summed least first, not as listed, and may differ from the pin's in the last bits.
 - Not ported: `even_steps` (one expression).
 - Ledger: the 24 `cad_geom::{chain, run}::*` keys.
 - tests: scx-algo `chains.rs`, scx-weld `joint_run.rs`: every pin test of the two modules, and closed forms for
   `Chain`, `part`, `cut` and `beside`, which the pin does not test.
 - sampled: none. retries: none. slow-downs, `Chain::of` against the pin's `chain` (release, same input, op alone):
   two joints 0.27 us against 0.10, eight 1.36 against 0.45, forty 19 against 6.3; six short joints between two long ones 4.3 us
-  against 0.48 where each is 0.9 of the reach, 36 at 0.3, 315 at 0.15, and at most 7.6 ms where all are much shorter than it.
+  against 0.48 where each is 0.9 of the reach, 36 at 0.3, 315 at 0.15, and at most 7.6 ms where all are much shorter than it
+  (before the two closest ways were kept; not measured since). PF6589: a table over the short pieces used, the last and its sense, best and
+  next way in each, would bound it; long runs are walked by recursion, as deep as they have pieces.

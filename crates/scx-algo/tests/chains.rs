@@ -448,3 +448,96 @@ fn joints_that_make_no_path_say_why() {
     }
     assert_eq!(of(&[one]), Ok(()));
 }
+
+/// The path of `pieces` listed as `list` says, told by the pieces' own numbers: walked the way
+/// piece 0 runs, from it where the path closes.
+fn told(
+    pieces: &[Piece],
+    list: &[usize],
+    reach: f64,
+) -> Result<(Vec<(usize, bool)>, f64), NotOnePath> {
+    let listed: Vec<Piece> = list.iter().map(|&i| pieces[i]).collect();
+    let path = Chain::of(&listed, reach)?;
+    let mut walk: Vec<(usize, bool)> = path
+        .links()
+        .iter()
+        .map(|l| (list[l.step.index], l.step.reversed))
+        .collect();
+    if walk.contains(&(0, true)) {
+        walk.reverse();
+        for w in &mut walk {
+            w.1 = !w.1;
+        }
+    }
+    let [start, end] = path.ends();
+    if start.distance(end) <= reach {
+        let first = walk.iter().position(|w| w.0 == 0).unwrap();
+        walk.rotate_left(first);
+    }
+    Ok((walk, path.length()))
+}
+
+/// Asserts every order of `pieces` gives one answer, and returns it.
+fn one_answer(pieces: &[Piece], reach: f64) -> Result<Vec<(usize, bool)>, NotOnePath> {
+    let lists = orders(pieces.len());
+    let first = told(pieces, &lists[0], reach);
+    for list in &lists {
+        assert_eq!(told(pieces, list, reach), first, "{list:?} of {pieces:?}");
+    }
+    first.map(|(walk, _)| walk)
+}
+
+/// Two short pieces crossing where a long one ends, which fit after it in two ways as closely, to
+/// the last bits: no order of the list may take one of the two for the closer. One of them moved
+/// off by more and more, from less than the sum's rounding to well past it, each order says the
+/// same at every step, a path once the two ways can be told apart.
+#[test]
+fn ways_that_fit_alike_to_rounding_are_one_answer_in_every_order() {
+    let long = piece(p(-10.0, 0.0), p(0.0, 0.0));
+    let first = piece(
+        p(-0.299_999_999_999_994, 0.3),
+        p(0.299_999_999_999_981, -0.300_000_000_000_005),
+    );
+    let second = |off: f64| {
+        piece(
+            p(0.300_000_000_000_007 + off, 0.299_999_999_999_998),
+            p(-0.300_000_000_000_001 + off, -0.300_000_000_000_002),
+        )
+    };
+    let ambiguous = Err(NotOnePath::Ambiguous);
+    assert_eq!(one_answer(&[long, first, second(0.0)], 1.0), ambiguous);
+    let mut told_apart = [0_u32; 2];
+    for k in -60..=60 {
+        let answer = one_answer(&[long, first, second(f64::from(k) * 1e-15)], 1.0);
+        told_apart[usize::from(answer.is_ok())] += 1;
+        assert!(answer.is_ok() || answer == ambiguous, "{k}: {answer:?}");
+    }
+    assert!(told_apart.iter().all(|&n| n > 0), "{told_apart:?}");
+}
+
+/// Four short pieces about the end of a long one, on a coarse grid so that many ways fit alike,
+/// some a few last bits off it: each set has one answer in all of its 120 orders.
+#[test]
+fn a_crowd_of_short_pieces_has_one_answer_in_every_order() {
+    let mut seed = 1_u32;
+    let mut next = |n: u32| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        f64::from((seed >> 16) % n)
+    };
+    let mut paths = 0;
+    for _ in 0..60 {
+        let mut at = || {
+            let mut c = || 0.1 * (next(7) - 3.0) + 1e-16 * next(9);
+            p(c(), c())
+        };
+        let mut pieces = vec![piece(p(-10.0, 0.0), p(0.0, 0.0))];
+        while pieces.len() < 5 {
+            let (a, b) = (at(), at());
+            if a.distance(b) > 0.05 {
+                pieces.push(piece(a, b));
+            }
+        }
+        paths += u32::from(one_answer(&pieces, 1.0).is_ok());
+    }
+    assert!((5..60).contains(&paths), "{paths}");
+}

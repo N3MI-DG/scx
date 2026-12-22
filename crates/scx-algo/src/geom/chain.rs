@@ -330,23 +330,34 @@ const LEAST_SHARE: f64 = 1e-3;
 /// go in is tried.
 pub const MAX_SHORT: usize = 6;
 
-/// The best way found to fit pieces into one path.
+/// A sum that is the same to the last bit in whatever order its terms come: least first.
+fn total(terms: &mut [f64]) -> f64 {
+    terms.sort_by(f64::total_cmp);
+    terms.iter().sum()
+}
+
+/// The way found that fits most closely, and how closely the next one does.
 struct Best {
     path: VecDeque<Step>,
-    /// Its gaps summed, an open path's ends counted as the reach apart.
+    /// Its gaps' [`total`], an open path's ends counted as the reach apart.
     gap: f64,
-    /// Another way fits as closely.
-    tied: bool,
+    /// The next way's, where there is another.
+    next: Option<f64>,
 }
 
 /// Every way pieces fit into one path through the first.
 // perf: the pin takes the first piece that fits. Six pieces much shorter than the reach between two
 // long ones take up to 7.6 ms here and 0.5 us there; six nearly as long as the reach 4.3 us and
 // 0.5 us, and with none short a joint costs about three times the pin's (0.3 us and 0.1 us for two).
+// PF6589: with six short pieces at most, a table of the best and the next way by the short pieces
+// used, the last of them and its sense takes the place of this search. Pieces are not to be merged
+// where their ends are within the reach: that does not carry over from one pair to the next.
 struct Fit<'a> {
     pieces: &'a [Piece],
     reach: f64,
     any_short: bool,
+    /// The gaps of the path being grown.
+    gaps: Vec<f64>,
     best: Option<Best>,
 }
 
@@ -355,19 +366,26 @@ impl Fit<'_> {
         self.pieces.get(step.index).map(|p| step.walked(p.ends))
     }
 
-    /// How far `gap` may be from the best and be as close: the rounding of the sum.
-    fn slack(&self, gap: f64) -> f64 {
+    /// The most a sum of gaps that comes to `gap` may be out by its rounding.
+    fn rounding(&self, gap: f64) -> f64 {
         let n = u32::try_from(self.pieces.len()).map_or(f64::INFINITY, f64::from);
-        8.0 * f64::EPSILON * n * gap
+        f64::EPSILON * n * gap
+    }
+
+    /// Whether a way whose gaps come to `gap` is as close as one of `best`: not past it by more
+    /// than eight times the sum's rounding, the gaps' own counted in.
+    fn as_close(&self, gap: f64, best: f64) -> bool {
+        gap <= best + 8.0 * self.rounding(best)
     }
 
     /// Goes on from `path`, whose gaps come to `gap`, with every piece `left` that meets its end
     /// (`onward`) or, once nothing more is put there, its start.
     fn grow(&mut self, path: &mut VecDeque<Step>, left: &mut Vec<usize>, gap: f64, onward: bool) {
-        if self
-            .best
-            .as_ref()
-            .is_some_and(|b| gap > b.gap + self.slack(b.gap))
+        // No gap is below 0, so what comes of it is no closer. `gap` is summed as the path grows;
+        // less its rounding it is no more than the path's total.
+        let least = gap - self.rounding(gap);
+        if let Some(best) = &self.best
+            && !self.as_close(least, best.gap)
         {
             return;
         }
@@ -377,7 +395,7 @@ impl Fit<'_> {
             return;
         };
         if left.is_empty() {
-            self.settle(path, gap, [start, end]);
+            self.settle(path, [start, end]);
             return;
         }
         let mut went_on = false;
@@ -393,16 +411,18 @@ impl Fit<'_> {
                 }
                 went_on = true;
                 left.remove(at);
-                let gap = gap + p.distance(q);
+                let apart = p.distance(q);
+                self.gaps.push(apart);
                 if onward {
                     path.push_back(step);
-                    self.grow(path, left, gap, onward);
+                    self.grow(path, left, gap + apart, onward);
                     path.pop_back();
                 } else {
                     path.push_front(step);
-                    self.grow(path, left, gap, onward);
+                    self.grow(path, left, gap + apart, onward);
                     path.pop_front();
                 }
+                self.gaps.pop();
                 left.insert(at, index);
             }
         }
@@ -413,28 +433,31 @@ impl Fit<'_> {
         }
     }
 
-    /// Keeps `path`, which holds every piece, where it fits more closely than the best.
-    fn settle(&mut self, path: &VecDeque<Step>, gap: f64, [start, end]: [Point3; 2]) {
+    /// Counts `path`, which holds every piece: the closest two ways are kept, and compared when
+    /// all are found, so what is as close does not depend on which is found first.
+    fn settle(&mut self, path: &VecDeque<Step>, [start, end]: [Point3; 2]) {
         let closed = path.len() > 1 && meet(start, end, self.reach);
         // A closed path is found from each of its pieces: it starts with the first.
         if closed && path.front().is_some_and(|s| s.index != 0) {
             return;
         }
-        let gap = gap
-            + if closed {
-                start.distance(end)
-            } else {
-                self.reach
-            };
-        let slack = self.slack(gap);
+        let mut gaps = self.gaps.clone();
+        gaps.push(if closed {
+            start.distance(end)
+        } else {
+            self.reach
+        });
+        let gap = total(&mut gaps);
         match &mut self.best {
-            Some(best) if (gap - best.gap).abs() <= slack => best.tied = true,
-            Some(best) if gap > best.gap => {}
+            Some(best) if gap >= best.gap => {
+                best.next = Some(best.next.map_or(gap, |next| next.min(gap)));
+            }
             best => {
+                let next = best.as_ref().map(|b| b.gap);
                 *best = Some(Best {
                     path: path.clone(),
                     gap,
-                    tied: false,
+                    next,
                 });
             }
         }
@@ -447,7 +470,8 @@ impl Chain {
     ///
     /// A piece no longer than `reach` is a point at that reach: its ends count towards no branch,
     /// and either may meet the piece before it and the one after. Of the ways every piece fits,
-    /// the path is the one whose ends meet most closely, the gaps between them summed.
+    /// the path is the one whose ends meet most closely, the gaps between them summed; where
+    /// another's come to the same, to rounding, it is [`NotOnePath::Ambiguous`].
     ///
     /// # Errors
     ///
@@ -479,14 +503,15 @@ impl Chain {
             pieces,
             reach,
             any_short: short > 0,
+            gaps: Vec::with_capacity(pieces.len()),
             best: None,
         };
         let mut left: Vec<usize> = (1..pieces.len()).collect();
         fit.grow(&mut VecDeque::from([Step::along(0)]), &mut left, 0.0, true);
-        let Some(Best { path, tied, .. }) = fit.best else {
+        let Some(Best { path, gap, next }) = fit.best.take() else {
             return Err(NotOnePath::Gap);
         };
-        if tied {
+        if next.is_some_and(|next| fit.as_close(next, gap)) {
             return Err(NotOnePath::Ambiguous);
         }
         let walked = |s: &Step| pieces.get(s.index).map(|p| s.walked(p.ends));
@@ -502,7 +527,7 @@ impl Chain {
         };
         Ok(Self {
             links: path.into_iter().filter_map(link).collect(),
-            length: pieces.iter().map(|p| p.length).sum(),
+            length: total(&mut pieces.iter().map(|p| p.length).collect::<Vec<_>>()),
             ends,
         })
     }
