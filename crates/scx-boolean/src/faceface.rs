@@ -2605,10 +2605,17 @@ fn walls_cross(
         .filter(|o| o.side == other)
         .map(|o| o.face.id())
         .chain(own.iter().flat_map(|x| x.fins()).map(|fin| fin.face));
-    sheets.into_iter().any(|f| {
-        rim.fins()
-            .any(|fin| ix.crossings.lines(other, f, fin.face).is_some())
-    })
+    sheets
+        .into_iter()
+        .any(|f| bounds_a_crossing(ix, side, rim, f))
+}
+
+/// Whether the edge `ed` of `side` bounds a wall that crosses the wall `f` of the other side in
+/// two lines (PF6253, [`OwnCrossings`]): it meets `f` on those lines alone, and no stretch of it
+/// lies on `f`, though between them it may stand within the coincidence of `f` all along.
+fn bounds_a_crossing(ix: &Index, side: Side, ed: Edge<'_>, f: FaceId) -> bool {
+    ed.fins()
+        .any(|fin| ix.crossings.lines(side, fin.face, f).is_some())
 }
 
 /// The distance from `p` to the nearer end of the edge `ed` where that is within `reach`:
@@ -9227,6 +9234,9 @@ fn stretch(
     // face between its two crossings as no span, and the half's piece there is the band's
     // boundary on the ball.
     let face = other.face.id();
+    if bounds_a_crossing(ix, side, ed, face) {
+        return Ok(None);
+    }
     let first = spans.partition_point(|s| (s.side, s.edge, s.face) < (side, e, face));
     let mut answered = spans
         .get(first..)
@@ -9396,6 +9406,9 @@ fn crossing_runs(
                 let Some(ed) = ops.of(side).edge(e) else {
                     continue;
                 };
+                if bounds_a_crossing(ix, side, ed, face) {
+                    continue;
+                }
                 let EdgeShape::Curve { curve, interval } = ed.shape() else {
                     continue;
                 };
