@@ -144866,6 +144866,9 @@ the pin, docs/12 `trim-cuts-at-a-touch`).
   none about an axis or centre, or on a cone's far half.
 - `BooleanUnsupported::TouchDepth`, with a point of the line, where neither shows: a NURBS or
   procedural tool on a NURBS or procedural target.
+- `trim_to` is `trim_by` for a target that runs up to the tool: an extension (`scx_surfacing`
+  `law_up_to`) stops where it first comes to its target, so there a touch is still an end, as in
+  the pin.
 - A tool's open edge lying in the target stays a cut (PF5167). A fold is read on both its faces.
 - A cut along one of the target's own joins makes no new edge and is no cut, as before.
 - `// perf:` a few feet a cut on every trim and split; a second stage 5 where a touch goes and a

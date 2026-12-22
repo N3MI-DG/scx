@@ -138,14 +138,41 @@ pub fn trim_by(
     keep: &[Point3],
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
-    cx.own_budget(|budget, cx| trim_by_on(target, tool, keep, budget, cx))
+    cx.own_budget(|budget, cx| trim_by_on(target, tool, keep, Touch::Passes, budget, cx))
 }
 
-/// [`trim_by`] on `budget`.
+/// `target` stopped at `tool`: [`trim_by`] for a target made to run up to the tool, such as a
+/// strip extended to it. What a target comes to it stops at, so a line where the tool only
+/// touches it is an end of it too, where a trim, which asks what the tool parts, has none.
+///
+/// # Errors
+///
+/// As [`trim_by`], but for [`TrimRefusal::OnlyTouches`] and
+/// [`BooleanUnsupported::TouchDepth`]: every line stops the target, however deep the tool goes.
+pub fn trim_to(
+    target: &Brep,
+    tool: Tool<'_>,
+    keep: &[Point3],
+    cx: &mut Cx<'_>,
+) -> Result<Done<NoItems>, BooleanError> {
+    cx.own_budget(|budget, cx| trim_by_on(target, tool, keep, Touch::Stops, budget, cx))
+}
+
+/// What a line the tool only touches the target along is to it.
+#[derive(Clone, Copy, PartialEq)]
+enum Touch {
+    /// Nothing: the target passes it whole ([`trim`], [`trim_by`], [`split_sheet`]).
+    Passes,
+    /// An end of the target ([`trim_to`]).
+    Stops,
+}
+
+/// [`trim_by`] and [`trim_to`] on `budget`.
 fn trim_by_on(
     target: &Brep,
     tool: Tool<'_>,
     keep: &[Point3],
+    touch: Touch,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
@@ -165,7 +192,7 @@ fn trim_by_on(
     if let Some(i) = keep.iter().position(|p| !p.is_finite()) {
         return Err(refused(TrimRefusal::NotFinite(i)));
     }
-    let (cut, region) = cut_regions(target, tool, budget, cx)?;
+    let (cut, region) = cut_regions(target, tool, touch, budget, cx)?;
     let body = &cut.body;
     // 3. Picks.
     let kept = picked_regions(body, &region, keep, budget, cx)?;
@@ -236,6 +263,7 @@ fn split_sheet_on(
             sheet: tool,
             facing,
         },
+        Touch::Passes,
         budget,
         cx,
     )?;
@@ -264,6 +292,7 @@ type CutRegions = (Done<NoItems>, BTreeMap<FaceId, usize>);
 fn cut_regions(
     target: &Brep,
     tool: Tool<'_>,
+    touch: Touch,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<CutRegions, BooleanError> {
@@ -278,6 +307,9 @@ fn cut_regions(
     let mut found = cuts_of(target, &faces, &[tool], budget, cx).map_err(stops_short)?;
     let (mut cut, edges) = imprinted(target, &faces, &found, budget, cx).map_err(stops_short)?;
     let parted = regions_of(&cut)?;
+    if touch == Touch::Stops {
+        return Ok((cut, parted));
+    }
     // perf: where a cut is dropped as a touch and others stay, the cuts left are imprinted
     // afresh, a second stage 5 over sections found once; the pieces the first left are what
     // the touches are read on (PF6582).

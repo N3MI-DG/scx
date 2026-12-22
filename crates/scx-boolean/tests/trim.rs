@@ -1642,3 +1642,21 @@ fn an_unproved_depth_is_refused_where_it_is() {
         }
     }
 }
+
+/// A target run up to a tool stops where it touches it: the tube comes out as its half up to
+/// the wall that only rests on it, which a trim leaves whole.
+#[test]
+fn a_target_run_up_to_a_tool_stops_at_a_touch() {
+    let doc = Document::default();
+    let tube = bow(10.0, 8.0, doc);
+    let flat = wall(10.0, 12.0, 8.0, None, doc);
+    let tool = scx_boolean::Tool::Sheet {
+        sheet: &flat,
+        facing: flat.faces().next().unwrap().id(),
+    };
+    let pick = [pt([9.0, 19.0_f64.sqrt(), 4.0])];
+    let got = run(|cx| scx_boolean::trim_to(&tube, tool, &pick, cx)).unwrap();
+    close(area(&got.body), 40.0 * PI, "the half");
+    let whole = run(|cx| scx_boolean::trim_by(&tube, tool, &pick, cx));
+    assert_eq!(refusal(whole), TrimRefusal::OnlyTouches);
+}
