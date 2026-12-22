@@ -2,7 +2,7 @@
 //! [`emboss`]: raise (`depth > 0`) or sink (`depth < 0`) planar profiles onto a picked face
 //! of a body (research 88 PT38; the pin's `emboss::emboss_project_face`, `emboss_anchor`).
 //!
-//! Each profile is cut out of a slab between two offsets of the face, so the raised or sunk
+//! Each profile is cut out of a slab between the face and its offset, so the raised or sunk
 //! cap follows the face at `depth`, and the pieces are joined to or cut from the body in one
 //! Boolean. On a cylindrical wall (outside, or a bore) each profile is laid on the wall at
 //! its centroid's arc length from the sketch, wrapped by its tangent frame there; on any
@@ -12,8 +12,8 @@
 //! |---|---|
 //! | `emboss_project_face` | [`emboss`] (partial: below) |
 //! | `emboss_anchor`, `cylinder_emboss_anchor` | [`emboss_anchor`] (whole; the cylinder-only form is its cylinder arm) |
-//! | slab: `offset_faces` of the face as a sheet, then `thicken` | the body with the face (a cylinder's whole wall) offset outward by `hi`, less the body with it offset by `lo` ([`scx_offset::offset_faces`]): the same strip over the face, without a sheet of the face (scx has no face extraction) |
-//! | cylinder slab: the ring between two cylinders | the same offset difference over every face of the wall |
+//! | slab: `offset_faces` of the face as a sheet, then `thicken` | private `slab`: the wall's faces as a sheet ([`Brep::without_faces`]), thickened ([`scx_offset::thicken`]) from the wall itself, not from a little behind it: the pin's overlap passes out of a side that leans under the wall |
+//! | cylinder slab: the ring between two cylinders | the same ring in `slab`, for a wall that goes round whole between two square ends, less the holes drilled through it |
 //! | `wall_angles`, `face_axial_bounds` | private `wall_angles`, `axial_bounds` |
 //! | `crate::boolean` `Intersect`, `Union`, `Cut`; `join_pieces` | [`scx_boolean::boolean`], pieces unioned one by one into a tool |
 //! | `crate::extrude` | [`scx_make::extrude`] |
@@ -31,7 +31,7 @@ use core::f64::consts::TAU;
 use scx_bodyq::BodyqError;
 use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean};
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeShape, FaceId};
+use scx_brep::{Brep, EdgeShape, FaceId, FinishCause};
 use scx_check::Contacts;
 use scx_make::MakeError;
 use scx_num::error::ErrorKind;
@@ -40,7 +40,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, OffsetError, offset_faces};
+use scx_offset::OffsetError;
 use scx_planar::Region;
 use scx_surface::Surface;
 
@@ -55,6 +55,7 @@ pub const MAX_PROFILES: usize = 4096;
 /// The largest coordinate (mm) of the picked point.
 pub const MAX_COORD: f64 = 1e9;
 mod footprint;
+mod slab;
 pub mod wrap;
 use footprint::{Placed, Unread};
 pub use wrap::{
@@ -142,6 +143,8 @@ pub enum EmbossCause {
         /// The profile (from 1).
         profile: usize,
     },
+    /// The wall's faces did not make a sheet by themselves.
+    Sheet(FinishCause),
     /// The offset of the face was refused.
     Offset(OffsetError),
     /// A Boolean was refused.
@@ -159,6 +162,7 @@ impl Caused for EmbossCause {
             Self::Fit(e) => e.kind(),
             Self::Deform(e) => wrap::deform_kind(e),
             Self::Make(e) => e.kind(),
+            Self::Sheet(e) => e.kind(),
             Self::Offset(e) => e.kind(),
             Self::Boolean(e) => e.kind(),
             _ => ErrorKind::Refused,
@@ -184,6 +188,7 @@ impl Caused for EmbossCause {
             Self::Make(e) => e.name(),
             Self::Fit(e) => e.name(),
             Self::Unsettled { .. } => "unsettled",
+            Self::Sheet(e) => e.name(),
             Self::Offset(e) => e.name(),
             Self::Boolean(e) => e.name(),
             Self::Misses => "misses",
@@ -447,17 +452,7 @@ pub fn emboss(
         }
         _ => vec![e.face],
     };
-    // the slab: the wall's faces offset out by `hi` less the same offset by `lo`
-    let offset = |by: f64, cx: &mut Cx<'_>| -> Result<Brep, EmbossError> {
-        let asks: Vec<(FaceId, Length)> = wall.iter().map(|&f| (f, Length::from_mm(by))).collect();
-        offset_faces(body, &asks, Join::Extend, cx)
-            .map(|done| done.body)
-            .map_err(|e| fail(Stage::Make, EmbossCause::Offset(e)))
-    };
-    let (outer, inner) = (offset(hi, cx)?, offset(lo, cx)?);
-    let slab = boolean(&outer, &inner, BooleanOp::Subtract, cx)
-        .map_err(|e| fail(Stage::Boolean, EmbossCause::Boolean(e)))?
-        .body;
+    let slab = slab::slab(body, &wall, e.depth, cx)?;
 
     if let Surface::Cylinder(c) = face.surface() {
         let (o, a, r) = (

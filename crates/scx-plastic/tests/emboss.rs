@@ -14,13 +14,14 @@
 
 use core::f64::consts::{FRAC_PI_2, PI};
 
-use scx_bodyq::{PointClass, classify_point};
+use scx_bodyq::{PointClass, classify_point, nurbs_twin};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Scope, check};
-use scx_make::{Span, extrude};
+use scx_make::{Span, Turn, extrude, revolve};
 use scx_mass::{MassSpec, RelAccuracy, mass};
+use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -619,6 +620,203 @@ fn round_part(radius: f64, y: f64, r: f64) -> f64 {
             2.0 * r * c * (radius * radius - across * across).sqrt() * r * c * step
         })
         .sum()
+}
+
+/// A closed polygon.
+fn polygon(c: &[(f64, f64)]) -> Region {
+    let at = |i: usize| Point2::new(c[i % c.len()].0, c[i % c.len()].1);
+    let sides = (0..c.len())
+        .map(|i| Segment::line(at(i), at(i + 1)))
+        .collect();
+    Region::new(sides, Vec::new(), doc().resolution()).unwrap()
+}
+
+/// The emboss of `r` by `depth` under `proofs`, checked clean; the volume it adds.
+fn added(body: &Brep, r: &Region, plane: Frame, face: FaceId, depth: f64, proofs: Proofs) -> f64 {
+    let d = doc();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let e = Emboss {
+        regions: std::slice::from_ref(r),
+        plane,
+        face,
+        at: plane.origin(),
+        depth,
+    };
+    let out = emboss(body, &e, &mut cx).unwrap();
+    let out = out.body.body();
+    assert!(check(out, &mut cx, Scope::Full).unwrap().is_clean());
+    volume(out) - volume(body)
+}
+
+/// How a block's top ends at x = 38.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Beside {
+    /// A chamfer falls away from it.
+    Chamfer,
+    /// A slope rises out of it, away from it.
+    Rise,
+    /// The side leans in under it, to x = 36, and goes down from there.
+    Under,
+    /// A slope rises out of it and leans back over it, to x = 36, where the block ends.
+    Over,
+}
+
+/// PF6779. A letter 6 x 4 on a block's top, `gap` from an edge where the next face makes 30, 45 or 60
+/// degrees with the top. Raised or sunk by 2, wholly on the top, it adds or removes its whole prism, less
+/// only what the block has not there (sunk where the side leans in under the letter) or has already
+/// (raised where a slope hangs over it). The face beside the wall used to be carried on through
+/// the slab, and cut the letter off: 40.78 for 48 beside the 45 degree chamfer.
+#[test]
+fn a_letter_near_a_leaning_side_is_whole() {
+    let square = rect(6.0, 4.0);
+    for degrees in [30.0_f64, 45.0, 60.0] {
+        // the slope goes 2 across and `fall` up or down
+        let fall = 2.0 * degrees.to_radians().tan();
+        for beside in [Beside::Chamfer, Beside::Rise, Beside::Under, Beside::Over] {
+            let side = match beside {
+                Beside::Chamfer => vec![(40.0, 0.0), (40.0, 10.0 - fall), (38.0, 10.0)],
+                Beside::Rise => vec![(40.0, 0.0), (40.0, 10.0 + fall), (38.0, 10.0)],
+                Beside::Under => vec![(36.0, 0.0), (36.0, 10.0 - fall), (38.0, 10.0)],
+                Beside::Over => vec![
+                    (40.0, 0.0),
+                    (40.0, 10.0 + fall),
+                    (36.0, 10.0 + fall),
+                    (38.0, 10.0),
+                ],
+            };
+            let mut c = vec![(0.0, 0.0)];
+            c.extend(side);
+            c.push((0.0, 10.0));
+            let body = with_cx(|cx| {
+                extrude(
+                    &polygon(&c),
+                    &frame([0.0, 30.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]),
+                    Span::new(Length::from_mm(0.0), Length::from_mm(30.0)),
+                    cx,
+                )
+            })
+            .unwrap()
+            .body;
+            let level = |f: &scx_brep::Face<'_>| {
+                f.bounding_box()
+                    .is_some_and(|b| (b.min().z - 10.0).abs() < 1e-3 && b.max().z - 10.0 < 1e-3)
+            };
+            let top = body.faces().find(level).unwrap().id();
+            let twin = nurbs_twin(&body, &[]).unwrap().body;
+            let twin_top = twin.faces().find(level).unwrap().id();
+            for gap in [0.1, 1.0] {
+                // The area the slope takes from the letter's section, 2 high: it comes `2 - gap` in over
+                // the height it reaches, and stays there under a side that goes on down.
+                let across = 2.0 / fall;
+                let h = fall.min(2.0);
+                let wedge = 0.5 * (h * across - gap).max(0.0).powi(2) / across;
+                let below = wedge + (2.0 - h) * (2.0 - gap);
+                let plane = frame([35.0 - gap, 15.0, 10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+                for (depth, want) in [
+                    (
+                        2.0,
+                        if beside == Beside::Over {
+                            48.0 - 4.0 * wedge
+                        } else {
+                            48.0
+                        },
+                    ),
+                    (
+                        -2.0,
+                        if beside == Beside::Under {
+                            4.0 * below - 48.0
+                        } else {
+                            -48.0
+                        },
+                    ),
+                ] {
+                    for (body, top) in [(&body, top), (&twin, twin_top)] {
+                        for proofs in [Proofs::Sample, Proofs::Prove] {
+                            let got = added(body, &square, plane, top, depth, proofs);
+                            assert!(
+                                (got - want).abs() < 1e-6,
+                                "{degrees} {beside:?} {gap} {depth} {proofs:?}: {got} for {want}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The same on a rod of radius 30 beside a cone that goes in or out by 5 over a height of 5.
+#[test]
+fn a_letter_on_a_wall_beside_a_cone_is_whole() {
+    let square = rect(6.0, 4.0);
+    for end in [25.0, 35.0] {
+        let side = polygon(&[
+            (0.0, 0.0),
+            (30.0, 0.0),
+            (30.0, 20.0),
+            (end, 25.0),
+            (0.0, 25.0),
+        ]);
+        let turned = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+        let body = with_cx(|cx| revolve(&side, &turned, Turn::Full, cx))
+            .unwrap()
+            .body;
+        let wall = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap()
+            .id();
+        for gap in [0.1, 1.0] {
+            let plane = frame([30.0, 0.0, 18.0 - gap], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+            for (depth, want) in [
+                (2.0, 4.0 * strip(30.0, 32.0, 3.0)),
+                (-2.0, -4.0 * strip(28.0, 30.0, 3.0)),
+            ] {
+                for proofs in [Proofs::Sample, Proofs::Prove] {
+                    near(
+                        added(&body, &square, plane, wall, depth, proofs),
+                        want,
+                        1e-6,
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A hole drilled askew through a block's top goes on straight through a raised letter over it, and a
+/// sunk one leaves it as it was; the letter keeps its size.
+#[test]
+fn a_drilled_hole_goes_on_through_a_letter() {
+    let (block, _) = slab();
+    let lean = 30.0_f64.to_radians();
+    let axis = [lean.sin(), 0.0, lean.cos()];
+    let from = [20.0 - 30.0 * axis[0], 15.0, 10.0 - 30.0 * axis[2]];
+    let drill = cylinder(
+        &frame(from, axis, [0.0, 1.0, 0.0]),
+        Length::from_mm(0.5),
+        Length::from_mm(60.0),
+        &doc(),
+    )
+    .unwrap()
+    .body;
+    let body = with_cx(|cx| boolean(&block, &drill, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let top = body
+        .faces()
+        .find(|f| f.bounding_box().is_some_and(|b| b.min().z > 9.0))
+        .unwrap()
+        .id();
+    let plane = frame([20.0, 15.0, 10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    // a level section of the hole is an ellipse
+    let hole = PI * 0.25 / lean.cos();
+    for depth in [2.0, -2.0] {
+        let got = added(&body, &rect(8.0, 4.0), plane, top, depth, Proofs::Sample);
+        near(got, depth * (32.0 - hole), 1e-6);
+    }
 }
 
 /// The straight edges of a wall: a trough of radius 15 cut half a turn round along the top of a
