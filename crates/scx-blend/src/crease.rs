@@ -1362,6 +1362,52 @@ fn stop_wall(
     }))
 }
 
+/// The faces across the edges of `r`'s own faces its rails run along (a chamfer as wide as the
+/// wall its face crosses, row PF4948): the blend uses that face up there and ends on the face
+/// beyond.
+fn along_rails(body: &Brep, r: &Round) -> Vec<FaceId> {
+    let tol = body.resolution().approx().mm();
+    let mut out = Vec::new();
+    // a law's rails are no copies of the edge
+    if r.taper.is_some() {
+        return out;
+    }
+    for (foot, f) in r.feet.into_iter().zip(r.faces) {
+        let o = r.start + foot;
+        // how far `p` stands off the rail: its line, or its circle about the edge's axis
+        let off = |p: Point3| match r.turned {
+            None => {
+                let (w, u) = (p - o, unit(r.dir).unwrap_or(r.dir));
+                (w - u * w.dot(u)).length()
+            }
+            Some(t) => {
+                let polar = |p: Point3| {
+                    let c = p - t.centre;
+                    let h = c.dot(t.axis);
+                    ((c - t.axis * h).length(), h)
+                };
+                let ((r0, h0), (r1, h1)) = (polar(o), polar(p));
+                fmath::hypot(r1 - r0, h1 - h0)
+            }
+        };
+        let edges = body.face(f).into_iter().flat_map(|f| f.uses());
+        for e in edges.map(|u| u.edge()).filter(|e| e.id() != r.edge) {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                continue;
+            };
+            let at = [
+                e.start().point(),
+                curve.point(interval.mid()),
+                e.end().point(),
+            ];
+            if at.into_iter().all(|p| off(p) <= tol) {
+                out.extend(e.fins().map(|x| x.face));
+            }
+        }
+    }
+    out
+}
+
 /// The far end of the run of edges faces `f` and `g` share from the vertex `v` (its edges
 /// `es`), with the run's last edge: a side edge split at vertices is one side (the pin's
 /// `side_run`). `None` where they share none at `v`, or the run closes on itself.
@@ -2769,7 +2815,8 @@ pub(crate) fn tangent_ring(
 }
 
 /// A face of `body` that a made face of `out` shares an edge with and that is not one of a
-/// round's faces, at one of its ends, or a wall its region is kept behind (`walls_of`): the
+/// round's faces, at one of its ends, a wall its region is kept behind (`walls_of`), or across
+/// an edge its rail runs along ([`along_rails`]): the
 /// round opened a pocket or a cavity there (row
 /// `PF819`), which the room check ([`crate::room`]) refuses of a round trimmed on its own
 /// faces.
@@ -2793,6 +2840,7 @@ fn opened(
         .flat_map(|r| r.faces)
         .chain(ends)
         .chain(walls)
+        .chain(rounds.iter().flat_map(|r| along_rails(body, r)))
         .collect();
     made.iter()
         .filter_map(|m| out.face(m.face))
@@ -4802,10 +4850,7 @@ fn past_end(
     tol: f64,
 ) -> bool {
     es.iter().filter(|e| **e != edge).any(|e| {
-        let Some(edge) = body
-            .edge(*e)
-            .filter(|e| crate::fit::exact_line(*e).is_some())
-        else {
+        let Some(edge) = body.edge(*e) else {
             return false;
         };
         let mut faces = edge.fins().map(|x| x.face);
@@ -4814,6 +4859,12 @@ fn past_end(
         }
         let (a, b) = (edge.start().point(), edge.end().point());
         let far = if (a - at).length() <= tol { b } else { a };
+        // a straight one: between two planes it is, beside a curved wall it may not be
+        if let EdgeShape::Curve { curve, interval } = edge.shape()
+            && !near_segment(curve.point(interval.mid()), a, b, tol)
+        {
+            return false;
+        }
         let Some(c) = unit(at - far) else {
             return false;
         };

@@ -1188,7 +1188,7 @@ pub(crate) enum Sized {
 
 /// The unit direction of `e` where its curve is an exact line ([`Curve::Line`]; a NURBS
 /// within a tolerance of one is not taken: row PF6138, t2 1221zzMO).
-pub(crate) fn exact_line(e: scx_brep::Edge<'_>) -> Option<Vec3> {
+fn exact_line(e: scx_brep::Edge<'_>) -> Option<Vec3> {
     match e.shape() {
         EdgeShape::Curve {
             curve: Curve::Line(l),
