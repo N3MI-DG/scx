@@ -128,9 +128,12 @@ use scx_surface::{
 use super::Draft;
 use crate::document::Document;
 use crate::id::{EdgeId, Entity, FaceId, VertexId};
+use crate::line_piece::LinePiece;
+use crate::op::Removed;
 use crate::pcurve::{certified_gap, gap_work};
 use crate::record::{EdgeShape, EdgeUse, FaceRecord, LoopRecord, MadeOver, UseGeom};
 use crate::table::{Id, Table};
+use crate::tables::{Along, Stood, surfaces_at};
 
 /// Why [`Draft::transform`] refused. The draft is unchanged.
 #[derive(Debug, Clone, PartialEq)]
@@ -193,6 +196,11 @@ pub enum TransformError {
         /// The entity.
         entity: Entity,
     },
+    /// The area or the volume bound of a feature left out overflows under the map.
+    RemovedOverflow {
+        /// The feature's index in [`Brep::removed`](crate::Brep::removed).
+        feature: usize,
+    },
 }
 
 impl TransformError {
@@ -210,7 +218,8 @@ impl TransformError {
             | Self::MapSingular
             | Self::Pending { .. }
             | Self::MissingEdge { .. }
-            | Self::Overflow { .. } => ErrorKind::Refused,
+            | Self::Overflow { .. }
+            | Self::RemovedOverflow { .. } => ErrorKind::Refused,
         }
     }
 
@@ -227,7 +236,7 @@ impl TransformError {
             Self::Pcurve { cause, .. } => cause.name(),
             Self::PcurveKind { .. } => "pcurve_kind_unmapped",
             Self::MissingEdge { .. } => "use_edge_missing",
-            Self::Overflow { .. } => "transform_overflow",
+            Self::Overflow { .. } | Self::RemovedOverflow { .. } => "transform_overflow",
         }
     }
 }
@@ -255,6 +264,12 @@ impl fmt::Display for TransformError {
                 )
             }
             Self::Overflow { entity } => write!(f, "transform: {entity} overflows"),
+            Self::RemovedOverflow { feature } => {
+                write!(
+                    f,
+                    "transform: the bound of removed feature {feature} overflows"
+                )
+            }
         }
     }
 }
@@ -280,11 +295,16 @@ fn stretch(a: &Affine) -> (f64, bool) {
         })
     });
     if similar {
-        let k = axes.iter().map(|v| v.length()).sum::<f64>() / 3.0;
+        let k = mean_length(&axes);
         (if (k - 1.0).abs() <= SIMILAR { 1.0 } else { k }, true)
     } else {
         (axes.iter().map(|v| v.dot(*v)).sum::<f64>().sqrt(), false)
     }
+}
+
+/// The mean length of a map's columns: a similarity's scale.
+fn mean_length(axes: &[Vec3; 3]) -> f64 {
+    axes.iter().map(|v| v.length()).sum::<f64>() / 3.0
 }
 
 /// The unit roundoff.
@@ -311,10 +331,12 @@ fn gamma(n: f64) -> f64 {
 ///   Gram-Schmidt has its axes within `S k`, `3 S k` and `5 S k` of their images, and the
 ///   linear part is within `√35 S k < 6 S k` of the similarity built. That is `6 S k` per unit
 ///   of distance from the frame's origin, and 0 where the columns are square and of one length
-///   exactly (a quarter turn, a power-of-two scale, a mirror in a world plane).
+///   exactly (a quarter turn written as a signed permutation, a power-of-two scale, a mirror in a
+///   world plane), not for a turn whose sines and cosines are rounded.
 /// - **Scale.** The largest stretch is within `3 S` of `k` for such a map (the Gram matrix's
 ///   eigenvalues, Gershgorin), and `k` is within `S` of the scale used where it is snapped to
-///   one, so `grow (1 + 6 S)` bounds it; `grow (1 + γ_4)` where the columns are exact.
+///   one, so `grow (1 + 6 S)` bounds it; `k (1 + γ_4)` where the columns are exact, `k` as it is
+///   before any snap, for so little is left for rounding there that a snap would pass it.
 struct Rounding {
     lin: f64,
     base: f64,
@@ -330,15 +352,15 @@ impl Rounding {
                 .all(|q| p.dot(*q) == 0.0 && p.dot(*p) == q.dot(*q))
         });
         let norm = axes.iter().map(|v| v.dot(*v)).sum::<f64>().sqrt() * (1.0 + gamma(4.0));
-        let (drift, spread) = if exact {
-            (0.0, gamma(4.0))
+        let (drift, scale) = if exact {
+            (0.0, mean_length(&axes) * (1.0 + gamma(4.0)))
         } else {
-            (6.0 * SIMILAR * grow, 6.0 * SIMILAR)
+            (6.0 * SIMILAR * grow, grow * (1.0 + 6.0 * SIMILAR))
         };
         Self {
             lin: drift + gamma(4.0) * norm,
             base: gamma(4.0) * a.translation_part().length() * (1.0 + gamma(4.0)),
-            scale: grow * (1.0 + spread),
+            scale,
         }
     }
 
@@ -721,10 +743,58 @@ impl Bounds {
         self.rounding.kept(self.reach(rec).mm(), r)
     }
 
+    /// A left-out feature's figures after the map `a` of the whole body, rounded up; `None` where
+    /// one is not finite.
+    ///
+    /// - **Area.** A map stretches an area by at most the square of its largest stretch.
+    /// - **Volume.** By its determinant: the cube of a similarity's scale. Any other map's is read
+    ///   from its columns; the triple product's terms are at most the columns' lengths multiplied,
+    ///   four times over, and the scale is at least each of those.
+    /// - A signed permutation is an isometry exactly and keeps both as they are. No other map is
+    ///   proved one: a turn whose sines and cosines are rounded has columns of length one only to
+    ///   that rounding, as a scale near one has, and both take the scale they may have.
+    fn removed(&self, r: &Removed, a: &Affine) -> Option<Removed> {
+        if self.permutes {
+            return Some(*r);
+        }
+        let s = self.rounding.scale * (1.0 + gamma(16.0));
+        // Up by a step, so an underflow is no zero; what is zero stays so.
+        let by = |x: f64, k: f64| if x > 0.0 { (x * k).next_up() } else { x };
+        let area = by(by(r.area, s), s);
+        let bound = if self.similar {
+            by(by(by(r.bound, s), s), s)
+        } else {
+            let det = a.x_axis().dot(a.y_axis().cross(a.z_axis())).abs();
+            by(
+                r.bound,
+                (det + gamma(32.0) * s * s * s) * (1.0 + gamma(4.0)),
+            )
+        };
+        (area.is_finite() && bound.is_finite()).then_some(Removed {
+            how: r.how,
+            area,
+            bound,
+        })
+    }
+
     /// The length a bound reaches: the recorded one, at least the resolution.
     fn reach(&self, rec: Option<&Arc<Recorded>>) -> Length {
         rec.map_or(self.zone, |r| r.acc.length().max(self.zone))
     }
+}
+
+/// What a draft did to the shape at a contact before a map ([`Draft::contact_edits`]).
+struct ContactEdit {
+    /// The feature's bound was left behind ([`super::outgrown`]).
+    outgrown: bool,
+    /// Every edge is still there, none took another in, and the contact's two walls are at each.
+    known: bool,
+    /// A face on each of the walls, in their order: whose surface is the wall once moved. Another
+    /// face may stand at the edges too, so what is there after the move does not say which two they
+    /// are.
+    walls: Vec<FaceId>,
+    /// How long each straight edge was when the bound was last known to hold ([`super::length_was`]).
+    lengths: Vec<(EdgeId, f64)>,
 }
 
 /// A record's image ([`Bounds::map_use`]).
@@ -1358,6 +1428,20 @@ impl Draft {
             }
         }
 
+        // The figures of what was left out, of the whole body.
+        let removed = match &self.t.left_out {
+            Some(left) if patch.is_none() => (left.removed.iter().enumerate())
+                .map(|(feature, r)| {
+                    let overflow = TransformError::RemovedOverflow { feature };
+                    bounds.removed(r, a).ok_or(overflow)
+                })
+                .collect::<Result<Vec<_>>>()?,
+            _ => Vec::new(),
+        };
+
+        // What the draft did to the shape at each contact before this map, read before it is written.
+        let edits = self.contact_edits(zone.mm());
+
         // Write them, through the writes that log each record and reset its cells.
         for (id, point, accuracy) in vertices {
             if let Some(v) = self.vertex_mut(id) {
@@ -1380,7 +1464,123 @@ impl Draft {
         for (id, record) in faces {
             self.put_face(id, record);
         }
+        self.move_left_out(a, removed, &bounds, &edits, patch);
         Ok(())
+    }
+
+    /// What the draft did, so far, to the shape at each contact of what it left out, in their order.
+    fn contact_edits(&self, reach: f64) -> Vec<ContactEdit> {
+        let (t, log) = (&self.t, &self.log);
+        let as_noted = |x: &Along, e: EdgeId| {
+            let walls = || x.supported(&surfaces_at(&[e], &t.adjacency, &t.faces));
+            t.edges.get(e).is_some() && !log.took_in(e.into()) && walls()
+        };
+        let face_on = |x: &Along, w: &Surface| {
+            let fins = x.edges.iter().filter_map(|&e| t.adjacency.get(e));
+            let mut at = fins.flat_map(|adj| adj.fins.iter().map(|fin| fin.face));
+            at.find(|&f| t.faces.get(f).is_some_and(|r| r.surface == *w))
+        };
+        let edit = |x: &Along| ContactEdit {
+            outgrown: super::outgrown(x, t, log, reach),
+            known: x.edges.iter().all(|&e| as_noted(x, e)),
+            walls: x.walls.iter().filter_map(|w| face_on(x, w)).collect(),
+            lengths: (x.edges.iter())
+                .filter_map(|&e| {
+                    let now = || t.edges.get(e).and_then(super::length);
+                    Some((e, super::length_was(x, e, log).or_else(now)?))
+                })
+                .collect(),
+        };
+        t.along().iter().map(edit).collect()
+    }
+
+    /// Moves what the body left out (PF6251) with the records just moved by `a`: the figures to
+    /// `removed` (of a whole body), and each contact with its walls.
+    ///
+    /// - **The whole body, by a similarity**, or a patch that holds every face at a contact's edges:
+    ///   the feature is the same one moved, and its contact, figures and walls go on together.
+    /// - **Any other map.** A volume scales by its determinant, but nothing says how wide the
+    ///   feature stands on a wall stretched one way: its contact is dropped, so no later operation
+    ///   takes its record for filled.
+    /// - **A patch that takes some of a contact's edges or faces.** The walls no longer stand as
+    ///   the figures read them: the contact is dropped and the body owes the figure
+    ///   ([`Owed::LensBound`](scx_num::cert::Owed::LensBound)). A contact it does not touch stays.
+    ///
+    /// The map writes every record at a contact, so the draft's log no longer tells an edit of its
+    /// shape from the move. The body therefore owes the figure here for what the draft did before
+    /// (`edits`), and a contact that goes on takes what it stood at with it ([`Stood`]), for what the
+    /// draft does after. Where an edge of it is gone, took another in or lost a wall, what the edit
+    /// was is not certain: the body owes the figure and the contact is dropped.
+    fn move_left_out(
+        &mut self,
+        a: &Affine,
+        removed: Vec<Removed>,
+        bounds: &Bounds,
+        edits: &[ContactEdit],
+        patch: Option<&Patch>,
+    ) {
+        let Some(left) = &mut self.t.left_out else {
+            return;
+        };
+        if patch.is_none() {
+            left.removed = removed;
+        }
+        // An operand's contacts are read on the finished body's edges in that operand's space.
+        left.carried.clear();
+        let (faces, adjacency) = (&self.t.faces, &self.t.adjacency);
+        let mut owes = false;
+        let along = (left.along().iter().zip(edits)).filter_map(|(x, edit)| {
+            let whole = match patch {
+                None => bounds.similar,
+                Some(p) => {
+                    let mut at = (x.edges.iter())
+                        .filter_map(|&e| adjacency.get(e))
+                        .flat_map(|adj| adj.fins.iter().map(|fin| p.faces.contains(&fin.face)));
+                    let all = at.clone().all(|x| x);
+                    if !all && !at.any(|x| x) && !x.edges.iter().any(|e| p.edges.contains(e)) {
+                        return Some(x.clone());
+                    }
+                    owes |= !all;
+                    all
+                }
+            };
+            owes |= edit.outgrown || !edit.known;
+            let piece = LinePiece::new(x.piece.ends().map(|p| a.apply(p)))
+                .filter(|_| whole && edit.known)?;
+            let scaled = |&(e, was): &(EdgeId, f64)| (e, was * bounds.rounding.scale);
+            let at: BTreeSet<FaceId> = (x.edges.iter())
+                .filter_map(|&e| adjacency.get(e))
+                .flat_map(|adj| adj.fins.iter().map(|fin| fin.face))
+                .collect();
+            // Noted where no face was yet: the walls are read now, as they are when it is noted.
+            let walls = if x.walls.is_empty() {
+                surfaces_at(&x.edges, adjacency, faces)
+            } else {
+                let on = edit.walls.iter().filter_map(|&f| faces.get(f));
+                on.map(|r| r.surface.clone()).collect()
+            };
+            if !walls.is_empty() && walls.len() != 2 {
+                return None;
+            }
+            let stood = Stood {
+                lengths: edit.lengths.iter().map(scaled).collect(),
+                faces: (at.into_iter())
+                    .filter_map(|f| Some((f, faces.get(f)?.surface.clone())))
+                    .collect(),
+            };
+            Some(Along {
+                feature: x.feature,
+                piece,
+                edges: x.edges.clone(),
+                walls,
+                stood: Some(Box::new(stood)),
+            })
+        });
+        let along = along.collect();
+        left.set_along(along);
+        if owes {
+            self.t.note(super::LENS_OWED);
+        }
     }
 
     /// Puts `record` in the face's place as [`Draft::face_mut`] writes it, logged, with fresh
@@ -1926,7 +2126,7 @@ impl crate::Located for TransformError {
             | Self::PcurveKind { face, edge }
             | Self::MissingEdge { face, edge } => [face.loci(), edge.loci()].concat(),
             Self::Overflow { entity } => entity.loci(),
-            Self::MapNotFinite | Self::MapSingular => Vec::new(),
+            Self::MapNotFinite | Self::MapSingular | Self::RemovedOverflow { .. } => Vec::new(),
         }
     }
 }

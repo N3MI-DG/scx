@@ -146841,3 +146841,69 @@ ordinary lane (PF6925). sampled: none new. retries: none.
   area read between the straight sides where they stand (at either drawing's or between, within the zone);
   `profiles::tests`, a long run with a slow start at either end and both, and the step's length either side of the gap.
 - sampled: no new site. retries: none. splits: none.
+
+#### PF6251 as built (2026-12-22): a neck thinner than the resolution is named and recorded
+
+- Case: two rods sunk under the resolution into each other, united (acid-4's, `line_join.rs`). The union keeps two
+  solids meeting along the touch line; the neck between them is `Removal::Collapsed`, named on the faces beside it and
+  recorded with its area on one face and the bound that area puts on the volume. An exact touch records nothing.
+- Which contact a record answers for: it keeps the section or lying piece it was read on, end to end
+  (`Brep::removed_on`, a `LinePiece`), and names the result's edges along some of it (`Brep::removed_along`). An edge
+  is named only where it lies along a part of the piece longer than the resolution, on pieces of the contact's two
+  faces: two contacts on one generator are two. The edges follow a merge's survivor and a split's pieces and come over
+  from a second operand (`Draft::carry_operand`); the piece moves with the body and never grows, so a merged edge does
+  not stretch a contact. A record none of whose edges is left names nothing and is kept. An edge is a contact's only while
+  faces on both the surfaces it was noted between are at it, through every edit (`settle_along`); noted at an edge of
+  more surfaces, which two are the walls is not known and it names nothing. Saved from record format 27,
+  behind a tag for the kind of contact (a piece of a line, the only one yet).
+- A union that takes an operand apart at its lines (`rejoin.rs`) holds back the records that name such a line
+  (`settle_necks`). One goes only where the result's solid is proved to hold the whole neck (`filled.rs`). The middle: no
+  face comes within the neck's width of the piece and its middle is in a solid. The ends: at eight widths past each end the
+  operand that recorded it has one of the two walls at most, so the neck ended before there, and no face of the result
+  comes near that run either. Where a face does (a filler flush with the neck's own cap) a record of the two ends alone
+  takes its place, with their part of the figures and no contact. Else the record stays whole: a gap in the filling, a
+  contact split on one generator, a cap all but along the line.
+- Edits (`Draft::transform`, `translate_patch`). A similarity of the whole body scales a record's area by the square and its
+  bound by the cube of the scale, rounded up, and its contact with it, so the neck's width is the scaled one; it takes how
+  far a vertex may be off from the bound over the area too, which scales, where the resolution does not. A figure past
+  the largest number is refused (`transform_overflow`). Any other whole map scales the bound by its determinant and
+  drops the contact: nothing says how wide the neck stands on a wall stretched one way, so no later union retires it. A
+  patch that takes a part of what stands at a contact drops it, and one that makes its edge longer keeps it; either way,
+  or where a wall is given another surface, the body notes `Owed::LensBound`: the figures are of the neck before.
+- A whole map keeps a record's figures only where it is a signed permutation with a shift, an isometry exactly. A turn
+  whose sines and cosines are rounded has columns of length one to that rounding alone, and so has a scale by `1 + 8 eps`:
+  nothing tells them apart, so both take the scale they may have, rounded up (some 7e-14 of a bound for each turn).
+- A whole map writes every record, so the draft's log cannot tell an edit made in the same draft from it. The map reads the
+  edits made before it (`contact_edits`) and leaves with each contact what its edges and faces were, moved
+  (`tables::Stood`), against which the finish reads what is edited after. Where an edge at the contact is gone, took
+  another in or lost a wall before the map, what the edit was is not certain: the body owes the figure and the contact is
+  dropped. The two walls go on as the images of the faces they were on, whatever else stands at the edge. A feature noted at
+  an edge of three surfaces has no contact from the start, so no later edit settles it on two of them. Not seen: an edge
+  made longer in the draft that took another in since the last whole map, which reads as the merge's own growth.
+- A record the steps made never retires an operand's by its place: two pairs of walls can lie on one piece of a line. A
+  step that reads the operand's own neck again may record it as new. Where the operand's record stays, the step's goes if
+  it is between the same two surfaces at a contact both ends of which lie on the operand's piece (`same_contact`), so the neck is listed
+  once, by the bound of the whole. Two not proved the same both stay, a bound still. A record that stays names the
+  result's edges between its own two walls alone.
+- The work of this is charged to what the steps left of the operation's budget and is in its report.
+- Cost (op only, instructions:u, release, Sample, main to branch): two rods sunk 5e-6, united 16.742M to 16.952M (+1.3%),
+  subtracted 15.497M to 15.687M (+1.2%), then taken apart by a third rod 25.312M to 25.347M (+0.1%). A row of 20 rods with
+  19 necks: united 351.3M to 355.4M (+1.2%), taken apart by a rod 758.8M to 765.8M (+0.9%), by a block that fills one
+  line 749.7M to 756.8M (+0.9%), written and read 27.08M to 27.25M (+0.7%), 36,136 bytes. Exact touches within 0.1%.
+  Reading a record is linear in its contacts: 0.8M with one, 6.4M with 1,001, 23.1M with 4,001.
+- When a neck is no neck: no deeper than the rounding and what the two walls' records leave open all along the contact
+  (`own_near`: the straight edges, and their pcurves, whose segment lies within its own record of the contact's two ends, so
+  of all between; a curved edge can bow away between any points asked and is not taken). The
+  largest record of a whole wall, or an edge's box, hides the middle rod's second neck behind the depth its first one
+  left on the far side (a row along (1, -1, 0) of rods about (1, 1, 1)).
+- Along a line (`strip_bound`, `strip_section`): the extent of each face and the travel from the contact to its far
+  end are read apart; a leaning wall widens or narrows its circle by the slip, and inside a wall no figure is claimed
+  unless the narrowed circle is still wider than the rod; the curvatures' difference is `(R - slip - r) / r (R - slip)`;
+  a plane's side is `1 / cos` longer than its extent along the rod.
+- At a point (`closest_cap`): planes, balls and rods are read at the lens's deepest place, from centres, axes and
+  planes, so the bound does not hang on where stage 4 put the contact.
+- Every other pair (a torus, a cone or a net at a point; along a line all but a rod with a rod or a plane) had a
+  second-order figure, a model and no bound. It is no longer recorded: the lens is named on its faces and the body
+  notes `Owed::LensBound` (79), which `scx_mass::Mass::removed_owed` gives beside the volume, also after a reload; the
+  sum `Mass::removed` is no bound then (PF6834).
+- sampled: `LensBound`, pending. retries: none.

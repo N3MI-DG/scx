@@ -341,7 +341,9 @@ impl fmt::Display for ReadCause {
                 f.write_str("a led support of format version 23 recorded its first lead alone")
             }
             Self::BadAccuracy => f.write_str("a recorded accuracy is negative"),
-            Self::BadRemoved => f.write_str("a removed feature's area or bound is negative"),
+            Self::BadRemoved => f.write_str(
+                "a removed feature's area or bound is negative, or an edge it names is not the body's",
+            ),
             Self::BadReads { count } => write!(
                 f,
                 "a certificate names {count} inputs, over {}",
