@@ -13181,7 +13181,7 @@ mod tests {
 
     /// The first-order reach `|k - u| |S_u|` from `p` to the `u` knot line `k`, on its side:
     /// the reading [`super::near_kink`] no longer takes.
-    fn first_order(s: &Surface, p: scx_num::vector2d::Point2, k: f64) -> f64 {
+    fn first_order(s: &Surface, p: Point2, k: f64) -> f64 {
         use scx_nurbs::Approach;
         let side = if k < p.x {
             Approach::Below
