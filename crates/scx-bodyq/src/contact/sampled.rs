@@ -284,7 +284,9 @@ fn features<'a>(
         if !seen.insert(edge.id()) {
             continue;
         }
-        let (near, _) = onto_edge_at(edge, p, None, budget, stop)?;
+        let Some((near, _)) = onto_edge_at(edge, p, None, budget, stop)? else {
+            continue;
+        };
         if near.point.distance(p) <= reach {
             out.push(Feature::Edge(edge));
         }
@@ -339,7 +341,9 @@ fn project(
             }))
         }
         Feature::Edge(edge) => {
-            let (spot, t) = onto_edge_at(edge, p, hint.t, budget, stop)?;
+            let Some((spot, t)) = onto_edge_at(edge, p, hint.t, budget, stop)? else {
+                return Ok(None);
+            };
             hint.t = t.or(hint.t);
             let super::On::Body(entity) = spot.on else {
                 return Ok(None);

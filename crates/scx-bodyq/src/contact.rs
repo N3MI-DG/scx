@@ -66,7 +66,7 @@ use core::cmp::Ordering;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BinaryHeap};
 
-use scx_brep::{Brep, Edge, EdgeShape, Entity, Face, FaceId, FaceNode, Region, UvSide};
+use scx_brep::{Brep, Edge, EdgeShape, Entity, Face, FaceId, FaceNode, Region, UseGeom, UvSide};
 use scx_curve::{Circle, Curve};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Decision, DecisionSite, MarkSampled, Proofs, Site};
@@ -787,8 +787,8 @@ fn piece<'a>(of: Of<'a>, span: Option<(&'a Curve, f64, f64)>) -> Option<Piece<'a
         }
         (Some((c, t0, t1)), _) => c.point_over(Ivl::new(t0, t1)),
         (None, Of::Edge(edge)) => {
-            let q = edge.start().point();
-            Point3::new(Ivl::from(q.x), Ivl::from(q.y), Ivl::from(q.z))
+            let (bx, _) = collapsed(edge)?;
+            return Some(Piece { of, span, bx });
         }
         (None, Of::Probe(..)) => return None,
     };
@@ -1494,7 +1494,9 @@ fn onto(
     }
     let mut best: Option<(f64, Spot)> = None;
     for u in face.uses() {
-        let foot = onto_edge(u.edge(), p, None, budget, stop)?;
+        let Some(foot) = onto_edge(u.edge(), p, None, budget, stop)? else {
+            continue;
+        };
         let d = foot.point.distance(p);
         if best.is_none_or(|(e, _)| d < e) {
             best = Some((d, foot));
@@ -1504,7 +1506,7 @@ fn onto(
 }
 
 /// The nearest point of `edge` to `p` this method finds: its curve's foot inside its
-/// interval, else the nearer end vertex. On a NURBS curve of degree 2 or more the foot is
+/// interval, else the nearer end ([`ends`]); `None` for a collapsed edge with no one place. On a NURBS curve of degree 2 or more the foot is
 /// Newton's from `start` (a piece's middle), or from the nearest of [`EDGE_STARTS`] points
 /// spread over the interval, alone ([`Curve::point_near`]), not the certified search: as on
 /// a face ([`onto`]), a witness needs only points of the boundary (row PF4304).
@@ -1514,8 +1516,8 @@ fn onto_edge(
     start: Option<f64>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Spot, BodyqError> {
-    onto_edge_at(edge, p, start, budget, stop).map(|(spot, _)| spot)
+) -> Result<Option<Spot>, BodyqError> {
+    Ok(onto_edge_at(edge, p, start, budget, stop)?.map(|(spot, _)| spot))
 }
 
 /// [`onto_edge`] with the curve parameter of the point where it is the curve's foot (`None`
@@ -1526,7 +1528,7 @@ fn onto_edge_at(
     start: Option<f64>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(Spot, Option<f64>), BodyqError> {
+) -> Result<Option<(Spot, Option<f64>)>, BodyqError> {
     let near = match edge.shape() {
         EdgeShape::Curve {
             curve: curve @ Curve::Nurbs(n),
@@ -1566,40 +1568,77 @@ fn onto_edge_at(
         edge_foot(edge, p, budget, stop)?.map(|(t, q, d)| (d, q, t))
     };
     let mut best = foot.map(|(d, q, t)| (d, Spot::body(Entity::Edge(edge.id()), q), Some(t)));
-    for spot in ends(edge) {
+    for spot in ends(edge).into_iter().flatten() {
         let d = spot.point.distance(p);
         if best.is_none_or(|(e, _, _)| d < e) {
             best = Some((d, spot, None));
         }
     }
-    let (_, foot, t) = best.unwrap_or_else(|| {
-        (
-            0.0,
-            Spot::body(Entity::Vertex(edge.start().id()), edge.start().point()),
-            None,
-        )
-    });
-    Ok((foot, t))
+    Ok(best.map(|(_, foot, t)| (foot, t)))
 }
 
-/// The two ends of `edge` as points of its faces: where its curve ends, which is its vertex's
-/// point to rounding or, where the vertex is stored a reach from the curve, not the vertex's (a
-/// ball's pole a zone past the rim that stops short of it, row PF6524). A collapsed edge is its
-/// vertex.
-fn ends(edge: Edge<'_>) -> [Spot; 2] {
-    let (start, end) = (edge.start(), edge.end());
-    let at = match edge.shape() {
-        EdgeShape::Curve { curve, interval } => {
-            [curve.point(interval.min()), curve.point(interval.max())]
-        }
-        EdgeShape::Collapsed => [start.point(), end.point()],
-    };
+/// Where the collapsed `edge` stands on its faces: a certified box of the points its uses' uv
+/// have on their surfaces, and that point, `None` where two uses put it
+/// apart; `None` for a vertex not finite. It is the vertex's
+/// point where the uses reach it to rounding (a whole ball's pole, a corner at a pole, an apex);
+/// where a rim stops short of the pole, the edge only closes the loop at the rim's end, and the
+/// vertex stored at the pole is no point of the face (row PF6524: a cap's rim a zone from the
+/// pole). A use with no box is taken to reach its vertex.
+fn collapsed(edge: Edge<'_>) -> Option<(Extent3d, Option<Point3>)> {
+    let v = edge.start().point();
+    let here = Extent3d::from_point(v)?;
+    let mut all: Option<Extent3d> = None;
+    let mut at: Option<Point3> = None;
+    let mut one = true;
+    for u in edge.uses() {
+        let (uv, on) = match u.geom() {
+            UseGeom::Point(p) => (Extent2d::from_bounds(p.x, p.y, p.x, p.y), *p),
+            UseGeom::Pcurve { curve, interval } => {
+                let b = curve.point_over(Ivl::new(interval.min(), interval.max()));
+                (
+                    Extent2d::from_bounds(b.x.lo, b.y.lo, b.x.hi, b.y.hi),
+                    curve.point(interval.min()),
+                )
+            }
+        };
+        let s = u.face().surface();
+        let bx = uv.and_then(|uv| s.box_over(uv)).unwrap_or(here);
+        let q = s.point(on);
+        let near = 64.0 * ROUND * (1.0 + scale(&bx));
+        let (bx, q) = if v.distance(q) <= near && (bx.max() - bx.min()).length() <= near {
+            (here, v)
+        } else {
+            (bx, q)
+        };
+        one &= at.is_none_or(|p| p.distance(q) <= near);
+        at = at.or(Some(q));
+        all = Some(all.map_or(bx, |x| x.union(bx)));
+    }
+    Some(match all {
+        Some(bx) => (bx, at.filter(|_| one)),
+        None => (here, Some(v)),
+    })
+}
+
+/// The ends of `edge` as points of its faces: where its curve ends, which is its vertex's point
+/// to rounding or, where the vertex is stored a reach from the curve, not the vertex's; a
+/// collapsed edge's one point ([`collapsed`]), none where its uses put it apart.
+fn ends(edge: Edge<'_>) -> [Option<Spot>; 2] {
     let spot = |v: scx_brep::Vertex<'_>, q: Point3| {
         let held = v.point().distance(q) <= ROUND * v.point().to_vec().max_dimension();
         Spot::body(Entity::Vertex(v.id()), if held { v.point() } else { q })
     };
-    let [s, e] = at;
-    [spot(start, s), spot(end, e)]
+    let (start, end) = (edge.start(), edge.end());
+    match edge.shape() {
+        EdgeShape::Curve { curve, interval } => [
+            Some(spot(start, curve.point(interval.min()))),
+            Some(spot(end, curve.point(interval.max()))),
+        ],
+        EdgeShape::Collapsed => [
+            collapsed(edge).and_then(|(_, q)| q).map(|q| spot(start, q)),
+            None,
+        ],
+    }
 }
 
 /// The nearest point of the face, edge or probe curve a cell or piece is of, as [`onto`],
@@ -1623,8 +1662,7 @@ fn onto_part(
             span.map(|(_, t0, t1)| 0.5 * (t0 + t1)),
             budget,
             stop,
-        )
-        .map(Some),
+        ),
         Part::Piece(Piece {
             of: Of::Probe(curve, over),
             ..
@@ -1670,10 +1708,10 @@ fn witness(
                     point: c.point(t),
                 })
             }
-            (None, Of::Edge(edge)) => Some(Spot::body(
-                Entity::Vertex(edge.start().id()),
-                edge.start().point(),
-            )),
+            (None, Of::Edge(edge)) => {
+                let [at, _] = ends(edge);
+                at
+            }
             (None, Of::Probe(..)) => None,
         },
         Part::Node(_) => None,
