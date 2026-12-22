@@ -691,59 +691,8 @@ fn carried(
     Ok((frame, turn, outer, holes))
 }
 
-/// The profile where the path brings it to a bend ([`carried`]).
-pub(super) struct Placed {
-    pub(super) frame: Frame,
-    pub(super) turn: f64,
-    pub(super) region: Region,
-}
-
-/// [`carried`] as a region.
-pub(super) fn placed(
-    profile: &Region,
-    plane: &Frame,
-    path: &Path,
-    bend: &Bend,
-    res: Resolution,
-) -> Result<Placed, MakeError> {
-    let (frame, turn, outer, holes) = carried(profile, plane, path, bend)?;
-    let region = Region::new(outer, holes, res)?;
-    Ok(Placed {
-        frame,
-        turn,
-        region,
-    })
-}
-
-/// A piece of a profile cut along a bend's axis, each of its segments naming the profile's.
-pub(super) struct Cut {
-    pub(super) region: Region,
-    pub(super) sources: scx_planar::Sources,
-    pub(super) basis: Option<Basis>,
-}
-
 /// `mapped`, `profile` carried to `bend` ([`carried`]), cut along the axis: its pieces nearer the
-/// path (`near`) or past the axis.
-pub(super) fn cut_at_axis(
-    mapped: &Region,
-    near: bool,
-    bend: &Bend,
-    profile: &Region,
-    cx: &Cx<'_>,
-) -> Result<Vec<Cut>, MakeError> {
-    pieces_at_axis(mapped, near, bend, profile, cx)?
-        .into_iter()
-        .map(|p| {
-            Ok(Cut {
-                region: p.region,
-                sources: p.sources.ok_or(MakeError::Defect(Defect::Interval))?,
-                basis: p.basis,
-            })
-        })
-        .collect()
-}
-
-/// [`cut_at_axis`], as the planar Boolean gives the pieces.
+/// path (`near`) or past the axis, each segment naming the profile's.
 fn pieces_at_axis(
     mapped: &Region,
     near: bool,

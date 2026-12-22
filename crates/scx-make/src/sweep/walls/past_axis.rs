@@ -708,7 +708,7 @@ impl Build<'_, '_> {
             .find(|&q| !bend(q))
             .ok_or(MakeError::Defect(Defect::Interval))?;
         let surface = self.surface(leg, i)?;
-        let mut side = |build: &mut Self, j: usize| {
+        let side = |build: &mut Self, j: usize| {
             let mut uses = Vec::with_capacity(pieces.len());
             for &q in &pieces {
                 if !build.on_axis(q, 0, j) {
@@ -788,7 +788,7 @@ impl Build<'_, '_> {
         let (bottom, top) = (row(self, p)?, row(self, p + 1)?);
         let pole = !matches!(s.surface, Surface::Plane(_));
         // the side at one end: a rail, or where the end is on the axis a collapsed edge there
-        let mut side = |build: &mut Self, tip: Tip| {
+        let side = |build: &mut Self, tip: Tip| {
             if let Tip::Vertex(j) = tip
                 && !build.on_axis(p, 0, j)
             {
@@ -805,7 +805,7 @@ impl Build<'_, '_> {
             || (matches!(s.surface, Surface::Cone(_)) && off != [0.0; 2]);
         if !by_hand {
             let mut uses = bottom;
-            let mut push =
+            let push =
                 |uses: &mut Uses, (e, sense): (EdgeId, Option<Sense>), way: Sense| match sense {
                     Some(s) if way == Sense::Forward => uses.push((e, s)),
                     Some(s) => uses.push((e, s.reversed())),
