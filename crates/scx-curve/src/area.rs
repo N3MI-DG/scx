@@ -66,15 +66,14 @@ pub struct AreaPart {
     pub length: f64,
 }
 
-/// The vector of intervals' middles, and the length of their half widths (rounded up): an
-/// enclosure read as a value and a bound on its distance from every point of the box.
+/// The vector of intervals' middles, and a bound on their distance from every point of the box.
+/// A middle is rounded, so it can stand nearer one end than the other (`[1, 1.next_up()]` has the
+/// middle 1): each coordinate counts the farther end from the middle that is returned.
 fn settled(v: Vec3<Ivl>) -> (Vec3, f64) {
-    let half = |i: Ivl| scx_num::interval::round_up(0.5 * (i.hi - i.lo));
-    let r = Vec3::new(half(v.x), half(v.y), half(v.z)).length();
-    (
-        Vec3::new(v.x.mid(), v.y.mid(), v.z.mid()),
-        r * (1.0 + gamma(2)),
-    )
+    let at = v.map(Ivl::mid);
+    let far = |i: Ivl, m: f64| scx_num::interval::round_up((i.hi - m).max(m - i.lo));
+    let r = Vec3::new(far(v.x, at.x), far(v.y, at.y), far(v.z, at.z)).length();
+    (at, r * (1.0 + gamma(4)))
 }
 
 fn lift(v: Vec3) -> Vec3<Ivl> {
@@ -391,6 +390,26 @@ mod tests {
     use scx_nurbs::KnotVector;
 
     use crate::{Circle, Line};
+
+    /// The bound reaches both ends of the box from the middle it is given with, however the middle
+    /// rounds: `[1, 1.next_up()]` has the middle 1, a whole ulp from its other end.
+    #[test]
+    fn a_settled_box_is_bounded_from_its_stored_middle() {
+        let one = Ivl::new(1.0, 1.0_f64.next_up());
+        let (at, r) = settled(Vec3::splat(one));
+        assert!(at.x >= one.lo && at.x <= one.hi);
+        assert!(
+            r >= 3.0_f64.sqrt() * f64::EPSILON && r <= 2.0 * f64::EPSILON,
+            "{r:e}"
+        );
+        let (at, r) = settled(Vec3::new(
+            Ivl::from(2.0),
+            Ivl::new(-3.0, 5.0),
+            Ivl::from(0.0),
+        ));
+        assert_eq!(at, Vec3::new(2.0, 1.0, 0.0));
+        assert!((4.0..4.0 + 1e-14).contains(&r), "{r:e}");
+    }
 
     fn spline(points: &[[f64; 3]], degree: usize, knots: &[f64]) -> Curve {
         let k = KnotVector::new(degree, knots.to_vec()).unwrap();

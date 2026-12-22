@@ -33,7 +33,7 @@
 //! - **Ends.** A first or last section that is a point gives a sheet that closes on it, and so
 //!   does an open sheet's side whose curves start, or end, at one point.
 
-use scx_brep::op::Cx;
+use scx_brep::op::{Cx, note_owed};
 use scx_brep::{Brep, EdgeId, FaceId};
 use scx_num::budget::Stop;
 
@@ -1193,6 +1193,7 @@ fn written(
     corners: &[usize],
     cx: &mut Cx<'_>,
 ) -> Result<Written, MakeError> {
+    let mark = cx.scratch.owed_mark();
     let zone = cx.doc.resolution().zone().mm();
     // every loop's skin first: a refused one costs no assembly
     let mut skins = Vec::with_capacity(loops.len());
@@ -1323,7 +1324,10 @@ fn written(
             *slot = Some(cap_face(&mut asm, cap, k != 0, &rings)?);
         }
     }
-    let body = finish_solid(asm)?;
+    let mut body = finish_solid(asm)?;
+    // what its walls owe is the body's, whether or not the caller settles its scratch: its
+    // warnings are read from the body
+    let _ = note_owed(&mut body, cx.scratch, mark);
     Ok((body, walls, ends))
 }
 

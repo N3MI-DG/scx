@@ -28,6 +28,7 @@ use scx_make::loft::{
 use scx_make::{Made, MakeError, PatchSide, Span};
 use scx_mass::{RelAccuracy, area};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -37,6 +38,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_planar::{Polycurve, Segment};
 use scx_surface::Surface;
+
+use crate::loft_owing::sampled_on;
 
 type P = [f64; 3];
 
@@ -1736,6 +1739,7 @@ fn a_flat_wall_under_a_bulge_is_read_from_its_curve() {
                 let face = m.body.faces().next().unwrap();
                 assert!(matches!(face.surface(), Surface::Plane(_)), "{bulged}");
                 near(area_of(&m.body), 1.0 - 0.2925 * bulged, 1e-10);
+                assert_eq!(sampled_on(&m), [], "{bulged}");
             }
         }
     }
@@ -1809,10 +1813,154 @@ fn a_bulge_past_the_line_opposite_is_folded() {
                 [scx_make::loft::Leave::default(); 2],
                 &mut PlainCx::new().cx(&Document::default()),
             );
-            assert_eq!(counts(&touch.unwrap().body), ([1, 4, 4], 4), "{w}");
+            let touch = touch.unwrap();
+            assert_eq!(counts(&touch.body), ([1, 4, 4], 4), "{w}");
+            // built with its touch not settled, and said so
+            assert_eq!(sampled_on(&touch), [Owed::FlatWallFold], "{w}");
         }
     }
     // The two parts of the area cancel.
     let r = refused(&bulge(1.0 / 0.2925, 1.0), 1);
     assert!(matches!(r, LoftRefusal::Folded { .. }), "{r:?}");
+}
+
+/// The sheet between two curves asked without a check: what it is built as is asserted, or its
+/// refusal.
+fn asked(sections: &[Vec<PatchSide>]) -> Result<Made<LoftSheet>, MakeError> {
+    loft_sheet(
+        sections,
+        1,
+        [scx_make::loft::Leave::default(); 2],
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+}
+
+/// The curve of the control points `points` with the inner knots `inner`, and the line `y = 1`
+/// over it from `x = 0` to 1, in either order.
+fn under_a_line(degree: usize, inner: &[f64], points: &[[f64; 2]]) -> [[Vec<PatchSide>; 2]; 2] {
+    let mut knots = vec![0.0; degree + 1];
+    knots.extend(inner);
+    knots.extend(vec![1.0; degree + 1]);
+    let knots = KnotVector::new(degree, knots).unwrap();
+    let points = points.iter().map(|&[x, y]| [x, y, 0.0]).collect();
+    let c = NurbsCurve::new(knots, points, None).unwrap();
+    let on = Extent1d::new(0.0, 1.0).unwrap();
+    let low = vec![PatchSide::new(Curve::Nurbs(c.into()), on)];
+    let high = vec![line([0.0, 1.0, 0.0], [1.0, 1.0, 0.0])];
+    [[low.clone(), high.clone()], [high, low]]
+}
+
+/// PF6572: a pass over the line opposite is a fold from a few zones on, and one of less than the
+/// zone is neither called a fold nor passed over in silence. Three zones under it owes nothing.
+#[test]
+fn a_shallow_pass_over_the_line_opposite_is_folded() {
+    let zone = Document::default().resolution().zone().mm();
+    let over = |zones: f64| {
+        let [low, high] = bulge(2.25 * (1.0 + zones * zone), 1.0);
+        [[low.clone(), high.clone()], [high, low]]
+    };
+    for zones in [3.0, 10.0, 100.0] {
+        for sections in over(zones) {
+            let r = refusal(asked(&sections));
+            assert!(matches!(r, LoftRefusal::Folded { .. }), "{zones}: {r:?}");
+        }
+    }
+    for (zones, owed) in [(-3.0, vec![]), (0.3, vec![Owed::FlatWallFold])] {
+        for sections in over(zones) {
+            let m = asked(&sections).unwrap();
+            assert_eq!(counts(&m.body), ([1, 4, 4], 4), "{zones}");
+            assert_eq!(sampled_on(&m), owed, "{zones}");
+        }
+    }
+}
+
+/// A pass over the line whose top is far from the middle of its stretch: `y - 1` is
+/// `(t - 0.3) (r - t)^5 / (0.3 r^5)` at `x = t`, over the line from 0.3 to `r` and highest a sixth
+/// of the way. At `r` = 0.4 its top is 2.2e-5 over the line and its middle 5e-6, within the
+/// zone; at 0.36 the top is within the zone too.
+#[test]
+fn a_pass_with_its_top_away_from_the_middle_is_folded() {
+    let sections = |r: f64| {
+        // Bernstein coefficients, a linear factor (its values at 0 and 1) at a time
+        let mut y = vec![1.0 / (0.3 * fmath::powi(r, 5))];
+        for [at_0, at_1] in [[-0.3, 0.7]].into_iter().chain([[r, r - 1.0]; 5]) {
+            let n = y.len();
+            y = (0..=n)
+                .map(|i| {
+                    let low = if i < n {
+                        y[i] * (n - i) as f64 * at_0
+                    } else {
+                        0.0
+                    };
+                    let high = if i > 0 {
+                        y[i - 1] * i as f64 * at_1
+                    } else {
+                        0.0
+                    };
+                    (low + high) / n as f64
+                })
+                .collect();
+        }
+        let points: Vec<[f64; 2]> = y
+            .iter()
+            .enumerate()
+            .map(|(i, y)| [i as f64 / 6.0, 1.0 + y])
+            .collect();
+        under_a_line(6, &[], &points)
+    };
+    for r in [0.45, 0.4] {
+        for s in sections(r) {
+            let got = refusal(asked(&s));
+            assert!(matches!(got, LoftRefusal::Folded { .. }), "{r}: {got:?}");
+        }
+    }
+    for s in sections(0.36) {
+        let m = asked(&s).unwrap();
+        assert_eq!(counts(&m.body), ([1, 4, 4], 4));
+        assert!(sampled_on(&m).contains(&Owed::FlatWallFold));
+    }
+}
+
+/// A side that runs along the line opposite for a while: where it comes back the wall is pinched
+/// to nothing there, built and owed for; where it goes on to the other side, the wall is folded.
+#[test]
+fn a_side_that_runs_along_the_line_opposite_is_owed_or_folded() {
+    let along = |last: f64| {
+        let at = [0.0, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0];
+        let points = at.map(|x| {
+            let y = if x <= 0.0 {
+                0.0
+            } else if x >= 1.0 {
+                last
+            } else {
+                1.0
+            };
+            [x, y]
+        });
+        under_a_line(3, &[0.25, 0.5, 0.75], &points)
+    };
+    for s in along(0.0) {
+        let m = asked(&s).unwrap();
+        assert_eq!(counts(&m.body), ([1, 4, 4], 4));
+        assert!(sampled_on(&m).contains(&Owed::FlatWallFold));
+    }
+    for s in along(3.0) {
+        let got = refusal(asked(&s));
+        assert!(matches!(got, LoftRefusal::Folded { .. }), "{got:?}");
+    }
+}
+
+/// Weights far apart leave the area's bound wide: the wall is never called folded for it.
+#[test]
+fn a_wall_beside_weights_far_apart_is_not_called_folded() {
+    for w in [1e-6, 1e-3, 1e3, 1e6] {
+        // the curve stays within its control polygon, under the line
+        let [low, high] = bulge(0.9, w);
+        for sections in [[low.clone(), high.clone()], [high, low]] {
+            let m = asked(&sections).unwrap_or_else(|e| panic!("{w}: {e:?}"));
+            assert_eq!(counts(&m.body), ([1, 4, 4], 4), "{w}");
+            let plane = matches!(m.body.faces().next().unwrap().surface(), Surface::Plane(_));
+            assert!(plane || sampled_on(&m) == [Owed::FlatWallFold], "{w}");
+        }
+    }
 }

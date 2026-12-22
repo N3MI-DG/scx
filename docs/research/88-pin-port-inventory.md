@@ -142563,11 +142563,17 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
 - `Curve::area_part` now bounds a rational NURBS curve's part too (the pin gives none): the series of `1 / w²` about the
   middle weight, integrated term by term in Bernstein form, its rest bounded, the piece halved until the rest is below
   rounding. Its other caller, `scx-local`'s cap plane, reads a rational side by it as well, where it refused the cap.
+- The sum is taken in outward-rounded intervals, straight terms and the product with the normal included
+  (`loft::wall_fold::twice_area`). A sign it does not settle is no refusal: the wall stays the skin's piece, owing
+  `Owed::FlatWallFold`. A sum shown thinner than the zone over the wall's size is `Folded`, as before.
+  `area.rs` `settled` bounds the box from the middle it returns to its farther end.
 - A wall whose curved side passes the side opposite was built the same way, and by the pin
-  (docs/12 `loft-sheet-crosses-itself`); only four straight sides were asked whether they cross. The sides are now asked
-  where they meet (`Curve::meetings`), and one that is on opposite sides of the other before and after such a place
-  is `Folded`. A touch, or a pass of no more than the zone, is not.
-- Not looked for: one side that crosses itself, and a side that leaves the wall exactly at a corner of two others.
+  (docs/12 `loft-sheet-crosses-itself`); only four straight sides were asked whether they cross. Now `Curve::meetings` is asked
+  of each pair (not of two straight neighbours). Proved to meet at shared corners only: the wall is clear. Else a fold is looked
+  for between the meetings and along them, and proved by the winding number of the sides about a disc one zone wide
+  (`loft::wall_fold`): any count but 0 and 1, the area counted positive, is `Folded`. Where neither is proved (a touch, a pass within
+  the zone, a shared run) the wall is built and owes `Owed::FlatWallFold`, with what the meetings owe.
+- Not looked for: one side that crosses itself and comes near no other.
 - Pin route: `skin_flat_walls::flat_spline_plane_within` takes the side of the skin's normal at the middle of its domain, a
   sample; the area's sign is proved, and is what the loop's direction needs. `replaced`, as the ledger says.
-- sampled: none. retries: none.
+- sampled: `Owed::FlatWallFold` (pending). retries: none.
