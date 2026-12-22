@@ -141958,3 +141958,22 @@ half; its solid half was covered by the block) and
   12 and 85.765592 at 16; the cone 926.560137 at 60. Pin 784a872481 gives the same three.
 - Tests: scx-local `extend.rs` `a_side_turned_past_half_a_turn_ends_on_the_turned_curve`,
   `a_corner_of_two_picked_edges_turns_with_the_ruling`, `a_flat_ruling_turned_across_the_axis_keeps_its_way`.
+
+## PF5079 as built (12-22): cad-geom slice S13, `mesh_qualification` and `retained_triangle` (research 107)
+
+SolidCraft's two modules at the pin 784a872481 onto scx types, in `scx_mesh` (`qualify.rs`): what its renderer asks of
+triangles before it relies on them. Each answer is one-sided, a yes certain. No new dependency.
+
+- `box_front`: whether a mesh is exactly a given box, and its two front triangles. Each refusal names its point,
+  triangle or face.
+- `FlatCap::{holds, face}`: the one labelled face that is a given flat cap, in `f32` as the renderer holds it. The
+  corners are read once, not twice. The pin's limit on the count of triangles is the caller's own.
+- `triangles_apart`: the separating axes, with the pin's allowance for rounding. A corner that is not a number is no
+  answer (docs/12 `triangle-gap-ignores-a-corner-not-a-number`), nor is an axis too short to square.
+- `rectangle_clears_box`, `stable_winding`: the pin's rules.
+- `view_stays_down` is the pin's `frustum_reaches_upper_z` turned round, so that a value that is not a number is a no.
+- Replaced by what scx had: `triangle_unit_normal` (`cross`, `normalized`: the same least length),
+  `area_and_signed_volume6` (`cross`, `length`, `triple_product`). `mesh_facet_edges` picks lines out of SolidCraft's
+  mesh record by label; it holds no geometry and stays there.
+- tests: `tests/qualify.rs`: the pin's seven but for `mesh_facet_edges` and the volume's, and the inputs above.
+- sampled: none. retries: none. slow-downs: none (new entries, not measured).

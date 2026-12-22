@@ -236,6 +236,7 @@ lines to read. They are judgement, not measurement.
 | S11 | `placement3` | `scx_dxf::place` | ~380 | 1: io `dxf3d.rs` |
 | S12 | mesh: `mass`, `placed_copy`, `polyline` | `scx_mesh`, `scx_algo::geom::polyline` | ~500 | 1 + 2: geom `mesh.rs`, engine `file.rs`, io `design.rs` |
 | S13 | render: `mesh_qualification`, `retained_triangle` | `scx_mesh` | ~600 | 3 + 4: gpu wavefront |
+| S13 as built (PF5079, 12-22) | `scx_mesh::{box_front, FlatCap, triangles_apart, rectangle_clears_box, view_stays_down, stable_winding}` | research 88 "PF5079 as built" | | |
 | rows | `constraint` (`PF4954`), `ellipse_distance` (`PF4952`), `emboss_patch` + emboss `cylinder` fns (`PF4953`), `symmetry`/`cage_symmetry` (`PF4951`), `numbered`, `blend_groups`, `surf`, `forms` | as §3 | | already rows or replaced: check, then list sites |
 | P2 | the port's own app-geometry sites: 420 keys not on main (adapter `crates/kernel` 261) | scx helpers, grouped by adapter file (`build.rs` 24, `body.rs` 14, `surface_kind.rs` 11, `meshbody.rs` 11, `sew.rs` 10...) | | inventory first, as its own row |
 

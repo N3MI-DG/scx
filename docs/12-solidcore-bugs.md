@@ -5638,3 +5638,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 784a872481, fixes on, `kernel-solidcore` `fair_faces`): `Ok`. The hole's edges are the same records at tolerance 1.4e-5, and the surface at their pcurves is up to 0.520 mm from them (0.471 with the edges kept). On the same sheet with no hole the edges stay exactly on it.
 - scx: a sheet with no hole gives the pin's energies; a face with a hole is refused by name (`NetUnsupported::Holes`, `Trimmed` for a trimmed border). A sheet of several whole faces round a hole fairs. `crates/scx-surfacing/tests/fair.rs` `a_face_with_a_hole_inside_its_net_is_refused`, `a_curved_ring_keeps_its_edges_and_with_tangent_its_normals_there`.
 - Row: none (scx refuses; fairing such a face with its trims held is beyond the pin). Seen: pin 784a872481.
+
+### `triangle-gap-ignores-a-corner-not-a-number`
+
+**SolidCraft calls two triangles far enough apart when a corner of one is not a number: the corner is left out.**
+- Input (`cad_geom::retained_triangle::triangle_gap_exceeds_clearance`): (0, 0, 0), (1, 0, 0), (0, 1, 0), and the same at z = 1 with one corner's z not a number, clearance 0.5.
+- Truth: nothing is known of the second triangle, so nothing is shown; the function's own words are that a no includes what it cannot tell.
+- solidcore (pin 784a872481, by reading): yes. `f64::min` and `f64::max` pass over a value that is not a number, so the span on z is that of the other two corners.
+- scx (PF5079): no: `crates/scx-mesh/tests/qualify.rs` `a_triangle_with_a_corner_that_is_no_number_is_not_apart`.
+- Row: none (scx right). Seen: pin 784a872481.
