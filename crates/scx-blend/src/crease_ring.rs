@@ -2442,16 +2442,16 @@ mod tests {
     use crate::Size;
 
     /// Row `PF6104`'s case: cylinder `a` (radius 1, length 6, along `x`) united with `b`
-    /// (radius 0.49) leaning 30.5 degrees from `x` towards `z`, and the ask of a round of 0.1
+    /// (radius 0.49) leaning `lean` degrees from `x` towards `z`, and the ask of a round of 0.1
     /// on their joint.
-    fn case() -> (Brep, [BlendAsk; 1]) {
+    fn case(lean: f64) -> (Brep, [BlendAsk; 1]) {
         let doc = Document::default();
         let mm = Length::from_mm;
         let fa = Frame::new(Point3::new(-3.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
         let a = scx_testkit::bodies::made::cylinder(&fa, mm(1.0), mm(6.0), &doc)
             .unwrap()
             .body;
-        let t = 30.5_f64.to_radians();
+        let t = lean.to_radians();
         let d = Vec3::new(scx_num::fmath::cos(t), 0.0, scx_num::fmath::sin(t));
         let fb = Frame::new(Point3::new(0.0, 0.0, 0.0), d, Vec3::X).unwrap();
         let b = scx_testkit::bodies::made::cylinder(
@@ -2490,11 +2490,13 @@ mod tests {
         (body, [ask])
     }
 
-    /// The crease's trace keeps the op's spent budget and its stop: neither is reported as
-    /// the trace's refusal (`Unrolled`, `NotExact`), which a geometric miss is.
-    #[test]
-    fn the_crease_trace_keeps_a_spent_budget_and_a_stop() {
-        let (body, asks) = case();
+    /// [`creases`] on one case, run on a budget and a stop.
+    type Run<'a> = dyn Fn(&mut Budget, &Stop) -> Result<Vec<Crease>, InsertError> + 'a;
+
+    /// [`creases`] on [`case`] at `lean`, given to `f` to run on its own budget and stop. Its
+    /// refusal here is [`InsertError::Crease`].
+    fn with_creases(lean: f64, f: impl FnOnce(&Run<'_>)) {
+        let (body, asks) = case(lean);
         let doc = Document::default();
         let tol = doc.resolution().approx();
         let fresh = Stop::new();
@@ -2533,21 +2535,58 @@ mod tests {
             let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
             creases(&body, &t, &sheet, round_id, face, &refused, budget, &mut cx)
         };
-        // the geometry: one crease, on the disc, across the round's seam
-        let found = run(&mut Budget::unlimited(), &fresh).unwrap();
-        assert_eq!(found.len(), 1);
-        assert!(found[0].seam.is_some());
-        // a spent budget
-        assert!(matches!(
-            run(&mut Budget::new(0), &fresh),
-            Err(InsertError::Exhausted(_))
-        ));
-        // a stop
-        let stopped = Stop::new();
-        stopped.set();
-        assert!(matches!(
-            run(&mut Budget::unlimited(), &stopped),
-            Err(InsertError::Stopped)
-        ));
+        f(&run);
+    }
+
+    /// The crease's trace keeps the op's spent budget and its stop: neither is reported as
+    /// the trace's refusal (`Unrolled`, `NotExact`), which a geometric miss is.
+    #[test]
+    fn the_crease_trace_keeps_a_spent_budget_and_a_stop() {
+        with_creases(30.5, |run| {
+            // the geometry: one crease, on the disc, across the round's seam
+            let found = run(&mut Budget::unlimited(), &Stop::new()).unwrap();
+            assert_eq!(found.len(), 1);
+            assert!(found[0].seam.is_some());
+            // a spent budget
+            assert!(matches!(
+                run(&mut Budget::new(0), &Stop::new()),
+                Err(InsertError::Exhausted(_))
+            ));
+            // a stop
+            let stopped = Stop::new();
+            stopped.set();
+            assert!(matches!(
+                run(&mut Budget::unlimited(), &stopped),
+                Err(InsertError::Stopped)
+            ));
+        });
+    }
+
+    /// At lean 30.31 the dip's crescent is no face at the resolution and the crease is refused
+    /// ([`stands_apart`]): only on a budget its searches fit in. Every smaller limit tried, down
+    /// from one unit short, is answered as spent, never as that refusal.
+    #[test]
+    fn a_budget_short_of_the_crescent_s_searches_is_spent_not_a_refusal() {
+        with_creases(30.31, |run| {
+            let mut whole = Budget::unlimited();
+            assert!(matches!(
+                run(&mut whole, &Stop::new()),
+                Err(InsertError::Crease { .. })
+            ));
+            let used = whole.used();
+            assert!(used > 100, "{used}");
+            let mut fits = Budget::new(used);
+            assert!(matches!(
+                run(&mut fits, &Stop::new()),
+                Err(InsertError::Crease { .. })
+            ));
+            for short in (1..=20).chain((40..=used).step_by(100)) {
+                let got = run(&mut Budget::new(used - short), &Stop::new());
+                assert!(
+                    matches!(got, Err(InsertError::Exhausted(_))),
+                    "{short} short of {used}"
+                );
+            }
+        });
     }
 }
