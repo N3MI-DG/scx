@@ -302,6 +302,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`equal-crossing-rounds-built-a-and-b`](#equal-crossing-rounds-built-a-and-b): two equal rounds (or equal chamfers) whose bands cross all along a face they share are refused in solidcore and built as their `A ∩ B` in scx (rule B).
 - [`solidcore-curve-type-at-a-touch`](#solidcore-curve-type-at-a-touch): a rim along which two walls cross, touching at its middle, is labelled tangent by the pin; scx reads the other fractions and labels it crossing.
 - [`setback-corner-sharp-edges-refused`](#setback-corner-sharp-edges-refused): three concave rounds meeting at a saddle vertex with sharp convex edges between them are refused by solidcore; scx builds a smooth setback corner in which the sharp edges fade out to points.
+- [`cylinder-spring-follows-its-origin`](#cylinder-spring-follows-its-origin): a set-back corner beside a cylinder moves up to 0.31 mm with where the cylinder's origin lies along its axis (1000 mm away), the solid being the same.
 - [`widest-wedge-bound-out-of-pieces`](#widest-wedge-bound-out-of-pieces): an unequal chamfer on a rim whose wedge varies is measured at a wedge set by the widest wedge's bound; the pin's bound runs out of pieces on a leaning hole's rim and is looser, scx's meets its gap.
 - [`union-splits-wall-on-seam-past-footprint-corner`](#union-splits-wall-on-seam-past-footprint-corner): a cylinder united with an equal one leaning out of it keeps the first's wall as two faces, split along its seam from the corner of the other's footprint; scx keeps one.
 - [`union-splits-foot-arcs-mid-face`](#union-splits-foot-arcs-mid-face): a box through a ball's top united with it gets a vertex in the middle of two of its four foot arcs; scx has none there.
@@ -3762,6 +3763,18 @@ Evidence: scx-difftest t_fillets/oracles.rs `sloped_boss_chamfer_takes_off_its_f
 
 Evidence: scx-blend tests/setback_insert.rs `a_setback_just_past_the_rails_crossing_names_one_its_real_fill_builds`; research 88, "repin-setback-1 slice 1 as built".
 
+### `cylinder-spring-follows-its-origin`
+
+**The edge a setback corner's fill leaves on a cylinder (the spring) depends on where the cylinder's origin lies along its axis, so one body described two ways gets two corners.**
+- Input: the disc of radius 10, z 0 to 10, less `x > 4`; the three edges at (4, sqrt 84, 10) rounded 1, a setback of 3 asked there. The disc's cylinder drawn from z = 0, or from z = -10, -100 or -1000 and cut off at z = 0: the same solid, 2348.919228459 each time.
+- Truth: the answer belongs to the solid, so all four are one body (no closed form for the fill itself).
+- solidcore (784a872481, probe): 2335.398225097, 2335.530575256, 2335.479819612 and 2335.308553614, each passing its check. The spring on the cylinder moves 0.003227, 0.032159 and 0.308256 mm from the first.
+- Cause: `blend_setback/spring.rs` `spring_curve` replaces the axial `h W` (degree 6) by a quartic whose middle coefficient is its neighbours' mean, with `h` measured from the cylinder's origin. Moving the origin by `a` adds `a W`, whose own middle coefficient is not its neighbours' mean.
+- Beside it: from the origin -1 to -10 the spring moves only 0.003 mm, but the volume jumps 0.13 mm^3 and the fill's inner edges 0.055 mm. The fill takes the least degree from 3 to 9 whose certificate holds: 5 at the origins 0 and -1, 4 from -10 on (read in scx, whose bodies are the same). Held at degree 5, scx gives 2335.398114 and 2335.397117 at -1 and -10, with no jump.
+- scx: the same formula (`setback/spring_on.rs` `spring_net`) and the same bodies, 2335.398225063, 2335.530575222, 2335.479819578 and 2335.308553579, Full clean: a pin bug carried by the port.
+
+Evidence: a probe of each kernel, 12-22; the formula alone gives the same 0.308256. Current pin.
+
 ### `curved-least-arc-foot-missed`
 
 **At an acute corner beside a cylinder, the pin's least setback (`fillet_least_setback`, solidcore's `RailsCross` refusal from `curved_least`) misses how far the corner ball's foot lies along the top arc once that foot nears the arc's middle.**
@@ -3769,6 +3782,7 @@ Evidence: scx-blend tests/setback_insert.rs `a_setback_just_past_the_rails_cross
 - Truth: the ball touching the three faces has its centre at (-4 - r, y, 10 - r) with y^2 + (4 + r)^2 = (10 - r)^2. The plane square to the top arc through it lies 10 (atan2(y, -4 - r) - atan2(sqrt 84, -4)) along the arc; the other rounds' runs are sqrt 84 - y (the chord) and r (the upright), and the least is the largest: the arc's, 9.213624 at r = 2.9, 10.837226 at 2.99, and 11.592795 at 3 (y = 0, the arc's middle).
 - solidcore (ba1011fe0d): 23.185590 at r = 2.9 (the whole arc: its Newton along the arc ran to the far end), and the chord's run at 2.99 and 3 (8.636001, and 9.165148, sqrt 84 less the y of about 3e-6 its Newton leaves at the double root): its foot along the arc came out shorter. At r = 0.5, 1, 2 and 2.5 it gives the closed form to 1e-11.
 - scx: the closed form at every r to 1e-9; at r = 3, 11.592789, where the y left at the double root puts the foot 6e-6 short of the middle.
+- Two more (784a872481, row PF6519): the disc less `x > -1` with r 4.49 and less `x > 1` with r 5.49. The foot lies 13.854002 and 15.767526 mm along the arc; the pin names 9.480833 and 9.525610, the chord's runs. No body is wrong for it: on a disc 30 high it refuses every setback tried from 9.6 to 16.5. scx had the same two answers until that row.
 - Evidence: scx-blend tests/curved_setback.rs `least_setback_at_an_acute_cylinder_corner_reaches_along_the_arc`; research 88, "repin-setback-2 slice 1". Row PF2488. Current pin.
 
 ### `straight-corners-keep-rounded-runs`
