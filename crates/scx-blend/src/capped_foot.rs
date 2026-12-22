@@ -84,6 +84,8 @@ pub enum CappedFootError {
     /// The part of the fill under the top was not taken ([`Brep::part`]), by the kind of its
     /// failure.
     Under(ErrorKind),
+    /// The base's seam was not split where the fill ends on it.
+    Seam(scx_local::LocalError),
     /// The fill was not united with the body.
     Union(BooleanError),
     /// The union has no face on a round.
@@ -122,6 +124,7 @@ impl CappedFootError {
             }
             Self::Region(e) => e.kind(),
             Self::Split(e) | Self::Union(e) => e.kind(),
+            Self::Seam(e) => e.kind(),
             Self::Under(kind) => *kind,
             Self::NoneUnder | Self::NoRound => ErrorKind::Defect,
         }
@@ -156,6 +159,7 @@ impl core::fmt::Display for CappedFootError {
             Self::Split(e) => write!(f, "the fill is not split by the top: {e}"),
             Self::NoneUnder => write!(f, "none of the fill lies under the top"),
             Self::Under(_) => write!(f, "the fill under the top is not taken"),
+            Self::Seam(e) => write!(f, "the seam under the fill is not split: {e}"),
             Self::Union(e) => write!(f, "the fill is not united with the body: {e}"),
             Self::NoRound => write!(f, "the union has no face on a round"),
         }
@@ -170,6 +174,7 @@ impl scx_brep::Located for CappedFootError {
             Self::Mitre { vertex, cause } => [vertex.loci(), cause.loci()].concat(),
             Self::Region(c0) => c0.loci(),
             Self::Split(c0) | Self::Union(c0) => c0.loci(),
+            Self::Seam(c0) => c0.loci(),
             Self::Rounds
             | Self::Occupied
             | Self::Shape { .. }
@@ -552,6 +557,7 @@ impl Railed {
 
 /// The base's own seam, where it ends on the foot.
 struct Seam {
+    edge: EdgeId,
     at: VertexId,
     curve: Curve,
     over: Extent1d,
@@ -586,6 +592,7 @@ fn base_seam(body: &Brep, base: FaceId, ends: &BTreeMap<VertexId, usize>) -> Opt
             continue;
         };
         let seam = Seam {
+            edge,
             at,
             curve: curve.clone(),
             over: *interval,
@@ -645,7 +652,9 @@ fn fill(
     let tol = tolerance.mm();
     let res = Resolution::new(tolerance * 2.0).ok_or(InsertError::Full)?;
     let proofs = cx.settings.proofs;
-    // perf: the foot is traced a second time, every wall continued, once `read` has taken it
+    // perf: the foot is traced a second time, every wall continued, once `read` has taken it: a foot
+    // refused past here (a hole in the fill) costs 6.4 G instructions in Sample and 23.7 G in
+    // Prove, where it was refused at 1.1 G and 1.6 G before
     let past = crate::plan::plan_walls(body, asks, foot.base, tolerance, budget, cx.stop, proofs)
         .map_err(|e| match e {
         crate::PlanError::Exhausted(_) | crate::PlanError::Stopped => {
@@ -716,7 +725,7 @@ fn fill(
         }
     }
     let mut draft = Draft::default();
-    let reaches =
+    let (reaches, (seam, at)) =
         write(&mut draft, body, foot, &all, reach, budget, cx).map_err(|h| h.laid(draft.part))?;
     if !clear(body, foot, &reaches, tol) {
         return Err(Halt::No(CappedFootError::Occupied));
@@ -772,7 +781,15 @@ fn fill(
     }
     budget.charge(1)?;
     cx.stop.check()?;
-    let done = boolean(body, &part, BooleanOp::Union, cx)
+    // the base's seam is split where the fill's part of it ends, on the rail: a sampled round
+    // stands off the base by its bound there, so the seam run on whole touches the round again
+    // beside the rail (5e-4 mm in for 1.5e-7 on the 2 by 8 box). With an end there, and the
+    // fill's own seam leaving it the same way, the Boolean reads that touch as the end's
+    // (`face_touch_of_vertex`, row PF6388)
+    let cut = scx_local::split_edge(body, seam, at, cx)
+        .map_err(|e| Halt::No(CappedFootError::Seam(e)))?
+        .done;
+    let done = boolean(&cut.body, &part, BooleanOp::Union, cx)
         .map_err(|e| Halt::No(CappedFootError::Union(e)))?;
     let (changes, rounds) = crate::crease::own_region(
         done.changes,
@@ -810,6 +827,7 @@ fn fill(
     if made.is_empty() {
         return Err(Halt::No(CappedFootError::NoRound));
     }
+    let changes = cut.changes.then(changes, &done.body, |o| o);
     Ok((done.body, changes, made, Vec::new()))
 }
 
@@ -904,7 +922,8 @@ fn foot_side(body: &Brep, foot: &Foot) -> Option<Point3> {
     Some(body.vertex(*foot.uprights.keys().next()?)?.point())
 }
 
-/// `W` drafted from the mitred rounds `all`, and per round a box that holds its part of `W`.
+/// `W` drafted from the mitred rounds `all`: per round a box that holds its part of `W`, and
+/// the base's seam with the parameter at which `W`'s part of it ends.
 #[allow(clippy::too_many_lines)]
 fn write(
     d: &mut Draft,
@@ -914,7 +933,7 @@ fn write(
     reach: f64,
     budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Step<Vec<Extent3d>> {
+) -> Step<(Vec<Extent3d>, (EdgeId, f64))> {
     let tol = cx.doc.resolution().approx().mm();
     let base = some(body.face(foot.base))?;
     let mut at_foot: BTreeMap<VertexId, usize> = BTreeMap::new();
@@ -1254,7 +1273,7 @@ fn write(
         Some(x) => x,
         None => *some(on_base.get(&seam.at))?,
     };
-    let seam_edge = {
+    let (seam_edge, seam_ends) = {
         let q = *some(d.vertices.get(seam_to))?;
         let t = match seam
             .curve
@@ -1272,7 +1291,10 @@ fn write(
         } else {
             [seam_to, from]
         };
-        d.edge(seam.curve.clone(), over, ends, seam.bound.clone())
+        (
+            d.edge(seam.curve.clone(), over, ends, seam.bound.clone()),
+            t,
+        )
     };
     let mut turn: Vec<Side> = Vec::new();
     for f in all.iter().flatten() {
@@ -1334,7 +1356,7 @@ fn write(
     });
     d.fronts.push(some(outward(body, foot.base))?.reversed());
     d.rounds.push(None);
-    Ok(boxes)
+    Ok((boxes, (seam.edge, seam_ends)))
 }
 
 /// The uv box of a round: its rails' and its ends' pcurves.
