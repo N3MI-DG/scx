@@ -80,7 +80,8 @@
 //!
 //! Arcs leave each node along the four null directions of the relative form (the difference
 //! of the two second fundamental forms in the common tangent plane: two crossing branches),
-//! node by node; then each unused rim seed, inward (a seed whose curve only grazes a corner,
+//! node by node; then each unused rim seed, those on an extent's edge before those within
+//! [`NEAR`] coincidences inside it (row PF6573), inward (a seed whose curve only grazes a corner,
 //! entering one extent and leaving another within the coincidence, is no arc: it is the
 //! answer's touch there, row PF1073); then each unused seed left, which is on a
 //! closed loop (or, if the march from it reaches an end, on an arc marched both ways and
@@ -1353,8 +1354,15 @@ pub(crate) fn march(
         }
     }
     // Arcs from the rim, inward; a seed at a grazed corner is a point of the intersection.
+    // The seeds on an extent's edge itself go first, as the pin starts from its boundary points
+    // before its interior ones: a seed on a piece's knot line up to `NEAR` coincidences inside
+    // the edge reads as on the rim too, and an arc started from it would end there, short of
+    // the crossing's own seed on the edge, which is then dropped as on a found curve (row
+    // PF6573). Started from the edge's, the arc takes the inner seed on its first span.
     let mut grazed = Vec::new();
-    for i in 0..m.seeds.len() {
+    let (at_edge, inside): (Vec<usize>, Vec<usize>) =
+        (0..m.seeds.len()).partition(|&i| m.seeds.get(i).is_some_and(|s| m.at_edge(&s.uv)));
+    for i in at_edge.into_iter().chain(inside) {
         let Some(s) = m.seeds.get(i) else { continue };
         let (Some(rim), false) = (s.rim, s.used) else {
             continue;
@@ -1812,6 +1820,21 @@ impl March<'_, '_> {
         } else {
             None
         }
+    }
+
+    /// Whether `uv` has a coordinate on an extent's edge (not a seam) to its rounding, where
+    /// the survey's seeds on a patch's side are solved ([`Self::on_edge`] reads one within
+    /// [`NEAR`] coincidences).
+    fn at_edge(&self, uv: &[Point2; 2]) -> bool {
+        (0..2)
+            .flat_map(|k| (0..2).map(move |axis| (k, axis)))
+            .any(|(k, axis)| {
+                let sd = self.side(k);
+                let (lo, hi, x) = (sd.lo(axis), sd.hi(axis), coord(uv, k, axis));
+                let round = gamma(4) * lo.abs().max(hi.abs());
+                !sd.seam.get(axis).copied().unwrap_or(false)
+                    && ((x - lo).abs() <= round || (hi - x).abs() <= round)
+            })
     }
 
     /// Which rims `st` is on.
