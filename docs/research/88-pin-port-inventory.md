@@ -142501,3 +142501,17 @@ SolidCraft's `cad_geom::{chain, run}` at 54472e42f5 (both as at the pin 784a8724
   alone; a rim plan with no edge used up reads one section a circle (slow-down, not measured).
 - Tests: scx-blend `arcs_used_up` (one ignored: the sizes just below the trigger), scx-lab-pin `ext`, the lab points
   `corners_collide` and `chamfer_too_big`. sampled: none new. retries: none.
+
+## PF6523 as built (12-22): a rail run on to a sharp edge near its arc's tangent, between two rounds
+
+- Case: the ball of radius 14.2 and the cube of half side 10 in common, the 24 rim arcs rounded 0.15 to 0.194 (chamfered
+  0.08), just under the size that uses up each cube edge. The pin builds them; scx refused with `CornerError::Apart`
+  (gap 0.044 to 0.059).
+- Cause 1: `runout::run_on` left the rail on the plane short of the cube edge, taking the edge, 7.3 degrees off the arc's
+  tangent, for the arc running on smoothly. The pin does ask within 10 degrees (`continuing_edges`), but only where one
+  blended edge ends at the vertex (`fillet_corner/p3.rs`, `end_at_smooth_vertex`). With two it is a corner of both and the
+  rounds' surfaces are met (`calc_nx2_vert_fillet_x_fillet`). `run_on` now asks where no other asked edge comes in.
+- Cause 2: `turn::crossing`'s tangent step from the side point, where the two rails on the ball lie almost side by side,
+  passes far beyond the crossing and was dropped (gap 0.24 at 0.19). It is halved until it brings the feet nearer.
+- sampled: none new. retries: none. slow-downs: up to 15 more pairs of feet where two rails do not cross at all.
+- Test: scx-blend `arcs_used_up::just_below_that_size_each_arc_keeps_its_own_round`.
