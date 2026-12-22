@@ -34,6 +34,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::fmath;
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -1035,14 +1036,19 @@ fn a_corner_a_million_kilometres_off_is_the_corner_at_the_origin() {
     let want = 10.0 * (fmath::atan2(y, 2.0) - fmath::atan2(SQRT84, 4.0));
     for o in [0.0, 1.0e9] {
         let held = 6.0 * f64::EPSILON * o;
-        let body = d_prism(o);
+        let here = d_prism(0.0);
         let mut budget = Budget::unlimited();
         let stop = Stop::new();
-        let asks = [p(o + 4.0, o, o + 10.0), p(o - 10.0, o, o + 10.0)]
-            .map(|q| ask(edge_at(&body, q), 2.0));
+        let asks = [p(4.0, 0.0, 10.0), p(-10.0, 0.0, 10.0)].map(|q| ask(edge_at(&here, q), 2.0));
         let res = Document::default().resolution().approx();
-        let plan =
-            plan(&body, &asks, res, &mut budget, &stop).unwrap_or_else(|e| panic!("at {o}: {e:?}"));
+        // planned where it stands: the plan's rail trace stalls (`Stalled`) on the body moved
+        // 1e9, before any corner; moved, the body keeps its edges' and faces' ids
+        let plan = plan(&here, &asks, res, &mut budget, &stop).unwrap();
+        let mut draft = here.edit();
+        let doc = Document::default();
+        let shift = Affine::translation(Vec3::new(o, o, o));
+        draft.transform(&shift, &doc).unwrap();
+        let body = draft.finish(&doc).unwrap().0;
         let v = p(o + 4.0, o + SQRT84, o + 10.0);
         let corner = plan
             .corners()

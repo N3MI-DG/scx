@@ -141572,11 +141572,19 @@ bytes again after the read did not show it: the loss was stable.
   - Station: `Round::station` needs Newton settled in the edge's interval and the target in the square plane; ends and
     knots are read on the side walked from the vertex. The closed forms keep the pin's clamped `along` (a target past
     the end reads the whole edge).
-  - Membership: contributing feet on the trimmed faces (`scx_bodyq::point_on_face`), a rail's meeting with a sharp edge
+  - Membership: each crossing on its trimmed face (`scx_bodyq::point_on_face`), the ball's other contact on its face
+    where the round's least is taken (at the nearer crossing it may lie past that face's edge: the rotated cubes), a rail's meeting with a sharp edge
     on that edge between its ends: `OffFace`, `OffEdge`.
   - Path: contact normals the same or opposed, as near as they are known, refuse `NoPath` before obliquity is read.
   - A crossing within `1e-3` of the resolution of the vertex along a round claims nothing of it (was: any positive
     rounding).
+  - Tests: `general/tests.rs` (station past an end, at a knot; a small ball and a nearer sheet; unresolved contacts;
+    contact normals); curved_setback.rs `a_crossing_in_a_hole_of_its_face_is_refused`,
+    `a_rail_past_the_end_of_a_sharp_edge_is_refused`, `a_corner_a_million_kilometres_off_is_the_corner_at_the_origin`
+    (planned at the origin: the plan's rail trace stalls at 1e9).
+  - Pin (784a872481), the slanted disc of `a_slanted_flat_s_round_ends_oblique_and_is_refused`: ellipse and arc rounded
+    1, chord sharp, builds mitred (volume 1992.560768); with a setback of 1.5 or 3 at the corner it refuses
+    (`CornerRefused`), as it does with the flat upright. All three edges rounded with a setback of 3 build, 1990.325413.
   - slow-downs: per corner solved here, a moved copy of each face's surface (a procedural surface's net is built
     again), one more certified nearest point and a trim read per foot. Not measured; main refuses these corners.
   - splits: `along` (closed forms, clamped) and `station` (solved on the faces, refused) answer differently past an
