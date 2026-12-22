@@ -31,7 +31,7 @@ pub struct DrawnMesh<'a> {
 /// vertex of `of` moved within [`PLACED_COPY_TOLERANCE`] of the copy's own, and every normal of
 /// `of` under the placement's linear part within [`PLACED_COPY_NORMAL_TOLERANCE`] of the copy's,
 /// so the copy is shaded as its own mesh is. The vertex tolerance follows the copy's size, not
-/// where it lies. A mesh with no vertices, or with a number that is not finite, is no copy.
+/// where it lies: of its largest extent, or of 1 mm where that is less. A mesh with no vertices, or with a number that is not finite, is no copy.
 #[must_use]
 pub fn is_placed_copy(of: &DrawnMesh<'_>, copy: &DrawnMesh<'_>, placement: &Affine) -> bool {
     if of.positions.len() != copy.positions.len()

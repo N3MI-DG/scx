@@ -142560,8 +142560,14 @@ SolidCraft's `cad_geom::{mass, placed_copy, polyline}` at the pin 784a872481 ont
   `closed_mesh_mass_properties` tests by index and has no mass for blocks that touch along an edge.
 - A refusal is typed and names the triangle or edge. The pin's `closed_surface_volume` leaves out a triangle whose
   index is past the points; here it is `IndexOutOfRange`.
-- A centre is given where the volume is more than the bound on its rounding, at any size. The pin's floor is 1e-12 mm³
+- A centre is given where the volume is more than the bound on its rounding. The pin's floor is 1e-12 mm³
   (docs/12 `closed-mesh-mass-refused-small-or-touching`).
+- The sums are taken with the mesh scaled by a power of two to between 1 and 2 across, and scaled back, so no product
+  overflows and what is too small to hold is bounded; the errors count it. A mesh so small (under about 1e-58 mm) or so
+  large (over about 1e61 mm) that its second moments are no numbers is refused, `MassUnderflow` or `MassOverflow`. A
+  sliver's area is kept where its square is lost.
+- `scx_mass::Mass::inertia` divides a first moment by the volume before it multiplies by the other: their product goes
+  with the eighth power of the size and was lost under about 1e-40 mm, and past an `f64` over about 1e38 mm.
 - `scx_mesh::is_placed_copy`: as the pin's, but the tolerance follows the copy, where the two are compared (docs/12
   `placed-copy-tolerance-of-the-unscaled-mesh`). The same for a rigid placement.
 - `scx_algo::geom::polyline::{point_at, nearest_part, stop_between}`: as the pin's, with the ends exact and `None` for

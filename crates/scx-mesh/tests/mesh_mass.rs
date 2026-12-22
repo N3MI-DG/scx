@@ -245,6 +245,62 @@ fn an_open_or_broken_mesh_is_refused() {
     }
 }
 
+/// Cubes from 1e-58 to 1e61 across have every figure, one of 1e-50 far from the origin of its
+/// own size too. One of 1e-90 has a volume and an area that are numbers, 1e-270 and 6e-180, but a
+/// centre and an inertia that cannot be told: it is refused, not measured as nothing.
+#[test]
+fn a_cube_too_small_to_weigh_is_refused_and_no_other() {
+    let cube = |side: f64, at: Point3| corners(at, Vec3::new(side, side, side));
+    for (side, at) in [
+        (1e-58, 0.0),
+        (1e-50, 0.0),
+        (1e-50, 3e-49),
+        (1e-3, 0.0),
+        (1e-3, 7.0),
+        (1e61, 0.0),
+    ] {
+        let at = p(at, at, at);
+        let m = mesh_mass(&cube(side, at), &BLOCK).unwrap();
+        // The corners themselves are rounded where the cube lies off the origin.
+        let tol = 1e-13 + 8.0 * f64::EPSILON * at.max_dimension() / side;
+        let near = |got: f64, want: f64| {
+            assert!((got - want).abs() <= tol * want, "{got} for {want}");
+        };
+        near(m.mass.volume, side * side * side);
+        near(m.mass.area, 6.0 * side * side);
+        let i = m.inertia().unwrap();
+        for d in [i.xx, i.yy, i.zz] {
+            near(d, side * side * side * side * side / 6.0);
+        }
+        let middle = at + Vec3::new(side, side, side) * 0.5;
+        assert!(m.centre().unwrap().distance(middle) <= 4.0 * tol * side);
+        assert!(m.mass.error.volume > 0.0 && m.mass.error.volume < 1e-13 * m.mass.volume);
+        assert!(m.mass.error.area > 0.0 && m.mass.error.area < 1e-13 * m.mass.area);
+    }
+    for side in [1e-90, 1e-120, 1e-300] {
+        for at in [Point3::ORIGIN, p(side, side, side)] {
+            assert_eq!(
+                mesh_mass(&cube(side, at), &BLOCK),
+                Err(MeshError::Refused(MeshRefusal::MassUnderflow))
+            );
+        }
+    }
+}
+
+/// A needle 1 long and 1e-170 thick: its sides' areas are numbers, though their squares are not,
+/// and its volume, 1e-340, is not one. The error of each says so.
+#[test]
+fn a_needle_s_area_is_not_lost_with_its_square() {
+    let thick = 1e-170;
+    let points = corners(Point3::ORIGIN, Vec3::new(1.0, thick, thick));
+    let m = mesh_mass(&points, &BLOCK).unwrap();
+    assert!((m.mass.area - 4.0 * thick).abs() <= m.mass.error.area);
+    assert!(m.mass.error.area < 2e-13 * m.mass.area);
+    assert!(m.mass.volume <= m.mass.error.volume);
+    assert!(m.mass.error.volume > 0.0);
+    assert_eq!((m.centre(), m.inertia()), (None, None));
+}
+
 /// A quarter turn about Z, then a move by `by`.
 fn turned_and_moved(by: [f64; 3]) -> Affine {
     Affine::from_axes(Vec3::Y, -Vec3::X, Vec3::Z, Point3::from_array(by))

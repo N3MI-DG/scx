@@ -19,7 +19,7 @@ pub struct MeshMass {
     /// Its mass properties at unit density, as if it faced outwards: the volume is never
     /// negative. They are about the first triangle's first corner, so they are on the scale of
     /// the part however far it lies from the origin. [`Mass::error`] bounds the rounding, from
-    /// the corners as stored.
+    /// the corners as stored, and what is too small for a number to hold.
     pub mass: Mass,
     /// Whether the mesh faces inwards.
     pub inside_out: bool,
@@ -60,13 +60,15 @@ impl MeshMass {
 /// Closed is by position: corners at the same coordinates are one, so a mesh whose triangles
 /// share no corner measures as the welded one. Every edge must be run as often one way as the
 /// other; more than two triangles may meet there (two blocks that touch along an edge). A region
-/// enclosed twice counts twice, and the triangles are not looked at for crossings.
+/// enclosed twice counts twice, and the triangles are not looked at for crossings: that the volume
+/// is one part's, enclosed once and facing one way, is the caller's to know.
 ///
 /// # Errors
 ///
 /// [`MeshRefusal::Empty`] for no triangles, [`MeshRefusal::IndexOutOfRange`],
 /// [`MeshRefusal::NotFinite`] for a corner used, [`MeshRefusal::OpenEdge`] naming the first open
-/// edge, [`MeshRefusal::MassOverflow`], [`MeshRefusal::TooLarge`].
+/// edge, [`MeshRefusal::MassOverflow`] and [`MeshRefusal::MassUnderflow`] for a mesh whose
+/// moments no number holds (past about 1e61 or under 1e-58 across), [`MeshRefusal::TooLarge`].
 pub fn mesh_mass(points: &[Point3], triangles: &[[u32; 3]]) -> Result<MeshMass, MeshError> {
     let refused = |why| Err(MeshError::Refused(why));
     if triangles.len() > u32::MAX as usize / 3 {
@@ -96,8 +98,21 @@ pub fn mesh_mass(points: &[Point3], triangles: &[[u32; 3]]) -> Result<MeshMass, 
     if let Some([a, b]) = open_edge(&corners, triangles) {
         return refused(MeshRefusal::OpenEdge { a, b });
     }
-    let sums = Sums::over(&corners, origin);
-    match sums.mass(origin, corners.len()) {
+    let extent = corners
+        .iter()
+        .flatten()
+        .map(|p| (*p - origin).max_dimension())
+        .fold(0.0, f64::max);
+    if !extent.is_finite() {
+        return refused(MeshRefusal::MassOverflow);
+    }
+    let unit = if extent > 0.0 { binade(extent) } else { 1.0 };
+    // The second moments go with the fifth power, whose rounding must be a number too.
+    if powers(unit).2 * f64::EPSILON < f64::MIN_POSITIVE {
+        return refused(MeshRefusal::MassUnderflow);
+    }
+    let sums = Sums::over(&corners, origin, unit);
+    match sums.mass(origin, corners.len(), unit) {
         Some(mass) => Ok(mass),
         None => refused(MeshRefusal::MassOverflow),
     }
@@ -140,6 +155,38 @@ fn open_edge(corners: &[[Point3; 3]], triangles: &[[u32; 3]]) -> Option<[VertexI
     let name = |place: u32| names.get(place as usize).copied().map(VertexId);
     let (a, b) = (name(lo)?, name(hi)?);
     Some(if net > 0 { [a, b] } else { [b, a] })
+}
+
+/// The power of two at or under `x`, a normal number above 0 (0 for a smaller one).
+const fn binade(x: f64) -> f64 {
+    f64::from_bits(x.to_bits() & f64::INFINITY.to_bits())
+}
+
+/// The second, third and fifth powers of a power of two (the fourth is the third times it):
+/// exact, or 0 or infinite where no number holds one.
+fn powers(unit: f64) -> (f64, f64, f64) {
+    let square = unit * unit;
+    let cube = square * unit;
+    (square, cube, cube * square)
+}
+
+/// The least number above 0: what one product too small to hold can lose, twice over.
+const LEAST: f64 = f64::MIN_POSITIVE * f64::EPSILON;
+
+/// The most that products too small for a number lose from one triangle's term in any of the sums:
+/// 2^-1060. Each product loses at most half of [`LEAST`], 2^-1075. With every coordinate under 2
+/// ([`Sums::over`]), the longest chain (a coordinate lost on scaling, or a product within the
+/// determinant, carried through it and the squares) multiplies that by under 2^14.
+const LOST: f64 = LEAST * 16384.0;
+
+/// The length of `v`. The squares of a sliver's are too small to hold where the length is not.
+fn long(v: Vec3) -> f64 {
+    let square = v.length_squared();
+    // perf: a square above this has lost nothing to its smallest parts; the answer is the same.
+    if square > 1e-280 {
+        return square.sqrt();
+    }
+    v.length_and_unit().map_or(0.0, |(length, _)| length)
 }
 
 /// The running sums over the triangles, each corner from one origin: of the tetrahedra to it and
@@ -191,16 +238,20 @@ fn grown(s: Sym3, m: Sym3, k: f64) -> Sym3 {
 }
 
 impl Sums {
-    fn over(corners: &[[Point3; 3]], origin: Point3) -> Self {
+    /// The sums with lengths counted in `unit`, the power of two that brings every coordinate
+    /// from `origin` under 2: exact but for what is too small to hold ([`LOST`]), and no product
+    /// overflows.
+    fn over(corners: &[[Point3; 3]], origin: Point3, unit: f64) -> Self {
         let mut s = Self::default();
+        let per = 1.0 / unit;
         for at in corners {
-            let [a, b, c] = at.map(|p| p - origin);
+            let [a, b, c] = at.map(|p| (p - origin) * per);
             let det = a.dot(b.cross(c));
             let sum = a + b + c;
             s.six_volume += det;
             s.first += sum * det;
             s.second = grown(s.second, squares([a, b, c, sum]), det);
-            let twice = (b - a).cross(c - a).length();
+            let twice = long((b - a).cross(c - a));
             s.twice_area += twice;
             s.area_first += sum * twice;
 
@@ -215,7 +266,7 @@ impl Sums {
                 )
             };
             let det = a.dot(crossed(b, c));
-            let twice = crossed(a + b, a + c).length();
+            let twice = long(crossed(a + b, a + c));
             let sizes = &mut s.sizes;
             sizes.six_volume += det;
             sizes.first += sum * det;
@@ -226,41 +277,63 @@ impl Sums {
         s
     }
 
-    /// The mass of `count` triangles' sums. `None` where one is not finite.
-    fn mass(&self, about: Point3, count: usize) -> Option<MeshMass> {
-        // A term is a product of up to five differences and sums, under 24 roundings, and the
-        // running sum adds one a triangle. A rounding is half an epsilon: the whole one a term
-        // is given covers the rounding of the sizes too.
+    /// The mass of `count` triangles' sums, counted in `unit`. `None` where one is not finite.
+    ///
+    /// The errors are the rounding, relative to the sums of sizes, and what is too small to hold.
+    /// In half epsilons, a term's rounding is at most (the longest, a second moment): 8
+    /// in the determinant (its three differences from the origin, three products and sums, and two
+    /// sums more), 11 in a sum of squares (3 in each of its two factors, 5 for their product and
+    /// the sum of four), 1 for the product of the two; an area's, through the length of a cross
+    /// product, is less.
+    /// The running sum adds one a triangle, and the division here two: by 6, 24 or 120, as the
+    /// rounded reciprocal and a product. That is under `count + 24`. A whole epsilon each is given,
+    /// which covers the rounding of the sizes and of the errors themselves too. The products with
+    /// a power of `unit` are exact, or lose [`LEAST`] at the most.
+    fn mass(&self, about: Point3, count: usize, unit: f64) -> Option<MeshMass> {
         let rounding = (count as f64 + 24.0) * f64::EPSILON;
+        let lost = count as f64 * LOST;
+        let (square, cube, fifth) = powers(unit);
+        let fourth = cube * unit;
         let inside_out = self.six_volume < 0.0;
         let sign = if inside_out { -1.0 } else { 1.0 };
         let none = Sym3::default();
+        let error = |size: f64, share: f64, scale: f64| {
+            (size * rounding + lost) * share * scale + 2.0 * LEAST
+        };
+        let z = &self.sizes;
         let mass = Mass {
             about,
             density: 1.0,
-            volume: self.six_volume.abs() / 6.0,
-            first: self.first * (sign / 24.0),
-            second: grown(none, self.second, sign / 120.0),
-            area: self.twice_area * 0.5,
-            area_first: self.area_first * (1.0 / 6.0),
+            volume: self.six_volume.abs() / 6.0 * cube,
+            first: self.first * (sign / 24.0) * fourth,
+            second: grown(none, grown(none, self.second, sign / 120.0), fifth),
+            area: self.twice_area * 0.5 * square,
+            area_first: self.area_first * (1.0 / 6.0) * cube,
             error: MassErrors {
-                volume: self.sizes.six_volume * (rounding / 6.0),
-                first: self.sizes.first * (rounding / 24.0),
-                second: grown(none, self.sizes.second, rounding / 120.0),
-                area: self.sizes.twice_area * (rounding * 0.5),
-                area_first: self.sizes.area_first * (rounding / 6.0),
+                volume: error(z.six_volume, 1.0 / 6.0, cube),
+                first: z.first.map(|size| error(size, 1.0 / 24.0, fourth)),
+                second: Sym3 {
+                    xx: error(z.second.xx, 1.0 / 120.0, fifth),
+                    yy: error(z.second.yy, 1.0 / 120.0, fifth),
+                    zz: error(z.second.zz, 1.0 / 120.0, fifth),
+                    yz: error(z.second.yz, 1.0 / 120.0, fifth),
+                    zx: error(z.second.zx, 1.0 / 120.0, fifth),
+                    xy: error(z.second.xy, 1.0 / 120.0, fifth),
+                },
+                area: error(z.twice_area, 0.5, square),
+                area_first: z.area_first.map(|size| error(size, 1.0 / 6.0, cube)),
             },
             removed: 0.0,
             owed: None,
         };
-        // Each sum is within its size, up to the rounding: twice the size covers that. The other
-        // second moments are within the diagonal ones.
-        let (z, d) = (&self.sizes, &self.sizes.second);
-        let finite = [z.six_volume, z.twice_area, d.xx, d.yy, d.zz]
-            .into_iter()
-            .chain(z.first.to_array())
-            .chain(z.area_first.to_array())
-            .all(|size| (size * 2.0).is_finite());
-        finite.then_some(MeshMass { mass, inside_out })
+        // The fifth power is the largest; the products of inertia are within the squares.
+        let finite = |m: &Sym3| (m.xx + m.yy + m.zz).is_finite();
+        let held = finite(&mass.second)
+            && finite(&mass.error.second)
+            && mass.volume.is_finite()
+            && mass.first.is_finite()
+            && mass.area.is_finite()
+            && mass.area_first.is_finite();
+        held.then_some(MeshMass { mass, inside_out })
     }
 }

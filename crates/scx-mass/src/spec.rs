@@ -188,13 +188,15 @@ impl Mass {
             return None;
         }
         let (f, s, v) = (self.first, self.second, self.volume);
+        // Divided first: the square of a first moment goes with the eighth power of the size, and
+        // is no number for a body whose own moments are.
         let c = Sym3 {
-            xx: s.xx - f.x * f.x / v,
-            yy: s.yy - f.y * f.y / v,
-            zz: s.zz - f.z * f.z / v,
-            yz: s.yz - f.y * f.z / v,
-            zx: s.zx - f.z * f.x / v,
-            xy: s.xy - f.x * f.y / v,
+            xx: s.xx - f.x * (f.x / v),
+            yy: s.yy - f.y * (f.y / v),
+            zz: s.zz - f.z * (f.z / v),
+            yz: s.yz - f.y * (f.z / v),
+            zx: s.zx - f.z * (f.x / v),
+            xy: s.xy - f.x * (f.y / v),
         };
         let tr = c.xx + c.yy + c.zz;
         let d = self.density;
