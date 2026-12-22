@@ -193,7 +193,8 @@ fn enclosed_unit(x: f64) -> Ivl {
 ///   ([`NotPickable`](BodyqRefusal::NotPickable)).
 /// - [`BodyqError::Unsupported`]: [`RayUndecided`](BodyqUnsupported::RayUndecided), naming
 ///   the face or edge, where the certified search against a NURBS or procedural face or a
-///   NURBS edge within the ray's reach could not prove a box; [`Nurbs`](BodyqUnsupported::Nurbs)
+///   NURBS edge within the ray's reach could not prove a box, or where it is not known which
+///   place of an edge is the first of its nearest; [`Nurbs`](BodyqUnsupported::Nurbs)
 ///   for a procedural face with no net within the zone that the ray comes within reach of.
 /// - [`BodyqError::Exhausted`] and [`BodyqError::Cancelled`]; neither leaves anything behind.
 /// - [`BodyqError::Defect`] on a body whose faces the method should take and cannot.
@@ -450,7 +451,7 @@ impl Place {
 }
 
 /// One of the places a face's one hit is chosen from.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 struct Approach {
     place: Place,
     /// Where the true distance lies.
@@ -1123,7 +1124,7 @@ fn merge_equal<T>(v: &mut Vec<T>, point: impl Fn(&T) -> Point3) {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
-    use scx_curve::Circle;
+    use scx_curve::{Circle, Ellipse};
     use scx_nurbs::{KnotVector, NurbsCurve};
 
     /// The ray up from `(x, 0, 0)`.
@@ -1333,6 +1334,135 @@ mod tests {
         assert!(got[0].0.at.x.abs() < 1e-14 && got[0].0.distance == 3.0);
     }
 
+    /// The polyline through `at`, each a parameter, how far out along x, and a depth.
+    fn polyline(at: &[[f64; 3]]) -> Curve {
+        let mut knots = vec![at[0][0]];
+        knots.extend(at.iter().map(|a| a[0]));
+        knots.push(at[at.len() - 1][0]);
+        let points = at.iter().map(|&[_, x, z]| [x, 0.0, z]).collect();
+        let knots = KnotVector::new(1, knots).unwrap();
+        Curve::Nurbs(NurbsCurve::new(knots, points, None).unwrap().into())
+    }
+
+    /// `at` run the other way over `[0, 1]`.
+    fn reversed(at: &[[f64; 3]]) -> Vec<[f64; 3]> {
+        at.iter().rev().map(|&[t, x, z]| [1.0 - t, x, z]).collect()
+    }
+
+    /// Two dips of one bracket 0.125 off, at depths 2.75 and 1. The control points' boxes give
+    /// that distance at once, with only the bracket's ends met, one of them the deeper dip: the
+    /// pick is the first along the ray, whichever way the curve runs.
+    #[test]
+    fn of_two_dips_as_near_in_one_bracket_the_first_along_the_ray_wins() {
+        let at = [
+            [0.0, 0.125, 2.75],
+            [0.125, 0.5, 2.0],
+            [0.25, 0.125, 1.0],
+            [0.5, 0.5, 0.75],
+            [1.0, 0.75, 0.5],
+        ];
+        let ray = Ray {
+            len: 3.0,
+            ..up_from(0.0)
+        };
+        for (at, stretch) in [(at.to_vec(), [0.0, 0.5]), (reversed(&at), [0.5, 1.0])] {
+            let curve = polyline(&at);
+            let got = on_curve(&ray, &curve, stretch);
+            assert_eq!((got.place.depth, got.place.distance), (1.0, 0.125));
+            assert!(got.known && got.within.lo <= 0.125 && 0.125 <= got.within.hi);
+            let all = all_within(&ray, &curve);
+            assert_eq!(all.len(), 1, "{all:?}");
+            assert_eq!(all[0].place.depth, 1.0);
+        }
+    }
+
+    /// Two dips as near, as far as a double's step 1e12 mm out tells (1e-4 mm): which is the first
+    /// of the nearest is not known, and neither is taken.
+    #[test]
+    fn two_dips_not_known_apart_far_out_are_undecided() {
+        let x = 1e12;
+        let at = [
+            [0.0, x + 0.5, 1.0],
+            [0.25, x + 0.125, 2.0],
+            [0.5, x + 0.5, 3.0],
+            [0.75, x + 0.125, 4.0],
+            [1.0, x + 0.5, 5.0],
+        ];
+        for at in [at.to_vec(), reversed(&at)] {
+            let got = least::least(
+                &up_from(x),
+                &polyline(&at),
+                [0.0, 1.0],
+                ZONE,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            );
+            assert!(got.unwrap().is_none());
+        }
+    }
+
+    /// The rim of a cylinder of radius 1 cut aslant, `z = 2 + x / 2`, about the ray: as near all
+    /// round, and first met at depth 1.5, inside the stretch. As an ellipse and as its NURBS form.
+    #[test]
+    fn a_slanting_rim_about_the_ray_is_picked_where_the_ray_first_passes_it() {
+        let ray = up_from(0.0);
+        let long = 1.25_f64.sqrt();
+        let x = Vec3::new(1.0 / long, 0.0, 0.5 / long);
+        let frame = Frame::new(Point3::new(0.0, 0.0, 2.0), x.cross(Vec3::Y), x).unwrap();
+        let [a, b] = [long, 1.0].map(Length::from_mm);
+        let rim = Curve::Ellipse(Ellipse::new(frame, a, b, Sense::Forward).unwrap());
+        let over = Extent1d::new(0.0, 4.0).unwrap();
+        let form = rim.nurbs_form(over).unwrap();
+        let all = form.curve.domain();
+        for (curve, over) in [(&rim, over), (&Curve::Nurbs(form.curve), all)] {
+            let stretch = [over.min(), over.max()];
+            let mut budget = Budget::unlimited();
+            let l = least::least(&ray, curve, stretch, ZONE, &mut budget, &Stop::new());
+            let l = l.unwrap().unwrap();
+            assert!((l.place.depth - 1.5).abs() <= ZONE, "{:?}", l.place);
+            assert!((l.place.distance - 1.0).abs() < 1e-12, "{:?}", l.place);
+            assert!(l.within.hi - l.within.lo <= ZONE, "{:?}", l.within);
+            assert!(budget.used() < 2000, "{}", budget.used());
+        }
+    }
+
+    /// Five thousand spans, straight beside the ray and zigzag to 0.125 off it: all of the first,
+    /// and half the ends of the second, are as near, and the first along the ray wins, from either
+    /// end. The spans' boxes show it: few pieces are looked into. One unit of work less runs out,
+    /// and a stopped search says so.
+    #[test]
+    fn of_many_spans_as_near_the_first_along_the_ray_wins() {
+        let ray = up_from(0.0);
+        let n = 5000_u32;
+        for zigzag in [false, true] {
+            let at: Vec<_> = (0..=n)
+                .map(|i| {
+                    let t = f64::from(i) / f64::from(n);
+                    let far = zigzag && i % 2 == 0;
+                    [t, if far { 0.5 } else { 0.125 }, 1.0 + 8.0 * t]
+                })
+                .collect();
+            let depth = at[usize::from(zigzag)][2];
+            for at in [reversed(&at), at] {
+                let curve = polyline(&at);
+                let work = |budget: &mut Budget, stop: &Stop| {
+                    least::least(&ray, &curve, [0.0, 1.0], ZONE, budget, stop)
+                };
+                let mut budget = Budget::unlimited();
+                let l = work(&mut budget, &Stop::new()).unwrap().unwrap();
+                assert_eq!((l.place.depth, l.place.distance), (depth, 0.125));
+                assert!(budget.used() < 170, "{}", budget.used());
+                let mut short = Budget::new(budget.used() - 1);
+                let ran_out = work(&mut short, &Stop::new());
+                assert!(matches!(ran_out, Err(BodyqError::Exhausted { .. })));
+                let stop = Stop::new();
+                stop.set();
+                let stopped = work(&mut Budget::unlimited(), &stop);
+                assert!(matches!(stopped, Err(BodyqError::Cancelled)));
+            }
+        }
+    }
+
     /// The least distance of a wavy cubic over each of several stretches is no more than any of
     /// 20000 places' along it, to rounding, and is enclosed to 1e-12.
     #[test]
@@ -1379,11 +1509,12 @@ mod tests {
         let circle = Curve::Circle(circle);
         let over = Extent1d::new(0.0, 3.0).unwrap();
         let form = circle.nurbs_form(over).unwrap();
+        let all = form.curve.domain();
         let spline = Curve::Nurbs(form.curve);
-        let work = |curve: &Curve, budget: &mut Budget, stop: &Stop| {
-            least::least(&ray, curve, [0.0, 3.0], ZONE, budget, stop)
-        };
-        for (curve, most, wide) in [(&circle, 4, 1e-14), (&spline, 2000, ZONE)] {
+        for (curve, over, most, wide) in [(&circle, over, 4, 1e-14), (&spline, all, 2000, ZONE)] {
+            let work = |curve: &Curve, budget: &mut Budget, stop: &Stop| {
+                least::least(&ray, curve, [over.min(), over.max()], ZONE, budget, stop)
+            };
             let mut budget = Budget::unlimited();
             let l = work(curve, &mut budget, &Stop::new()).unwrap().unwrap();
             assert!(l.within.lo <= 1.0 && 1.0 <= l.within.hi, "{:?}", l.within);
