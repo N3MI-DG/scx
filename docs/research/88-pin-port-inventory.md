@@ -143804,6 +143804,12 @@ Retries: none.
   cut under Prove and chamfered in Sample now builds as one cut in Sample does, to 1.1e-4 in volume, at twelve of
   thirteen sizes from 0.1 to 2; at 1.41, just under s* 1.412942, it still refuses (the closing groove's cut does not
   finish).
+- PF6270's limitation (12-22, review 1222hF): a very short first span that ends at a knot of multiplicity `p` or more, as
+  every knot of a chain of parabolas, still takes the whole move, so it keeps the bend `6 |dp| / L^2` (0.87 per mm for
+  1.3e-6 mm over 3e-3 mm). The move cannot run past such a knot: the speed may step there, and one derivative added to
+  both sides would turn the piece (PF6437). Cubic traces have double knots and are not touched by it. The span's length alone is
+  no ground to refuse. Carrying the move on with each side's own speed would lift it, a change of its own. What it does
+  today is held by `a_short_first_span_before_a_knot_of_full_multiplicity_takes_the_whole_bend` (scx-surface).
 - Cost (release; build wall s from `scx-lab-pin --timing`, best of 3; scx-lab whole run instructions:u
   best of 3, cpu_atom + cpu_core, main 34cefa5645 vs branch):
 
@@ -144697,3 +144703,44 @@ Slow-downs: none.
   twins of the row still run without an end.
 - tests: `a_memo_of_pieces_never_holds_more_than_its_bound`.
 - sampled: none. retries: none. slow-downs: a memo past its bound makes pieces again; not measured.
+
+## PF6437 as built (2026-12-22): a joined spine's knot read by each side's own piece
+
+- The case: `cov-fillet-exact-cylinders-touching-at-a-point-r1#3`, two pipes touching at a point, their edge's links
+  rounded 1 on one joined spine. Prove and the pin build it; Sample and Defer refused it (`geom_net`, `Stalled`).
+- Cause: the map from the spine's parameter to a joined piece's own rounds, so the image of a piece's knot came back a
+  hair before the knot. Read there, both sides gave the derivatives before it. A sampled span then stood off its
+  sections by the derivatives' jump times its length, and halving it only halved the estimate.
+- `Piece::read_at` (`scx-surface/src/blend/spine.rs`): where the parameter is the image of a knot of a NURBS piece, the
+  piece is read at that knot, so each side has its own derivatives. No tolerance: the test is that the knot's image is
+  that very parameter. This is the pin's rule that a Hermite span reads its own pieces' derivatives (`solve_before`).
+- `drop_beside` (`blend/net.rs`), found by reading beside it: a run ending one rounding past a spine knot drops the
+  knot, and the end then read the sliver piece's derivative. It now takes the dropped knot's. The case drops no knot,
+  so it does not need this; the unit test for it fails without it.
+- `Spine::breaks` searches a joined piece's knots by their images on the spine (`knot_images`), falling where the piece
+  runs backwards. It searched them between the inverse images of the range's ends, which round: with a knot at 1, the
+  joint at 1 and scale 1.5, the break was found over the run and not between its two neighbours, so `at_spine_knot`
+  said no and the net kept one side for both spans. No fault of the case: found in review.
+- `tangent_end`, a fault that search uncovered (`the_twisted_notch_wall_rim_chain_rounds` and three more refused): a
+  piece is made tangent at its joint by moving its second control point. A parabola's span has one between its ends,
+  which sets the tangent at both, so the spine turned 2.6e-5 rad at the piece's next knot and the rails jumped 1.8e-5
+  there, unseen while that knot was missed. PF6270 raises every parabola to a cubic, a point for each end, and that settles
+  this case. Its longer window could still turn a chain of parabolas at a knot inside it, the one derivative added on
+  both sides of a stepping speed: the window now ends at a knot of multiplicity `p` or more. Under that the basis is `C1`.
+- The move's bound (review 1222fA) was of the raised curve. It now holds `deviation::distance` from the curve given to the
+  raised one (degree and knots), in the move returned and in the test against the gap; where that passes the gap, or has
+  no bound, the piece is left as it is. The raising rounds by the distance from the origin.
+- Measured, volume against the case's analytic 13442.703130586538: errors of 1e-9 mm^3 under Prove and
+  1.3e-6 mm^3 under Defer and Sample (the test allows the case's 1e-6 relative), contract kept.
+- slow-downs (op only, release, one reading each): the case under Prove 12.111 G to 12.174 G (+0.5%; the pin 18.07 G) for the
+  knot search per read; the bound above is one more pass over the piece per joint. Sample 3.246 G (refused) to 3.702 G (built).
+  25 fillet corpus calls: Prove 64.397 G to 64.474 G in all, at most +0.5% a call but for one of 14 M at +1.0%, within its
+  readings' scatter; Sample 18.080 G to 18.545 G, nearly all of it the case that now builds.
+- Tests: `touching_pipes_links_round_under_every_mode`, `a_joined_piece_s_knot_reads_each_side_s_derivatives`,
+  `a_run_ending_a_rounding_past_a_spines_knot_reads_its_own_piece`,
+  `a_joined_spines_break_is_a_knot_of_the_net_from_both_sides`,
+  `a_chain_of_parabolas_made_tangent_at_a_joint_keeps_its_tangent_at_the_next_knot`,
+  `a_move_across_a_chain_of_parabolas_ends_at_its_knot`,
+  `a_far_weighted_chain_is_not_moved_past_its_gap_by_raising_its_degree`,
+  `a_short_first_span_before_a_knot_of_full_multiplicity_takes_the_whole_bend` (the limitation, in PF6270's notes above).
+- sampled: none new. retries: none.
