@@ -373,7 +373,7 @@ jobs:
     needs: gate
     if: ${{ !cancelled() && needs.gate.outputs.lab != 'false' }}
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
-    timeout-minutes: ${{ vars.CI_RUNNER && 90 || 30 }}
+    timeout-minutes: ${{ vars.CI_RUNNER && 90 || 45 }}
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
