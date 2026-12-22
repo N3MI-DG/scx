@@ -2142,6 +2142,14 @@ impl App {
             (whole, None)
         };
         let aspect = f64::from(rect.width() / rect.height().max(1.0));
+        let mut camera = self.camera;
+        camera.hold(
+            [self.scene(), self.pin_scene().filter(|_| self.beside)]
+                .into_iter()
+                .flatten()
+                .map(|s| (s.centre, s.radius)),
+        );
+        self.camera = camera;
         let shift = ui.input(|i| i.modifiers.shift);
         let d = response.drag_delta();
         let (dx, dy) = (f64::from(d.x), f64::from(d.y));
