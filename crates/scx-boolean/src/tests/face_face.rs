@@ -1007,7 +1007,7 @@ fn a_root_at_the_reach_from_a_nets_side_is_left_undecided() {
     let wall = Surface::Nurbs(std::sync::Arc::new(net));
     let line = scx_curve::Line::new(Point3::new(0.0, 1e-9, 3.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
     // the root (-x, 1e-9) from the wall's end at the origin
-    let away = 4e-9_f64.sqrt().hypot(1e-9);
+    let away = fmath::hypot(4e-9_f64.sqrt(), 1e-9);
     let dip = |reach: f64| {
         net_line_crossings(
             &line,
