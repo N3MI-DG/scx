@@ -353,3 +353,29 @@ fn a_chamfered_rod_shares_the_same_lens() {
         scx_check::contract(&got.body, &mut cx, Contacts::Refused).unwrap();
     }
 }
+
+/// What the rods share is their two walls between the two lines and the two flat ends, however
+/// thin: four faces on six edges (two lines, two arcs at each end), with the caps framed either way.
+/// Volume and contract alone also pass a lens whose ends were closed onto their rims.
+#[test]
+fn the_lens_keeps_its_two_flat_ends() {
+    let doc = Document::default();
+    for depth in [1e-5, 1.2e-5] {
+        for boxed in [false, true] {
+            let (p, q) = rods(depth, [5.0; 2], [1.0; 2], [-30.0; 2], [60.0; 2]);
+            let [a, b] = [p, q].map(|r| Rod { boxed, ..r }.body(doc));
+            for (x, y) in [(&a, &b), (&b, &a)] {
+                let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let got = boolean(x, y, BooleanOp::Intersect, &mut cx).unwrap().body;
+                let flat = |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Plane(_));
+                let count = [
+                    got.faces().filter(|f| flat(f)).count(),
+                    got.faces().filter(|f| !flat(f)).count(),
+                    got.edges().count(),
+                ];
+                assert_eq!(count, [2, 2, 6], "depth {depth:e} boxed {boxed}");
+            }
+        }
+    }
+}
