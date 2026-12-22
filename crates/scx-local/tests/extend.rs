@@ -21,7 +21,7 @@ use common::{
     procedural_sheet, rel, round_blend, total_area, with_cx,
 };
 use scx_brep::op::Done;
-use scx_brep::{Brep, EdgeId, EdgeShape};
+use scx_brep::{Brep, EdgeId, EdgeShape, Entity};
 use scx_check::Class;
 use scx_local::{
     Continuation, ExtendRefusal, ExtendUnsupported, Extended, LocalCause, LocalError, LocalRefusal,
@@ -2644,23 +2644,38 @@ fn a_sheet_of_moved_rows_grows_by_its_surface() {
     ));
 }
 
-/// A lofted edge moved out past its radius of curvature has no curve at the distance
-/// (solidcore#33017's `an_offset_that_cannot_be_built_keeps_the_middle_extension_and_says_so`):
-/// the sheet ruled from a line at z = 0 to the quarter circle of radius 10 about (10, 30) at
-/// z = 5, bulging into it, the circle moved 20 on. The pin grows it by 20 at the middle alone;
-/// here it is refused.
+/// The pin's `an_offset_that_cannot_be_built_keeps_the_middle_extension_and_says_so`
+/// (solidcore#33017): the sheet ruled from a line at z = 0 to the quarter circle of radius 10
+/// about (10, 30) at z = 5, bulging into it, the circle moved 20 on, past its centre. No curve
+/// lies 20 from it all along, so the sheet grows by one step, 20 at its middle, and says so. The
+/// middle row runs straight from (15, 0, 0) to the circle's middle, and 20 on along itself. The
+/// area is the pin's.
 #[test]
-fn an_edge_moved_past_its_centre_across_a_loft_is_refused() {
+fn an_edge_moved_past_its_centre_across_a_loft_grows_at_its_middle_and_says_so() {
+    use scx_brep::op::WarningKind;
     let b = loft(&[
         vec![side_line([10.0, 0.0, 0.0], [20.0, 0.0, 0.0])],
         vec![side_quarter([10.0, 20.0], [20.0, 20.0], [20.0, 30.0], 5.0)],
     ]);
     assert_eq!(b.faces().count(), 1);
     let s = core::f64::consts::FRAC_1_SQRT_2;
-    let e = edge_through(&b, [10.0 + 10.0 * s, 30.0 - 10.0 * s, 5.0]);
-    let err = refusal(run(&b, &[e], 20.0, Continuation::Natural).unwrap_err());
+    let mid = Point3::new(10.0 + 10.0 * s, 30.0 - 10.0 * s, 5.0);
+    let e = edge_through(&b, [mid.x, mid.y, mid.z]);
+    let out = run(&b, &[e], 20.0, Continuation::Natural).unwrap();
+    let said: Vec<_> = out
+        .report
+        .warnings()
+        .iter()
+        .filter(|w| matches!(w.kind, WarningKind::DistanceAtMiddle { .. }))
+        .collect();
     assert!(
-        matches!(err, ExtendRefusal::Folds(_) | ExtendRefusal::TooFar(_)),
-        "{err:?}"
+        matches!(said[..], [w] if w.entity == Entity::Edge(e)),
+        "{said:?}"
     );
+    let row = mid - Point3::new(15.0, 0.0, 0.0);
+    let far = mid + row * (20.0 / row.length());
+    edge_through(&out.body, [far.x, far.y, far.z]);
+    let area = total_area(&out.body);
+    assert!(rel(area, 420.850_867_663_091_8) < 1e-7, "{area}");
+    assert_eq!(class(&out.body), Class::Sheet);
 }

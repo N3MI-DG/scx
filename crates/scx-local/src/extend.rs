@@ -57,8 +57,12 @@
 //! picked edge is not grown. A one-face NURBS sheet trimmed within its surface (holes, not its
 //! surface's whole box, or the edge along no one side of it), and one whose rows across the side
 //! differ (a loft's end: solidcore#33017), grows its trim within the
-//! surface instead, every point of the new edge the distance from the old one, the surface continued past the sides of its box the new trim crosses
-//! (the pin's `extend_trim_on_surface`, [`curved`]).
+//! surface instead, the surface continued past the sides of its box the new trim crosses
+//! (the pin's `extend_trim_on_surface`, [`curved`]): every point of the new edge is the distance
+//! from the old one. Where that is not built for a whole-box sheet (the offset folds over itself,
+//! leaves the surface, or does not meet the edges beside it), the surface is grown past the side
+//! by one step after all, and [`WarningKind::DistanceAtMiddle`] says that the distance holds at
+//! the side's middle only (the pin's `ExtendNote::MiddleOnly`, its own retry).
 //!
 //! A sheet of **several NURBS faces** grows as the pieces of one surface where it is that
 //! (the pin's `pieces_extended`), and otherwise **face by face** (SolidCraft's kernel
@@ -128,13 +132,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_bodyq::{BodyqError, PastCorner, Tangency, past_corner, tangent_all_along};
-use scx_brep::op::{Cx, Done, Owing, Raise, Report, record_owed, sampled_warnings};
+use scx_brep::op::{
+    Cx, Done, NotAllAlong, Owing, Raise, Report, Warning, WarningKind, record_owed,
+    sampled_warnings,
+};
 use scx_brep::{
     Brep, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, UseGeom, VertexId, VertexRecord,
 };
 use scx_curve::{Circle, Curve, Curve2, CurveError, Line};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Proofs};
+use scx_num::cert::{Basis, Owed, Proofs};
 use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -143,7 +150,7 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::math::Affine;
-use scx_num::units::{Length, Resolution};
+use scx_num::units::{Length, Mm, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
@@ -154,7 +161,7 @@ use scx_surface::{
     intersect_curve,
 };
 
-use crate::error::{LocalDefect, LocalError, LocalRefusal};
+use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 use crate::loops::{plane_region_loops, uv_loops};
 use crate::motion::TANGENT_ANGLE;
 use crate::remove::remove_faces;
@@ -262,16 +269,6 @@ pub enum ExtendRefusal {
     /// A side lengthened along the edge of a face that does not grow would run to this edge's
     /// far end or past it (SolidCraft's `sewn_along`, "runs past the end").
     PastEnd(EdgeId),
-}
-
-/// Where a face's distance is met along the edge it grows past (the pin's ops `Measure`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Measure {
-    /// All along the edge: a one-face sheet's.
-    AllAlong,
-    /// At the edge's middle, the edge's neighbours run on along their own curves: a face of a
-    /// sheet grown face by face, whose seams must meet its neighbours' again.
-    AtMiddle,
 }
 
 /// What an extension does not do yet.
@@ -405,45 +402,74 @@ pub fn extend_sheet(
     } else {
         None
     };
-    let plan = if let Some(pieces) = pieces {
-        x.pieces(&pieces, &picked, how)?
-    } else if wise || several_nurbs(sheet) {
-        // perf: each grown face taken alone, as SolidCraft's `continued` takes it, a copy of
-        // the sheet less its other faces per grown face.
-        let grow = grown(sheet, &picked, x.work.budget, stop)?;
-        let mut alone: BTreeMap<FaceId, Brep> = BTreeMap::new();
-        for &f in grow.keys() {
-            let others: Vec<FaceId> = sheet
-                .faces()
-                .map(scx_brep::Face::id)
-                .filter(|g| *g != f)
-                .collect();
-            alone.insert(f, remove_faces(sheet, &others, cx)?.done.body);
+    // The edge moved the distance all along, where one step of the surface past it is not one
+    // distance; what stopped that, where it does not build.
+    let (offset, missed) = if curved::steps_unevenly(sheet, &picked, band, how)? {
+        match x.all_along(&picked, proofs, how, cx)? {
+            Ok(made) => (Some(made), None),
+            Err(why) => (None, Some(why)),
         }
-        x.face_by_face(&grow, &alone, proofs, how)?
     } else {
-        x.by_kind(&picked, proofs, how, Measure::AllAlong)?
+        (None, None)
+    };
+    let (mut made, changes) = if let Some(made) = offset {
+        made
+    } else {
+        let plan = if let Some(pieces) = pieces {
+            x.pieces(&pieces, &picked, how)?
+        } else if wise || several_nurbs(sheet) {
+            // perf: each grown face taken alone, as SolidCraft's `continued` takes it, a copy of
+            // the sheet less its other faces per grown face.
+            let grow = grown(sheet, &picked, x.work.budget, stop)?;
+            let mut alone: BTreeMap<FaceId, Brep> = BTreeMap::new();
+            for &f in grow.keys() {
+                let others: Vec<FaceId> = sheet
+                    .faces()
+                    .map(scx_brep::Face::id)
+                    .filter(|g| *g != f)
+                    .collect();
+                alone.insert(f, remove_faces(sheet, &others, cx)?.done.body);
+            }
+            x.face_by_face(&grow, &alone, proofs, how)?
+        } else {
+            x.by_kind(&picked, proofs, how)?
+        };
+        let (made, changes, _) = build(sheet, &plan, cx)?;
+        check_loops(&made, &plan.faces)?;
+        let free = core::mem::take(&mut x.free);
+        if !free.is_empty() {
+            // perf: one face taken alone per face and an intersection per pair, only where a side
+            // runs on free past a corner (a case that was refused before).
+            crosses_nothing_now(&made, &free, cx)?;
+        }
+        (made, changes)
     };
     let calls = x.work.calls;
-    let owed = core::mem::take(&mut x.owed);
-    let free = core::mem::take(&mut x.free);
-    let (mut made, changes, _) = build(sheet, &plan, cx)?;
-    check_loops(&made, &plan.faces)?;
-    if !free.is_empty() {
-        // perf: one face taken alone per face and an intersection per pair, only where a side
-        // runs on free past a corner (a case that was refused before).
-        crosses_nothing_now(&made, &free, cx)?;
-    }
-    for o in owed {
+    for o in core::mem::take(&mut x.owed) {
         cx.scratch.owe(o.owed, o.at);
     }
-    // a retry taken (a face grown by a shorter ask, RD4) is recorded and warned of
+    let mut said: Vec<Warning> = Vec::new();
+    if let Some(why) = missed {
+        // the pin's retry: grown again by one step past the side, and said
+        let face = sheet.faces().next().map(|f| Entity::Face(f.id()));
+        cx.scratch.owe(Owed::PinRetry, face);
+        said.extend(picked.iter().map(|&e| Warning {
+            entity: Entity::Edge(e),
+            kind: WarningKind::DistanceAtMiddle {
+                asked: Mm::new(d),
+                why,
+            },
+        }));
+    }
+    // a retry taken (the edge's offset not built, a face grown by a shorter ask, RD4) is
+    // recorded and warned of
     let report = match record_owed(&mut made, cx.scratch, mark) {
-        Some(mut warnings) => {
-            warnings.extend(sampled_warnings(&made));
-            Report::new(warnings, Vec::new(), Vec::new(), calls)
+        Some(warnings) => {
+            said.extend(warnings);
+            said.extend(sampled_warnings(&made));
+            Report::new(said, Vec::new(), Vec::new(), calls)
         }
-        None => Report::empty(calls),
+        None => Report::new(said, Vec::new(), Vec::new(), calls),
     };
     Ok(Done::new(made, changes, report))
 }
@@ -2598,21 +2624,60 @@ impl Grow<'_, '_> {
         self.grown_pieces(pieces, face, e, how)
     }
 
+    /// The one-face sheet with its picked edge moved the distance all along ([`curved`]), where
+    /// one step of its surface past the edge does not do that ([`curved::steps_unevenly`]): the
+    /// grown sheet, or what stopped the edge's offset, where the caller grows the surface by one
+    /// step instead, the distance met at the edge's middle ([`Grow::by_kind`]).
+    ///
+    /// The pin's own retry (ops' `all_along`, solidcore#33017), `Owed::PinRetry`: a refusal of
+    /// the offset route (it folds, leaves the surface, does not meet the edges beside it, does
+    /// not settle, or its trim is refused once built) is answered by the step, never by a
+    /// refusal of what the step builds. Which of them stops the offset is not read off the
+    /// geometry before it is tried: a fold or a side crossed is known once the geodesics are
+    /// shot. A stop, a spent budget ([`LocalError::spent`]) and a defect are passed on (the pin
+    /// passes on only its cancellations).
+    ///
+    /// perf: a sheet grown at its middle has paid for the geodesics tried first.
+    #[allow(clippy::type_complexity)] // the made sheet, or why not, or a stop
+    fn all_along(
+        &mut self,
+        picked: &BTreeSet<EdgeId>,
+        proofs: Proofs,
+        how: Continuation,
+        cx: &mut Cx<'_>,
+    ) -> Result<Result<(Brep, scx_brep::Changes), NotAllAlong>, LocalError> {
+        let mark = cx.scratch.owed_mark();
+        let sheet = self.work.body;
+        let tried = self.curved_trim(picked, proofs, how).and_then(|plan| {
+            let (made, changes, _) = build(sheet, &plan, cx)?;
+            check_loops(&made, &plan.faces)?;
+            Ok((made, changes))
+        });
+        match tried {
+            Ok(made) => Ok(Ok(made)),
+            Err(err) => {
+                let why = not_all_along(err)?;
+                // the refused route's notes go with it
+                self.owed.clear();
+                cx.scratch.take_owed(mark);
+                Ok(Err(why))
+            }
+        }
+    }
+
     /// The sheet grown by the route its kind takes, as one face alone is (the pin's ops
-    /// `one_face` and SolidCraft's kernel `one_face`): a face trimmed within its curved surface
-    /// by its trim ([`Grow::curved_trim`]), and so one asked the distance all along an edge its
-    /// surface's extension does not make it along ([`Measure`]); a NURBS or procedural face by its surface's
-    /// extension, with the plane legs beside it ([`Grow::nurbs`]); analytic faces by their
-    /// walls ([`Grow::plan`]).
+    /// `one_face` at `Measure::AtMiddle` and SolidCraft's kernel `one_face`): a face trimmed
+    /// within its curved surface by its trim ([`Grow::curved_trim`]); a NURBS or procedural face
+    /// by its surface's extension, with the plane legs beside it ([`Grow::nurbs`]); analytic
+    /// faces by their walls ([`Grow::plan`]).
     fn by_kind(
         &mut self,
         picked: &BTreeSet<EdgeId>,
         proofs: Proofs,
         how: Continuation,
-        measure: Measure,
     ) -> Result<Plan, LocalError> {
         let sheet = self.work.body;
-        if curved::takes_curved_trim(sheet, picked, NEAR * self.work.tol, how, measure)? {
+        if curved::takes_curved_trim(sheet, picked, NEAR * self.work.tol) {
             self.curved_trim(picked, proofs, how)
         } else if nurbs_and_planes(sheet) || one_procedural(sheet) {
             self.nurbs(picked, how)
@@ -2734,7 +2799,7 @@ impl Grow<'_, '_> {
         let mut g = Grow::new(b, res, &mut *self.work.budget, stop, d, None);
         let plan = g.corners().and_then(|c| {
             g.corners = c;
-            g.by_kind(&BTreeSet::from([e]), proofs, how, Measure::AtMiddle)
+            g.by_kind(&BTreeSet::from([e]), proofs, how)
         });
         let (calls, owed) = (g.work.calls, core::mem::take(&mut g.owed));
         self.work.calls += calls;
@@ -3737,6 +3802,30 @@ fn slot(
         }
     }
     Err(ExtendUnsupported::Vertex(v).into())
+}
+
+/// What stopped an edge's offset across its surface ([`Grow::all_along`]), of the offset
+/// route's refusal `err`; `err` itself where no retry may stand in for it (a stop, a spent
+/// budget, a defect).
+fn not_all_along(err: LocalError) -> Result<NotAllAlong, LocalError> {
+    use ExtendRefusal as R;
+    use ExtendUnsupported as U;
+    if err.spent() {
+        return Err(err);
+    }
+    Ok(match err {
+        LocalError::Refused(LocalRefusal::Extend(r)) => match r {
+            R::Folds(_) => NotAllAlong::Folds,
+            R::TooFar(_) => NotAllAlong::PastSurface,
+            R::NeverMeets(_) | R::Flips(_) | R::Crosses(_) => NotAllAlong::Outline,
+            _ => NotAllAlong::NotBuilt,
+        },
+        LocalError::Unsupported(LocalCause::Extend(
+            U::Offset(_) | U::OffSurface(_) | U::NotExact(_),
+        )) => NotAllAlong::NotExact,
+        LocalError::Refused(_) | LocalError::Unsupported(_) => NotAllAlong::NotBuilt,
+        other => return Err(other),
+    })
 }
 
 /// The draft of the plan, finished.

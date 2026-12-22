@@ -60,8 +60,8 @@
 use super::{
     Added, BTreeMap, BTreeSet, Basis, Boundary, Continuation, Curve, Definition, EdgeId, EdgeShape,
     Entity, ExtendRefusal, ExtendUnsupported, Extent1d, FaceId, Grow, Leg, Length, Line,
-    LocalDefect, LocalError, Measure, Owing, Plan, Point2, Point3, Sense, Surface, Vec3, VertexId,
-    absent, slot,
+    LocalDefect, LocalError, Owing, Plan, Point2, Point3, Sense, Surface, Vec3, VertexId, absent,
+    slot,
 };
 use scx_num::cert::{Owed, Proofs};
 use scx_num::domain::ParamDomain;
@@ -104,27 +104,48 @@ const SIDES: [Boundary; 4] = [
     Boundary::VMax,
 ];
 
-/// Whether `sheet`'s picked edge takes this route (module docs), chosen up front from the
-/// geometry: one face, one edge picked, the face growing its trim within its surface for it
-/// ([`trims_within`]), or, where the distance is asked all along the edge ([`Measure`]), one
-/// step of its surface past the edge not making one distance along it ([`uneven`]). `band`: how
-/// near a pcurve must run to a side of the box to run along it.
+/// The one face of `sheet` and the one edge picked on it, where there is one of each.
+fn one_of_each<'b>(
+    sheet: &'b scx_brep::Brep,
+    picked: &BTreeSet<EdgeId>,
+) -> Option<(scx_brep::Face<'b>, EdgeId)> {
+    let mut faces = sheet.faces();
+    let (Some(f), None) = (faces.next(), faces.next()) else {
+        return None;
+    };
+    let mut it = picked.iter();
+    let (Some(&e), None) = (it.next(), it.next()) else {
+        return None;
+    };
+    Some((f, e))
+}
+
+/// Whether `sheet`'s picked edge takes this route whatever the distance's measure (module
+/// docs), chosen up front from the geometry: one face, one edge picked, the face growing its
+/// trim within its surface for it ([`trims_within`]). `band`: how near a pcurve must run to a
+/// side of the box to run along it.
 pub(super) fn takes_curved_trim(
     sheet: &scx_brep::Brep,
     picked: &BTreeSet<EdgeId>,
     band: f64,
+) -> bool {
+    one_of_each(sheet, picked).is_some_and(|(f, e)| trims_within(f, e, band))
+}
+
+/// Whether `sheet`, one face grown past its one picked edge by its surface's extension, is
+/// asked a distance one step of that extension does not make all along the edge
+/// ([`uneven`]), chosen up front from the geometry: it takes this route first, so that every
+/// point of the new edge is the distance from the old one ([`Grow::all_along`]).
+pub(super) fn steps_unevenly(
+    sheet: &scx_brep::Brep,
+    picked: &BTreeSet<EdgeId>,
+    band: f64,
     how: Continuation,
-    measure: Measure,
 ) -> Result<bool, LocalError> {
-    let mut faces = sheet.faces();
-    let (Some(f), None) = (faces.next(), faces.next()) else {
-        return Ok(false);
-    };
-    let mut it = picked.iter();
-    let (Some(&e), None) = (it.next(), it.next()) else {
-        return Ok(false);
-    };
-    Ok(trims_within(f, e, band) || (measure == Measure::AllAlong && uneven(f, e, band, how)?))
+    match one_of_each(sheet, picked) {
+        Some((f, e)) if !trims_within(f, e, band) => uneven(f, e, band, how),
+        _ => Ok(false),
+    }
 }
 
 /// Whether growing face `f`'s surface past its edge `e` by one step would not make one distance

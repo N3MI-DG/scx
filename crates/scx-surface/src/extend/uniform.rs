@@ -37,6 +37,8 @@ const PIN_PLANAR: f64 = 1e-10;
 ///   exactly, or where its exact form is uniform as a B-spline;
 /// - a revolution: along its generator, Natural, where that lies on a meridian plane; else
 ///   where its exact form is uniform as a B-spline;
+/// - an offset: where its base is, which it is extended by (the pin says no, and measures it at
+///   the middle where its trim does not build);
 /// - any other kind: no.
 ///
 /// It errs only towards "no".
@@ -66,6 +68,9 @@ pub fn distance_is_uniform(
                 (along_generator && how == ContinueAs::Natural && on_meridian(r))
                     || rows(&p.to_nurbs(&form_box(p.domain(), dom))?)
             }
+            // Rows moved along a line or turned round an axis, square to it, stay so moved a
+            // distance along the normal, which lies in their own planes.
+            Definition::Offset(o) => distance_is_uniform(o.base(), dom, side, how)?,
             _ => false,
         },
     })
