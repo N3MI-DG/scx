@@ -147400,6 +147400,13 @@ The counts are those of area-seam-lens-7f, before the last two changes to what m
   edge.
   A net with weights states its points twice, each the other rounded: a point is read from the stored `w P`, a derivative from
   `P`. Both are enclosed, and nothing is divided by a weight before the stretch's own points are.
+  far out, or at a small parallel, it takes a ruling skew to the axis for a meridian. The generator is put in the
+  coordinates out, off and along the axis, from its own point and directions, before it is run on and cut
+  (`Revolution::generator_in`), so a lean is not lost beside where the pair stands, and what rounding can still hide is charged. Unsure is no: the geodesics then
+  find the same edge.
+- Several edges picked on one face, one of them uneven, are refused all along (`ExtendRefusal::SeveralUneven`, D102): grown together each holds the
+  distance only at its middle (a cone's two rulings moved by 2: 1.552 at the foot, 2.448 at the top). `Measure::AtMiddle` builds them as before, a ruling
+  or meridian with the parallel beside it too. The pin's `extend_sheet` takes one edge. PF6909 builds the picks that share no corner.
 - A slip in our port, fixed: a Runge-Kutta stage landing exactly on a knot was read on the piece ahead (the pin's `f <= reach` counts it).
   A geodesic over a joint was then first order in the step, and could settle 2.3e-4 short over 5.
 - A padded net's certificate holds a pcurve whose poles are a rounding past the side (`kept_in`): a fit along u = 1 had a
