@@ -143535,6 +143535,18 @@ Retries: none.
   whole-rim chamfer (a rib ends at no rail's end; an edge ends 0.13 off its vertex), where Sample builds both. Main
   refuses both in both modes (`blend_mitre`). Row PF6332 owns it, with the ignored
   `a_slit_torus_is_chamfered_at_option_f_under_prove`; the passing torus test asserts 1.2 and 1.5 in Sample.
+- The slit's own mode (12-22, PF6270): the torus slit cut under Prove was refused from s 1.2 in Sample (`a span could not
+  be certified`), the same slit cut under Sample built F. The wall was traced against its own chamfer's face along the
+  rail, which lies in the wall's plane to 1e-12, on the last row of that face's net: the surfaces met at the end of the
+  face's domain, or did not, by the sign of the rounding (some 80 changes round the rim). `tangent_along::stands_on` now
+  proves such a pair to meet along the rim alone (the net the face is read through, its gap counted; `stands_clear`
+  took NURBS faces only and not a leaning plane), and stage 2 answers the rail. The torus test cuts the slit both ways.
+- Tilted slits are the blend's: `host::mirrors` takes only a bisector that mirrors the host (test
+  `a_tilted_slit_is_not_option_f`; off it the trim leaves a step, t2 zzQK).
+- `torus_tilt_chamfer`'s truth (12-22): 69058.922889, the bevels trimmed on their own meeting
+  (`chamfer_wrap/exposed.py`). Checked another way: the bisector sweep's 69058.92194 plus the two slivers by the tips where
+  a wall's cut is not yet over the other's bevel, 0.000948 by counting points against each one's own rim station
+  (zero at no tilt). scx and the pin both remove 0.243 too much: known on PF1992, no longer a match.
 - PF6341 (12-22, open): building F as the union over both walls of `(C_w ∩ K_w) ∪ (P ∩ H_w ∩ K_w)`, to drop the
   Boolean of two bodies sharing every face but the chamfer, was tried and dropped: at s 0.3 the volume and area are the
   same to 1e-9, but the torus face is split and made anew (20 edges against 19) where this route keeps it. In a

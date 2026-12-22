@@ -189,24 +189,28 @@ fn the_torus_slit_chamfers_close_and_wrap_at_option_f() {
 #[test]
 #[ignore = "owed: PF1992 (one offset held round a rim whose wedge varies)"]
 fn the_tilted_torus_rims_are_chamfered_at_their_setback() {
-    let p = at(&[
-        ("host", Value::Text("torus".into())),
-        ("zA", Value::Num(7.2)),
-        ("half", Value::Num(32.5)),
-        ("s", Value::Num(1.5)),
-        ("tilt", Value::Num(20.0)),
-    ]);
-    let r = run(
-        &load(CASE, &p).unwrap_or_default(),
-        &[Mode::Sample, Mode::Prove],
-    );
-    assert_eq!(r.modes.len(), 2);
-    for m in &r.modes {
-        assert!(
-            m.unmet.is_empty()
-                && m.volume
-                    .is_some_and(|(v, _)| (v - 69_011.654_594).abs() < 1e-2),
-            "{m:?}"
+    for (z_a, half, s, tilt, want) in [
+        (7.2, 32.5, 1.5, 20.0, 69_011.654_594),
+        // `torus_tilt_chamfer` (PF6268): 0.243 too much removed, by scx and the pin alike
+        (8.0, 45.0, 0.3, 15.0, 69_058.922_889),
+    ] {
+        let p = at(&[
+            ("host", Value::Text("torus".into())),
+            ("zA", Value::Num(z_a)),
+            ("half", Value::Num(half)),
+            ("s", Value::Num(s)),
+            ("tilt", Value::Num(tilt)),
+        ]);
+        let r = run(
+            &load(CASE, &p).unwrap_or_default(),
+            &[Mode::Sample, Mode::Prove],
         );
+        assert_eq!(r.modes.len(), 2);
+        for m in &r.modes {
+            assert!(
+                m.unmet.is_empty() && m.volume.is_some_and(|(v, _)| (v - want).abs() < 1e-2),
+                "tilt {tilt}: want {want}, {m:?}"
+            );
+        }
     }
 }
