@@ -142016,3 +142016,105 @@ The pin tests of #28689, #31095, #31628, #31102 and #30923 run on scx.
   this row. The arc's run starts on the outer round (`trace::neighbour`) and rolls onto the cap
   (`trace::roll_on`). `pocket_rim_on_outer_rounds.rs` holds it to the ball's opening.
 - **#31102**, **#31095** built before this row (`sc_d3_rounds.rs`, `pin_move_pm1_8c.rs`).
+## PF5070 as built (first part, 12-22): cad-geom slice S4, `path`, `chord_step` and `lean_geom` (research 107)
+
+SolidCraft's `cad_geom::{path, chord_step, lean_geom}` at the pin 784a872481 onto scx types.
+`arc_fit` is the second part.
+
+- `scx_paths::space_path`: the pin's `PathSpan` is `PathSeg`, which holds a sketch's free curve as
+  its span, not as a curve on a plane. New: `PathSeg::of_sketch` (a loose `Seg2`; a conic of any
+  weight is a span), `SpaceBezier::flat` (the plane and the sketch curve of a span in one plane),
+  `runs_square_to`.
+- **Fixed**: `PathSeg::tangents` of an arc of negative angle ran against the arc (the pin gives
+  them the way it runs; `along` was right). `path_sweep` reads them for the start of a path and at
+  its joints, so a path mixing such an arc with a free span was read as turning back there.
+- `scx_paths::chord_step` (new): `next_station`, `chord_copies`. The pin's eight parameters are a
+  `ChordRun`; `orient` and its normal are one `turned_about`; its `Invalid` is `Spacing` or `Path`.
+  Unlike the pin's, the path is never asked for a point past its `end` (the pin's first probe, a whole
+  step on, was). An end nearer than the step is the station only when rounding accounts for what is
+  missing, and only while that rounding is at most a millionth of the step (`WHOLE_STEP`, a choice): how
+  far the spacings before it were read to come out over the step, the last-bit rounding of the first
+  station, of the end and of the last two points along the line between them, and 5 units of roundoff of
+  the step for each spacing. The rounding of the points between does not add up from copy to copy, and a
+  coordinate square to the path counts by its square alone, so a path far off gives no link away. The pin's `beyond` (1e-5 of the end and 1e-6) is kept only for the
+  start a caller gives `chord_copies`, which moves it back to the end; `next_station` refuses any start
+  past the end. The probes can step over a point the spacing away, in `chord_copies` as in `next_station`.
+- An arc or helix that turns by 0 has no direction (`tangents`, `along`: `None`), and `of_sketch` gives
+  no segment for an arc of sweep 0: `signum` had read a way from the zero's sign.
+- `scx_paths::lean_wall` (new): `LeanWall`, `turn_share`, `slid_off`, with `UnitVec3` directions.
+- `scx_drawing::dash_phase` (new): `DashPhase`, a piece given as a `DashPiece`.
+- Replaced by what scx had: `PathSpan`'s ends, length, `along`, reversal, placement and points
+  (`PathSeg`); `flattened` (scx's sheet sweeps carry a span as it is).
+- Ledger: the 27 keys of the three modules flipped from APP.
+- tests: scx-paths `path_shapes.rs`, scx-drawing `dash_phase.rs`: every pin test of the three
+  modules but `results_are_the_adapters_to_the_bit` (bits of another maths library; closed forms
+  are asserted in its place) and `tangent_shares`' (a dot product).
+- sampled: `next_station` probes the path eight times a step and `runs_square_to` reads it at the
+  caller's places, both as the pin does; plain readings, recorded on no entity, so nothing is owed.
+  retries: none. slow-downs: none.
+
+
+## PF5070 as built (second part, 12-22): cad-geom slice S4, `arc_fit` (research 107)
+
+SolidCraft's `cad_geom::arc_fit` at the pin 784a872481, whole, as `scx_paths::arc_fit`:
+`arc_leaving`, `biarc`, `corner_setback` and `fit_arcs`, over `PathSeg` and `UnitVec3`.
+
+- The fit's bound is the pin's: Bernstein coefficients of the span in each arc's frame, over the
+  whole stretch, in doubles with the pin's rounding allowance (2^-40 of the terms). It is a bound,
+  not a sampling, so nothing is owed; it is not outward rounded as `scx_planar::fit` is.
+- `leaving` keeps the pin's 1e-9 mm for the first control point that is another point; scx's
+  `Vec3::normalized` alone would read a direction from a rounding of 1e-12.
+- Shared: `split_at` and the homogeneous point of `space_path`, `scx_nurbs::bezier::binomial`.
+- Ledger: the 24 `cad_geom::arc_fit::*` keys flipped from APP.
+- tests: scx-paths `arc_fit.rs` and the module's own `the_proof_refuses_an_arc_that_is_off`: every
+  pin test of the module.
+- sampled: none. retries: none (a stretch no pieces follow is halved, the pin's subdivision).
+  slow-downs: none.
+
+
+## PF5071 as built (12-22): cad-geom slice S5, `interval` with `rounded` and `box3` (research 107)
+
+SolidCraft's `cad_geom::interval` at the pin 784a872481. scx already held its arithmetic
+(`scx_num::interval::Ivl`); what was left:
+
+- **Rounding near zero** (the pin's 183babe244e, #32467: no integer arithmetic). Neither side's values
+  move: both are the floating expressions bit for bit. On 82 million calls near 1e-300, one core
+  (instructions / cycles a call, loop included): the subnormal product 152 / 62 in integers (scx
+  before), 134 / 54 in the pin's scaled doubles and 109 / 50 as built; the widening 97 / 37 in the
+  pin's form and 54 / 28 in scx's, before and as built. So the product takes the pin's method, and the
+  widening keeps scx's, its ties now decided by the product's error (`two_prod`) and not by a second,
+  integer form, which is gone.
+- `Ivl::square` (tight across 0) and `Vec3<Ivl>::norm_squared`. `norm` keeps its own
+  squares. Checked in exact arithmetic on 136,203 triples of ordered intervals (ends from 0 and
+  5e-324 to the largest double and infinity): both forms enclose every one, and they differ only
+  where an end is infinite or a square passes the largest double. With an infinite upper end the old
+  form keeps a finite lower one, so it is the tighter there, and difftest `v_ops` records its bits.
+- `Extent3d::can_meet_ray`: the pin's `ray_bounds` and `ray_meets_triangle_bounds`, a certified slab test
+  with no margin. `meets_ray` pads by 1e-4 at least, so it cannot stand in for it: the app asks it
+  before a triangle's signed volumes, which cancel far from a tiny triangle. `true` for any number
+  that is not finite, whichever slab holds it.
+- Replaced by what scx had: the pin's second interval, `Interval` (`Ivl`'s `*_ulp` operations);
+  `box3` (`Vec3<Ivl>`); `gamma`, `UNIT` (`scx_num::certified`); `next_up`, `next_down` (`f64`'s own).
+- Left: `tan_certified` (row PF4931).
+- Behaviour difference: `Ivl::div_ulp` gives exactly 1 for `[x, x] / [x, x]`; the pin widens it.
+- tests: scx-num `can_meet_ray_keeps_tiny_crossings_and_refuses_near_misses`,
+  `a_square_is_never_below_zero`; the two tie tests and the dense one hold the new rounding to the
+  expression.
+- sampled: none. retries: none. slow-downs: none.
+
+### solidcore #3598: a profile's end a hair past the revolve axis (12-22, measured, no scx change)
+
+A disc (radius 3), an ellipse (200 by 100) and a cubic, each with a curve's end `past` mm over the
+axis, at a full and a half turn. SolidCraft's adapter moves such an end onto the axis first
+(`loop_ends_onto_line`, reach 1e-4).
+
+| past | scx `revolve`, as drawn | scx after `loop_ends_onto_line` | SolidCraft at the pin | the pin's solidcore, as drawn |
+|---|---|---|---|---|
+| 0 | builds | builds | builds | builds |
+| 1e-8 to 9e-6 | builds | builds | builds | full turn refused but for the ellipse at 1e-8; half turn builds but for the disc at 9e-6 |
+| 1.1e-5 to 9e-5 | `CrossesAxis` | builds | builds | full turn refused; half turn: only the spline at 1.1e-5 |
+| 1.5e-4 | `CrossesAxis` | `CrossesAxis` | refused, crosses the axis | refused or fails |
+
+`revolve_joined` gives what `revolve` gives. After the move the volumes are the pin's to about 1e-15
+relative. scx takes an overrun up to its own resolution, 1e-5, as a profile on the axis; to move an end
+further is to edit the caller's geometry, so the 1e-4 snap stays in the adapter.
