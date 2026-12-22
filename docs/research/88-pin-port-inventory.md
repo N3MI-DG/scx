@@ -147478,7 +147478,7 @@ as the analytic body does (PF6346), in Sample and Prove.
 - The pin has two answers (docs/12 `round-under-a-leaning-boss-jumps-with-its-size`). Leaves the pin on four cones in a round's band: r 2 to 1 and 5 high 18.623 for 14.714, 2.9 high 25.478, r 2 to 2.5 13.369, to 3 12.253.
 - pin-shape: the pin's `round_into_wall` carries a plane on as a half-space; here one move of the cut-off face carries every wall whatever its surface.
 - sampled: none. retries: none. slow-downs: only bosses with a leaning side pay for the Boolean that parts the boss and the move of its face (`// perf:` SD92's two Booleans are as before).
-  Op only, instructions (scx optimised, no debug checks, Sample; pin 6fc7c8262c release): cone r 2 to 1 under a round of 8: 461M, pin 343M; lug leaning 1 in 10 under a round of 3: 47M, pin 323M;
+  Op only, instructions, measured before the checks of sides that meet and of bores were added (scx optimised, no debug checks, Sample; pin 6fc7c8262c release): cone r 2 to 1 under a round of 8: 461M, pin 343M; lug leaning 1 in 10 under a round of 3: 47M, pin 323M;
   cylinder leaning 3 in 4 under a chamfer of 2: 59M, pin 241M; an upright lug, whose route is as before: 28M, pin 253M.
 - Tests: `wall_foot_setting` `a_leaning_lug_s_sides_go_on_below_its_foot`, `a_drafted_boss_s_sides_go_on_...`, `a_leaning_boss_with_round_ends_...`, `a_tall_post_that_leans_a_little_...`, `a_slot_before_a_boss_parts_...`, `a_leaning_tube_keeps_...`, and the changed values of `a_blend_stops_under_a_leaning_cylinder`,
   `a_blend_beside_a_leaning_wall_...`, `a_wall_is_stopped_on_whatever_...` and `keep_features`' cones.
