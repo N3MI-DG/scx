@@ -203,6 +203,8 @@ fn a_revolved_arcs_wall_moved_in_stands_the_distance_off_the_arc_past_its_ends()
                         t -= (px * dx + py * 4.0) / (dx * dx + 16.0 - 8.0 * px);
                     }
                     let gap = fmath::hypot(2.0 + 4.0 * t - 4.0 * t * t - x, 4.0 * t - y);
+                    // `max` drops a NaN
+                    assert!(t.is_finite() && gap.is_finite(), "d {d}: {uv:?}: {t} {gap}");
                     worst = worst.max((gap - d.abs()).abs());
                     past[0] += u32::from(t < -0.03);
                     past[1] += u32::from(t > 1.03);

@@ -478,9 +478,10 @@ pub fn continued_along_meridian(
     };
     let r = profile.revolution()?;
     let along = [if turns_v { -d } else { d }, 0.0].map(|d| Meridian::bare(&r, &read, d));
+    let clear = |a: f64, b: f64| along.iter().all(|m| m.clear(a, b));
     let kept = Extent1d::new(
-        reach(&along, have.min(), to.min(), budget, stop)?,
-        reach(&along, have.max(), to.max(), budget, stop)?,
+        reach(clear, have.min(), to.min(), budget, stop)?,
+        reach(clear, have.max(), to.max(), budget, stop)?,
     );
     let Some(kept) = kept.filter(|k| *k != have) else {
         return Ok(Some((source, turn)));
@@ -511,18 +512,22 @@ pub fn continued_along_meridian(
     Ok(Some((base, turn)))
 }
 
-/// How far from `from` towards `to` every one of `along` is proved regular and clear of the
-/// axis ([`continued_along_meridian`]).
+/// How often a step outwards is halved ([`reach`]): down to `2^-10` of the way.
+const HALVINGS: u32 = 10;
+
+/// How far from `from` towards `to` every stretch walked is `clear` (its least and greatest
+/// parameter): the end of the last one that is, `from` where none is. Every step taken moves
+/// strictly on, and no more than [`HALVINGS`] are halved, so it ends whatever the floats: a step
+/// too small to leave the parameter it starts from ends it there.
 fn reach(
-    along: &[Meridian<'_>],
+    clear: impl Fn(f64, f64) -> bool,
     from: f64,
     to: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<f64, RevolvedError> {
-    let least = (to - from).abs() / 1024.0;
-    let (mut at, mut step) = (from, to - from);
-    while at != to && step.abs() >= least {
+    let (mut at, mut step, mut halved) = (from, to - from, 0);
+    while at != to {
         stop.check().map_err(|_| RevolvedError::Stopped)?;
         budget.charge(1).map_err(|_| RevolvedError::Exhausted)?;
         let next = if (to - at).abs() <= step.abs() {
@@ -530,9 +535,15 @@ fn reach(
         } else {
             at + step
         };
-        if along.iter().all(|m| m.clear(at.min(next), at.max(next))) {
+        if next == at {
+            break;
+        }
+        if clear(at.min(next), at.max(next)) {
             at = next;
+        } else if halved == HALVINGS {
+            break;
         } else {
+            halved += 1;
             step *= 0.5;
         }
     }

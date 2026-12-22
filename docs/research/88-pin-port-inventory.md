@@ -144756,9 +144756,14 @@ Slow-downs: none.
   are continued after, as before: those rows are circular arcs.
 - The continuation goes only as far as the offset is proved regular and both meridians clear of the axis, in steps halved down to 2^-10 of
   the way. So a margin wider than the edge needs refuses nothing that built (row PF1737's spheroid bore), and an edge that needs more
-  finds the net ends short and is refused as a gap.
+  finds the net ends short and is refused as a gap. Every step moves strictly on and ten are halved at most, so the walk ends whatever
+  the floats.
+- A continuation that is refused, or a budget or a stop that ends it, refuses the offset: the fitted offset is never continued in its place.
 - Different from the pin on purpose: it continues the offset Ruled (`bug:offset-face-continued-ruled-past-unmoved-neighbour`, D84).
 - tests: `a_revolved_arcs_wall_moved_in_stands_the_distance_off_the_arc_past_its_ends`, at 0.25, 0.30, 0.40 and 0.50: distances read past
-  both ends of the arc, and the volume by closed form.
-- sampled: none in the code. retries: none. slow-downs: the net is read as a revolution up to three times more, and the fit runs over the continuation too.
-- Open: a screw's offset (`screwed`) is still continued past its fitted range, its bound the old range's.
+  both ends of the arc, and the volume by closed form; `a_meridian_is_continued_up_to_its_offsets_fold_whichever_way_the_net_runs`,
+  `the_walk_outwards_ends_between_adjacent_floats`, `the_walk_outwards_passes_its_budget_and_its_stop_on`,
+  `a_meridian_not_continued_is_refused`.
+- sampled: none in the code. retries: none. slow-downs: the net is read as a revolution up to three times more, and the fit runs over
+  the continuation too: that test's operation takes 1.87 times the instructions, moved out as well (row PF6906).
+- Open: a screw's offset (`screwed`) is still continued past its fitted range, its bound the old range's (row PF6863).
