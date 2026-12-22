@@ -351,10 +351,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Truth: one solid, `2 pi r^2 H - lens H`, the lens two circular segments (x = d / 2, q = sqrt((r - x)(r + x)), area 2 (r^2 atan2(q, x) - x q) = 9.4280890061e-8): 9424.777955112526.
 - solidcore (pin 201c9b5c48, every upstream fix on): 2 lumps, check valid, volume 9424.77796076938 (the two whole cylinders). At an overlap of 2e-5 or more it builds one solid.
 - scx (main c930ea01b9): two solids sharing one edge of four fins, the same summed volume (the lens read as a touch at the coincidence reach); being fixed on PF6232 (the lens at the zone is a crossing, the 12-12 point-touch ruling).
-- Turning a rod changes the answer (PF6253, pin 784a872481, every upstream fix on). Same rods, overlap 1e-5, seams turned from the line of centres by 1, 0, 5e-4, 1e-3 and 2e-3 rad: where it builds, the common part is empty, a cut is the whole rod and a union two solids; other turns fail with `Status(1001)` or `LoopLeftOpen`. At 1.05e-5 a union with both seams away from the lens is right (9424.777954683), but its common part and cuts fail with `Status(1001)`, and with both seams on the line of centres a cut is returned inside out (volume -4712.389, check invalid).
-- The same with one rod's top edge chamfered (a cone, 5 to 4 over 1; PF6645, same pin, 9 seam placings, 54 operations): 0 right at 1e-5, 11 at 1.2e-5 (the rest `Status(1001)`, `NotSolid`, `ResultBoundsNoMaterial` or an invalid body), 53 at 2e-5, all from 1e-4.
-- scx since PF6253: plain rods build the closed form at every one of those turns, in both orders. Evidence: `crates/scx-boolean/tests/seam_in_lens.rs`; research 88, "PF6253 as built, slice 1".
-- Row: PF6232, PF6253 (scx). Seen: pin 201c9b5c48, 784a872481.
+- Row: PF6232 (scx). Seen: pin 201c9b5c48.
 
 ### `groove-two-zones-deep-lost`
 
