@@ -1071,8 +1071,8 @@ pub(crate) fn rib_on_net(
 ) -> Result<Rib, CornerError> {
     let (net, _) = net_of(f)?;
     let aim = PcurveAim::within(res.approx().mm());
-    let on_blend = match fit_pcurve(curve, &net, over, aim, res, budget, stop) {
-        Ok(fit) => fit.curve(),
+    let fit = match fit_pcurve(curve, &net, over, aim, res, budget, stop) {
+        Ok(fit) => fit,
         Err(PcurveFitError::Exhausted(x)) => return Err(CornerError::Exhausted(x)),
         Err(PcurveFitError::Stopped) => return Err(CornerError::Stopped),
         Err(_) => {
@@ -1082,14 +1082,20 @@ pub(crate) fn rib_on_net(
             }));
         }
     };
+    // the fit's proved distance from the curve goes with the rib: a use with no bound reads as
+    // exact (row `PF6400`)
+    let stands = match &fit {
+        PcurveFit::Fitted(f) if !f.deferred => Some(Length::from_mm(f.bound)),
+        _ => None,
+    };
     Ok(Rib {
         grown: None,
         curve: curve.clone(),
         over,
-        on_blend,
+        on_blend: fit.curve(),
         on_face: None,
         sampled: None,
-        stands: None,
+        stands,
         standoff: None,
         corner: None,
     })

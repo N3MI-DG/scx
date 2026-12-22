@@ -143816,3 +143816,32 @@ Retries: none.
   contract).
 - sampled: none. retries: none (the kind is chosen by what the test decides). slow-downs: two enclosed points an ellipse arc whose end
   moves, not measured. solidcore bugs: none.
+## PF6400 as built (12-22): a variable round along a chain of a line and arcs
+
+The chain's ends were never at fault: the refusals (`blend_corner_solve` for a straight law, `blend_unbounded` for a
+smooth one) came from the joints of the line and the arcs. The edge is smooth there but its curvature jumps, so the
+ball's centre runs at the edge's speed beside the line and at `1 - r / R` of it beside the arc. With the radius changing,
+the one ball touches the two rounds on two circles through the same two feet. The pin refuses these chains
+(docs/12 `variable-round-on-a-line-and-arc-chain-refused`), so there was no route to port; scx's own law corner
+(`law_corner`) takes the joints as it takes a corner of the law.
+
+- `geom::law_corner_at`: slopes that cancel make one circle only where the radius stands still or the two runs' circles
+  are read as one (`law_corner::net_kind`).
+- `law_corner::solve`: the second piece's feet are paired by the support the two share; the other support changes at the
+  joint (the front plane to the arc's cylinder).
+- `law_corner::net_crossing`: the crossing's middle point settles on its distance to the crossing, not on the two
+  surfaces' gap: at a small angle a gap of 4e-7 left it 1.6e-5 off, past the march's reach.
+- Where the two circles lie close (`gap^2` within the tolerance times `r`, only a reason to ask), both rounds end on one
+  circle if both hold the whole of it: in closed form on a cone, by the fit's proved distance on a net, within the
+  tolerance (`law_corner::on_one`). If either does not, the crossing is marched. Where and how often the two cross, and
+  which lies outside between the circles, is not settled, so that edge too is owed `Owed::RibTangentEnd`.
+- `turn::rib_on_net`: the fitted pcurve's proved distance goes with the rib (`Rib::stands`); its use had no bound and
+  read as exact. Every face that shares the edge brings its own distance and the uses record the largest
+  (`Insert::stood_on`); only the first face's was kept.
+- tests: `tests/law_chain.rs` (volumes from an integral with no kernel, 1e-5; arcs bending out and in); the lab's
+  chain points and their NURBS twins now build.
+- sampled: the crossing, `Owed::RibTangentEnd` as before, and the one circle that stands for it. retries: the march's own last close (RD53, `Owed::ScxRetry`)
+  is taken at these crossings. slow-downs: two station reads at each joint of a changing law whose slopes agree, and up
+  to one more step of the middle point; not measured.
+- Left: a radius past about 5 has a band of slight laws whose crossing is resolved but under the march's least angle
+  (1e-3); it is refused by name (`blend_mitre`).
