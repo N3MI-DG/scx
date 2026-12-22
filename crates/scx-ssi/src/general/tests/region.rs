@@ -377,10 +377,17 @@ fn a_patch_cut_from_a_sheet_shares_a_region_with_it() {
 }
 
 /// The degree-7 sheet of [`a_patch_cut_from_a_sheet_shares_a_region_with_it`] over `0..1` by
-/// `0..5`, and its piece over `0.99..0.999_999_76` by `0.5..4.5` refitted: the piece's own net
-/// with each inner control point's height moved by `nudge(i, j)` (row PF4990, the notch's wall
-/// fitted apart from the folded flap's).
+/// `0..5`, and its piece over `0.99..0.999_999_76` by `0.5..4.5` refitted ([`refitted`]).
 fn sheet_and_refit(nudge: impl Fn(usize, usize) -> f64) -> [Patch; 2] {
+    let ae = Extent2d::from_bounds(0.0, 0.0, 1.0, 5.0).unwrap();
+    let be = Extent2d::from_bounds(0.99, 0.5, 0.999_999_76, 4.5).unwrap();
+    refitted(ae, be, nudge)
+}
+
+/// That sheet over `ae`, and its piece over `be` refitted: the piece's own net with each inner
+/// control point's height moved by `nudge(i, j)` (row PF4990, the notch's wall fitted apart
+/// from the folded flap's).
+fn refitted(ae: Extent2d, be: Extent2d, nudge: impl Fn(usize, usize) -> f64) -> [Patch; 2] {
     let section: [[f64; 2]; 8] = [
         [0.0, 0.0],
         [1.5, 0.8],
@@ -404,8 +411,6 @@ fn sheet_and_refit(nudge: impl Fn(usize, usize) -> f64) -> [Patch; 2] {
         None,
     )
     .unwrap();
-    let ae = Extent2d::from_bounds(0.0, 0.0, 1.0, 5.0).unwrap();
-    let be = Extent2d::from_bounds(0.99, 0.5, 0.999_999_76, 4.5).unwrap();
     let cut = sheet.restrict(&be).unwrap();
     let (rows, cols) = (cut.points().nrows(), cut.points().ncols());
     let moved: Vec<[f64; 3]> = cut
@@ -463,6 +468,38 @@ fn a_refit_a_hair_from_its_sheet_shares_a_region_with_it() {
         assert_eq!(owed, Some(Owed::CoincidentPatches));
         assert!(t.branches.is_empty() && t.touches.is_empty(), "{t:?}");
         assert_eq!(t.coincident.len(), 1, "{t:?}");
+    }
+}
+
+/// The record's layout (row PF4990: the notch starts a thousandth outside the sheet): the
+/// refit runs `1e-3` past the sheet's side `v = 1`, so three of its sides lie on the sheet and
+/// the sheet's side closes the region. Each of the four is proved on its own, one by one: a
+/// point on every side, at one place on both patches, in both orders.
+#[test]
+fn a_refit_past_the_sheets_side_shares_a_region_beside_each_of_its_three_stretches() {
+    let ae = Extent2d::from_bounds(0.0, 1.0, 1.0, 5.0).unwrap();
+    let be = Extent2d::from_bounds(0.9, 0.999, 0.95, 4.5).unwrap();
+    let pair = refitted(ae, be, |i, j| if (i + j) % 2 == 0 { 1e-8 } else { -1e-8 });
+    let [sheet, refit] = &pair;
+    for (k, got) in both_orders(&pair).into_iter().enumerate() {
+        let (t, owed) = got.unwrap();
+        assert_eq!(owed, Some(Owed::CoincidentPatches));
+        assert!(t.branches.is_empty() && t.touches.is_empty(), "{t:?}");
+        let mut on = [0; 4];
+        for &pair in beside(&t) {
+            let [s, r] = if k == 0 { pair } else { [pair[1], pair[0]] };
+            assert!((sheet.0.point(s) - refit.0.point(r)).length() < TOL);
+            let sides = [
+                r.x - be.x_min(),
+                r.x - be.x_max(),
+                r.y - be.y_max(),
+                s.y - ae.y_min(),
+            ];
+            for (n, d) in on.iter_mut().zip(sides) {
+                *n += usize::from(d.abs() < 1e-12);
+            }
+        }
+        assert_eq!(on, [1; 4], "order {k}: {t:?}");
     }
 }
 
