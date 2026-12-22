@@ -49,7 +49,7 @@ use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::blend::{Blend, Section, Support};
 use scx_surface::{
     Contact as Meets, CurveSurfaceHit, PcurveAim, PcurveFit, PcurveFitError, Plane, Surface,
-    SurfaceError, Torus, fit_pcurve, intersect_curve,
+    SurfaceError, Torus, extend_by_margin, fit_pcurve, intersect_curve,
 };
 
 use crate::crease_trim::Creased;
@@ -1284,8 +1284,13 @@ impl Work<'_, '_, '_> {
             .collect();
         let mut out = Vec::new();
         for f in outer {
-            let rec = self.draft.face(f).ok_or_else(bad)?.record().clone();
-            let mut loops = rec.loops.clone();
+            let (surface, fbox, mut loops) = {
+                let face = self.draft.face(f).ok_or_else(bad)?;
+                let rec = face.record();
+                let fbox = face.uv_box().ok_or_else(bad)?;
+                let (surface, fbox) = past_the_rim(&rec.surface, fbox, torus);
+                (surface, fbox, rec.loops.clone())
+            };
             for l in &mut loops {
                 let gone = |u: &EdgeUse| wall.dropped.contains(&u.edge);
                 if !l.uses.iter().any(gone) {
@@ -1309,19 +1314,22 @@ impl Work<'_, '_, '_> {
                     }
                     if let Some(ends) = run.take() {
                         let (arc, on_round, on_face) =
-                            self.crease(body, [torus, &rec.surface], band, f, ends, first)?;
+                            self.crease(body, [torus, &surface], [band, fbox], f, ends, first)?;
                         out.push((arc, on_round));
                         put.push(on_face);
                     }
                     put.extend(u.cloned());
                 }
-                if !crate::insert::fit_loop(&mut put, 0, &rec.surface.domain()) {
+                if !crate::insert::fit_loop(&mut put, 0, &surface.domain()) {
                     return Err(bad());
                 }
                 l.uses = put;
             }
             self.draft
-                .edit_face(f, |r| r.loops = loops)
+                .edit_face(f, |r| {
+                    r.surface = surface;
+                    r.loops = loops;
+                })
                 .ok_or_else(|| self.bad.clone())?;
         }
         Ok(out)
@@ -1333,7 +1341,7 @@ impl Work<'_, '_, '_> {
         &mut self,
         body: &Brep,
         [torus, surface]: [&Surface; 2],
-        band: Extent2d,
+        [band, fbox]: [Extent2d; 2],
         f: FaceId,
         ends: [VertexId; 2],
         first: EdgeId,
@@ -1342,30 +1350,10 @@ impl Work<'_, '_, '_> {
         let bad = || refused.clone();
         let res = self.cx.doc.resolution();
         let floor = Accuracy::new(res.zone()).ok_or_else(bad)?;
-        let (fbox, acc) = {
-            let face = self.draft.face(f).ok_or_else(bad)?;
-            (
-                face.uv_box().ok_or_else(bad)?,
-                body.face(f)
-                    .and_then(scx_brep::Face::accuracy)
-                    .unwrap_or(floor),
-            )
-        };
-        // the section dips past the rim's piece, by less than the round's own size: a plane is
-        // cut on past its face
-        let fbox = match (surface, torus) {
-            (Surface::Plane(_), Surface::Torus(t)) => {
-                let d = 2.0 * t.minor().mm();
-                Extent2d::from_bounds(
-                    fbox.x_min() - d,
-                    fbox.y_min() - d,
-                    fbox.x_max() + d,
-                    fbox.y_max() + d,
-                )
-                .ok_or_else(bad)?
-            }
-            _ => fbox,
-        };
+        let acc = body
+            .face(f)
+            .and_then(scx_brep::Face::accuracy)
+            .unwrap_or(floor);
         let traced = scx_ssi::general::intersect(
             torus,
             &band,
@@ -1470,6 +1458,30 @@ fn concave(bad: &InsertError) -> InsertError {
             why: RollWhy::Concave,
         },
         e => e.clone(),
+    }
+}
+
+/// An outer face's surface over its box `fbox` and what lies past the box: the round's section
+/// with the face dips past the rim's piece, by less than the round's own size. A plane is cut
+/// on past its face as it is; a NURBS face is continued as the same surface on its own
+/// parameters ([`extend_by_margin`]), so its other uses stand.
+fn past_the_rim(surface: &Surface, fbox: Extent2d, torus: &Surface) -> (Surface, Extent2d) {
+    let Surface::Torus(t) = torus else {
+        return (surface.clone(), fbox);
+    };
+    let d = 2.0 * t.minor().mm();
+    match surface {
+        Surface::Plane(_) => {
+            let wide = Extent2d::from_bounds(
+                fbox.x_min() - d,
+                fbox.y_min() - d,
+                fbox.x_max() + d,
+                fbox.y_max() + d,
+            );
+            (surface.clone(), wide.unwrap_or(fbox))
+        }
+        Surface::Nurbs(_) => extend_by_margin(surface, fbox, d),
+        _ => (surface.clone(), fbox),
     }
 }
 
