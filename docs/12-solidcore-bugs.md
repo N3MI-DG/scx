@@ -2469,7 +2469,7 @@ Evidence: scx-blend tests/curved_upright_end.rs `a_chamfer_into_a_curved_upright
 - Input: the square [-10, 10]^2 cut by the parabola of control points (-12.5, -12.5), (12.5, -12.5), (12.5, 12.5), 10 high, under the square cut by the parabola of (-10, -10), (10, -10), (10, 10), 10 more. The ledge between them at z = 10 thins to nothing at (-10, -10). Its straight rim, y = -10, chamfered by 1.
 - Truth: the upper wall goes on down to the chamfer where the ledge is narrower than 1. A slice of ledge w wide loses w - w^2 / 2, one of 1 or more a half: 3.52397047183 in all, by Simpson's rule.
 - solidcore: refuses (`NoRoom`, the rail leaving its face), as SolidCraft's own test `a_chamfer_ending_where_its_face_comes_to_a_point_is_refused_with_a_reason` asserts.
-- scx: builds it, one face more, Full check clean, 3.52397047184 removed.
+- scx: builds it, Full check clean, 3.52397047184 removed. Two faces more: the chamfer, and the upper wall's run down to it, which lies on that wall's surface and should be part of it (row PF6577).
 - Evidence: `crates/scx-blend/tests/sc_smlib_ops_blend.rs` `a_chamfer_under_a_ledge_narrower_than_it_takes_only_what_is_under_the_ledge`.
 - Seen: 784a872481.
 

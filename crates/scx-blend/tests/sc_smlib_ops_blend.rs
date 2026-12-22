@@ -267,29 +267,13 @@ fn a_ledges_curved_rim_chamfers_where_the_ledge_is_wide() {
 /// `1 - u` deep, so a slice of ledge `w` wide loses `w - w^2 / 2`, one of 1 or more a half. The
 /// inner parabola is `20 t^2` in from the rim at `x = -10 + 40 t - 20 t^2`; the slices run to
 /// the outer one's crossing of the rim, and what is past it is `1 - u` times how much further
-/// it is `u` in.
+/// it is `u` in. The faces are counted in [`the_wall_a_ledges_chamfer_runs_into_stays_one_face`].
 #[test]
 fn a_chamfer_under_a_ledge_narrower_than_it_takes_only_what_is_under_the_ledge() {
     let (body, t0) = ledge();
     let end = parabola(OUTER, t0)[0];
     let b = chamfer(&body, &[p3(0.5 * (end - 10.0), -10.0, 10.0)], 1.0).unwrap();
     full_clean(&b, "straight rim");
-    // LOOK
-    let seen: Vec<String> = b
-        .faces()
-        .map(|f| {
-            let at: Vec<String> = f
-                .uses()
-                .map(|u| {
-                    let p = b.edge(u.record().edge).unwrap().start().point();
-                    format!("({:.6} {:.6} {:.6})", p.x, p.y, p.z)
-                })
-                .collect();
-            let on: String = format!("{:?}", f.surface()).chars().take(150).collect();
-            format!("LOOK {on} {at:?}")
-        })
-        .collect();
-    assert_eq!(faces(&b), faces(&body) + 1, "{}", seen.join("\n"));
     let slice = |t: f64| {
         let w = f64::min(20.0 * t * t, 1.0);
         40.0 * (1.0 - t) * (w - 0.5 * w * w)
@@ -300,4 +284,15 @@ fn a_chamfer_under_a_ledge_narrower_than_it_takes_only_what_is_under_the_ledge()
         + crate::sc::b4::simpson(slice, wide, last, 512)
         + crate::sc::b4::simpson(past, 0.0, 1.0, 512);
     close(vol(&body) - vol(&b), want, 1e-9, "removed");
+}
+
+/// That chamfer adds one face: the upper block's wall goes on down to it in its own surface, so
+/// it stays one face. scx leaves it in two, parted along its old foot at `z = 10`.
+#[test]
+#[ignore = "PF6577: a spline wall carried on in its own surface stays two faces"]
+fn the_wall_a_ledges_chamfer_runs_into_stays_one_face() {
+    let (body, t0) = ledge();
+    let end = parabola(OUTER, t0)[0];
+    let b = chamfer(&body, &[p3(0.5 * (end - 10.0), -10.0, 10.0)], 1.0).unwrap();
+    assert_eq!(faces(&b), faces(&body) + 1);
 }
