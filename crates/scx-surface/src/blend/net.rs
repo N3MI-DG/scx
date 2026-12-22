@@ -3949,6 +3949,9 @@ fn side(b: &Blend, j: &NetJoint, low: bool) -> Option<Blend> {
 /// or between them), rounded up: [`Blend::to_nurbs_across`]'s owed term. `None` where the
 /// sections are not enclosed (a Gⁿ section, read only from [`Blend::section_at`], among them).
 fn crossing_owed(blend: &Blend, layout: Layout, j: &NetJoint) -> Option<f64> {
+    if blend.touches() {
+        eprintln!("PF6639 joint {j:?} rate {:?}", crossing_rate(blend, j));
+    }
     let cf = station::crossing_feet(blend, j.line, j.ts, j.x)?;
     let feet = Feet {
         f: cf.f,
@@ -3956,7 +3959,7 @@ fn crossing_owed(blend: &Blend, layout: Layout, j: &NetJoint) -> Option<f64> {
         r: cf.r,
         m: cf.m,
         vanishes: blend.vanishes(),
-        circle: Circle::of(blend, || None),
+        circle: Circle::of(blend, || crossing_rate(blend, j)),
     };
     let o = Vec3::new(cf.f[0].x.mid(), cf.f[0].y.mid(), cf.f[0].z.mid());
     let ctrl = controls(layout, &feet, o)?;
@@ -3978,6 +3981,44 @@ fn crossing_owed(blend: &Blend, layout: Layout, j: &NetJoint) -> Option<f64> {
     }
     let owed = ((Ivl::from(dx.hi) + Ivl::from(reach.hi) * Ivl::from(dw.hi)) / Ivl::from(least)).hi;
     owed.is_finite().then_some(owed)
+}
+
+/// The centre's tangent `m'` along the spine at every station across `j`'s line, enclosed: on
+/// each piece read on past the line, over the crossing's parameters, the feet the root alone in
+/// a box that holds all of the crossing's. So a varying ball's touch circles are enclosed
+/// there (row PF6639). `None` where a piece's feet are not so proved, or a knot of the spine
+/// stands among the parameters (its two sides turn apart).
+fn crossing_rate(blend: &Blend, j: &NetJoint) -> Option<Vec3<Ivl>> {
+    let ts = j.ts;
+    if breaks::spine_knots(blend.spine(), ts.lo.next_down(), ts.hi.next_up())
+        .next()
+        .is_some()
+    {
+        return None;
+    }
+    let on = |side: Approach| -> Option<Vec3<Ivl>> {
+        let mut lines = OFF_LINES;
+        let axis = match j.line.axis {
+            ParamAxis::U => 0,
+            ParamAxis::V => 1,
+        };
+        *lines.get_mut(j.line.support)?.get_mut(axis)? = Some((side, j.line.knot));
+        let near = j.x.map(Ivl::mid);
+        let x = station::point_root_on(blend, ts.mid(), Approach::Above, near, lines)?;
+        let ov = station::over_met_on(blend, ts, Approach::Above, x, lines).ok()?;
+        if !breaks::within(j.x, ov.region) {
+            return None;
+        }
+        let sol = station_solved_on(blend, ts, Approach::Above, x, lines, &ov, 2)?;
+        Some(sol.feet.c.map(|c| c.at(1)))
+    };
+    let (below, above) = (on(Approach::Below)?, on(Approach::Above)?);
+    let d = Vec3::new(
+        below.x.hull(above.x),
+        below.y.hull(above.y),
+        below.z.hull(above.z),
+    );
+    [d.x, d.y, d.z].iter().all(|c| c.is_finite()).then_some(d)
 }
 
 fn check(along: Extent1d, tolerance: f64, fit: NetFit) -> Result<(), NetError> {

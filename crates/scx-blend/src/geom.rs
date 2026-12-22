@@ -9547,11 +9547,18 @@ impl Ctx<'_> {
         if let Some(refused) = valley_refusal(self.edge(), inside) {
             return Err(refused);
         }
-        self.open_net(along, budget, stop)
-            .map_err(|cause| GeomError::Net {
+        self.open_net(along, budget, stop).map_err(|cause| {
+            eprintln!(
+                "PF6639 net over {along:?} tol {} joints {:?} stations {:?}: {cause:?}",
+                self.tol,
+                self.run.joints(),
+                self.run.stations()
+            );
+            GeomError::Net {
                 edge: self.edge(),
                 cause,
-            })
+            }
+        })
     }
 
     /// [`Ctx::closing_net`]'s net, the run's valleys passed.

@@ -340,3 +340,41 @@ fn bad_laws_are_script_errors() {
         );
     }
 }
+
+/// Temporary: what Prove says of the nine twins (PF6639).
+#[test]
+#[allow(clippy::all, clippy::pedantic, clippy::restriction, clippy::nursery)]
+fn print_what_prove_says_of_the_twins() {
+    let mut out = String::new();
+    for (stations, law, r0, r1) in [
+        ("two", "linear", 2.0, 3.0),
+        ("three", "linear", 2.0, 2.0),
+        ("three", "smooth", 2.0, 2.0),
+        ("two", "linear", 1.0, 5.0),
+        ("two", "linear", 2.0, 0.0),
+    ] {
+        for split in ["on", "off"] {
+            for nurbs in ["off", "on"] {
+                let case = load(
+                    CASE,
+                    &at(&[
+                        ("shape", text("arc")),
+                        ("stations", text(stations)),
+                        ("law", text(law)),
+                        ("r0", Value::Num(r0)),
+                        ("r1", Value::Num(r1)),
+                        ("split", text(split)),
+                        ("nurbs", text(nurbs)),
+                    ]),
+                )
+                .unwrap();
+                let m = run(&case, &[Mode::Prove]).modes.into_iter().next().unwrap();
+                out += &format!(
+                    "PF6639 {stations} {law} {r0} {r1} split {split} nurbs {nurbs}: {:?} {:?} {:?} {:?}\n",
+                    m.outcome, m.not_made, m.volume, m.warnings
+                );
+            }
+        }
+    }
+    panic!("{out}");
+}
