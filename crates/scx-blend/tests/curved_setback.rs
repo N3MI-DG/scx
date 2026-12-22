@@ -612,6 +612,31 @@ fn least_setback_at_an_acute_cylinder_corner_reaches_along_the_arc() {
     }
 }
 
+/// Row `PF6519`: the ball's foot more than 67 degrees round the top arc, where Newton from the
+/// corner leaves the arc, and more than 90, where it runs away from the foot. The disc of
+/// radius 10 less `x > cut`, rounds of `r` on the corner's three edges: the ball touching the
+/// top, the flat and the cylinder has its centre at `(cut - r, y, 10 - r)`,
+/// `y^2 + (cut - r)^2 = (10 - r)^2`, and its foot lies `10` times the angle from the corner to
+/// `(cut - r, y)` along the arc, the largest of the three leasts. Before the row the whole arc
+/// or nothing was read at 79 and 90 degrees (the pin's `curved_least` clamps the same step).
+#[test]
+fn a_ball_far_round_its_arc_is_measured_there() {
+    for (cut, r) in [(-1.0_f64, 4.49_f64), (1.0, 5.49)] {
+        let (x, y) = (cut - r, ((10.0 - cut) * (10.0 + cut - 2.0 * r)).sqrt());
+        let run = (100.0 - cut * cut).sqrt();
+        let want = 10.0 * (fmath::atan2(y, x) - fmath::atan2(run, cut));
+        assert!(
+            want > 13.0 && want > run - y,
+            "cut {cut}: the arc's is the largest"
+        );
+        let got = least_at(&cut_disc(cut), p(cut, run, 10.0), r);
+        assert!(
+            (got - want).abs() <= 1e-9 * want,
+            "cut {cut}: {got} != {want}"
+        );
+    }
+}
+
 /// `body`'s NURBS twin ([`scx_bodyq::nurbs_twin`]), each image then degree-elevated once in
 /// `u` where `refine`: the same surfaces in other nets, so a route that read a net's control
 /// points rather than its geometry would answer differently. (A knot inserted as well, or the

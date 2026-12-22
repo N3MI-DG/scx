@@ -19,8 +19,11 @@
 //! `P - s r_b n_i(P)` lie at their radii inside the rounds' other faces (Newton from the
 //! vertex on the closed-form distances, the Jacobian by central differences, at most 60
 //! steps, to `1e-13` of the corner's size). Each ball centre lies as far along its round's
-//! edge as the plane square to the edge through it ([`along_edge`], an arc length), and an
-//! edge's least is the farther of its two faces'.
+//! edge as the plane square to the edge through it ([`Round::station`], an arc length), and an
+//! edge's least is the farther of its two faces' ([`Cut`]). A centre past the edge's far end
+//! cuts the whole edge, where no setback fits ([`SetbackError::NoSetback`]), and one whose
+//! station is not found refuses ([`SetbackError::NoCrossing`]) and grants no room, at this
+//! corner or at the far one.
 //!
 //! **The setback.** The default is the pin's `max(1.5 r, least + r / 4)`, shrunk to the
 //! edge's room less a quarter radius where longer (the pin's unasked fit); an asked one is
@@ -41,7 +44,7 @@
 //!
 //! **What is refused.** Anything outside these terms keeps the answer it had before, the
 //! planar setbacks' (a face that is not a plane, [`SetbackError::NotPlanar`], or an edge that
-//! is not a line), as where a crossing or a centre is not found.
+//! is not a line), as where a ball's centre at its setback is not found.
 
 // `!(x > bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
@@ -65,9 +68,15 @@ use super::quadric_ball::Quadric;
 pub(crate) mod certify;
 pub(crate) mod general;
 use super::{
-    BlendOptions, EdgeSetback, ROOM_MARGIN, SetbackError, ask_of, clearing, default_within,
+    BlendOptions, CrossingMiss, EdgeSetback, ROOM_MARGIN, SetbackError, ask_of, clearing,
+    default_within,
 };
 use crate::{Bend, BlendAsk, Corner, CornerKind, Plan, Size};
+
+/// The rounding of a point read off a line or a conic, over its coordinates: 4 ulps, an
+/// estimate from the two products and two sums it is made of, not a bound (a spline's is
+/// [`general::ROUNDING`]).
+const ROUNDING: f64 = 4.0 * f64::EPSILON;
 
 /// The pin's `EFF_ZERO`: the least determinant a Newton step is taken through.
 const EFF_ZERO: f64 = 1e-12;
@@ -360,29 +369,99 @@ impl Round {
         }
     }
 
-    /// The parameter where the plane square to the edge holds `target`, by Newton from the
-    /// vertex, clamped to the edge's interval, at most [`STEPS`] steps, to `1e-3` of `tol`
-    /// (the pin's `along_edge`), and whether it settled there: the last step, before the
-    /// clamp, within that. `None` where a step has no slope.
-    fn foot(&self, target: Point3, tol: f64) -> Option<(f64, bool)> {
-        let (lo, hi) = (self.interval.min(), self.interval.max());
-        let mut t = self.start();
-        for _ in 0..STEPS {
+    /// Where along the edge from the vertex the plane square to it holds `target`: Newton from
+    /// the vertex (the pin's `along_edge`), at most [`STEPS`] steps, to `1e-3` of `tol` and the
+    /// rounding of the points read, each step held between the last point found short of
+    /// `target` and the first found past it (their middle where Newton leaves that stretch, as
+    /// it does past about 67 degrees along an arc). The pin clamps the step to the edge and
+    /// drops whether it settled, so its answer past the edge's end is the whole edge, and past
+    /// 90 degrees along an arc zero.
+    fn station(&self, target: Point3, tol: f64) -> Along {
+        let far = if self.forward {
+            self.interval.max()
+        } else {
+            self.interval.min()
+        };
+        let sign = if self.forward { 1.0 } else { -1.0 };
+        let rounding = if matches!(self.curve, Curve::Nurbs(_)) {
+            general::ROUNDING
+        } else {
+            ROUNDING
+        };
+        // at `t`: how far ahead of the edge's plane there `target` lies, whether that is
+        // resolved to be nothing, and the Newton step
+        let read = |t: f64| -> Option<(f64, bool, f64, bool)> {
             let j = self.curve.jet::<2>(t, self.walked(t));
             let [d1, d2] = j.d;
+            let speed = d1.length();
             let w = target - j.point;
+            let slack = rounding * (target.to_vec().length() + j.point.to_vec().length());
             let f = w.dot(d1);
             let df = -d1.dot(d1) + w.dot(d2);
-            if !(df.abs() > 0.0) {
+            let ahead = sign * f / speed;
+            let here = ahead.abs() <= 1e-3 * tol + slack;
+            if !(speed > 0.0 && slack <= tol) {
                 return None;
             }
-            let step = f / df;
-            t = (t - step).clamp(lo, hi);
-            if !(step.abs() * d1.length() > 1e-3 * tol) {
-                return Some((t, step.is_finite()));
+            // on an arc's axis every plane square to the arc holds `target`: where the
+            // points' rounding alone moves the station past `tol`, there is none to read
+            if here && !(slack * d1.dot(d1) <= tol * df.abs()) {
+                return None;
             }
+            Some((ahead, here, f / df, df < 0.0))
+        };
+        let mut t = self.start();
+        let Some((ahead, here, _, falling)) = read(t) else {
+            return Along::Unresolved;
+        };
+        if here {
+            return Along::At(0.0);
         }
-        Some((t, false))
+        if ahead < 0.0 {
+            // behind the vertex, and further behind along the edge: no cut
+            return if falling {
+                Along::Behind
+            } else {
+                Along::Unresolved
+            };
+        }
+        let Some((end, at_end, _, end_falling)) = read(far) else {
+            return Along::Unresolved;
+        };
+        // the last point short of `target`, and the first past it (or the edge's end)
+        let (mut short, mut past) = (t, far);
+        for _ in 0..STEPS {
+            let Some((ahead, here, step, falling)) = read(t) else {
+                return Along::Unresolved;
+            };
+            let next = t - step;
+            if here {
+                // the last step taken too, where it stays on the edge
+                let on = sign * (next - self.start()) >= 0.0 && sign * (far - next) >= 0.0;
+                let t = if on { next } else { t };
+                return self.walk(t, tol).map_or(Along::Unresolved, Along::At);
+            }
+            if ahead > 0.0 {
+                short = t;
+            } else {
+                past = t;
+            }
+            let beyond = sign * (next - far) >= 0.0;
+            if past == far && beyond && falling && ahead > 0.0 {
+                if at_end {
+                    return self.walk(far, tol).map_or(Along::Unresolved, Along::At);
+                }
+                if end > 0.0 && end_falling {
+                    return Along::PastEnd;
+                }
+            }
+            t = if falling && sign * (next - short) > 0.0 && sign * (past - next) > 0.0 {
+                next
+            } else {
+                0.5 * (short + past)
+            };
+        }
+        Along::Unresolved
     }
 
     /// The arc length from the vertex to `t` (its bracket's middle, `1e-3` of `tol` wide).
@@ -395,33 +474,56 @@ impl Round {
         let b = self.curve.length_bracket(range, 1e-3 * tol).ok()?;
         Some(0.5 * (b.lower + b.upper))
     }
+}
 
-    /// How far along the edge from the vertex the plane square to it holds `target`: the
-    /// pin's `along_edge` ([`Self::foot`]). A target past the edge's far end reads the whole
-    /// edge, as the pin's does: the closed forms' leasts and claims, which then leave the
-    /// round no room. [`Self::station`] refuses it.
-    fn along(&self, target: Point3, tol: f64) -> Option<f64> {
-        let (t, _) = self.foot(target, tol)?;
-        self.walk(t, tol)
+/// Where along a round's edge the plane square to it holds a point ([`Round::station`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Along {
+    /// Behind the vertex: nothing of the edge is cut.
+    Behind,
+    /// This far along the edge from the vertex.
+    At(f64),
+    /// Past the edge's far end: the whole edge is cut, and no setback along it fits.
+    PastEnd,
+    /// Not found.
+    Unresolved,
+}
+
+/// How much of a round's edge the rails beside it cut from the vertex: the farther of its two
+/// faces' crossings ([`Ring::cuts`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Cut {
+    /// The rails cross this far along the edge (zero where neither crossing is ahead).
+    To(f64),
+    /// The rails cross past the edge's far end.
+    Whole,
+    /// The crossing on this face, or its station on the edge, was not found.
+    Unresolved(FaceId, CrossingMiss),
+}
+
+impl Cut {
+    /// The farther of two cuts: one not found leaves the edge's not found.
+    const fn farther(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Unresolved(..), _) => self,
+            (_, Self::Unresolved(..)) => other,
+            (Self::Whole, _) | (_, Self::Whole) => Self::Whole,
+            (Self::To(a), Self::To(b)) => Self::To(a.max(b)),
+        }
     }
 
-    /// [`Self::along`] for a target that has a station on the edge: Newton settled, inside
-    /// the edge's interval or at an end of it, and `target` lies in the plane square to the
-    /// edge there, to `1e-3` of `tol` and the rounding of the points read. `None` elsewhere:
-    /// past an end, where the clamp holds the parameter and the target stays off the plane.
-    fn station(&self, target: Point3, tol: f64) -> Option<f64> {
-        let (t, settled) = self.foot(target, tol)?;
-        if !settled {
-            return None;
+    /// The least setback along `edge`.
+    ///
+    /// # Errors
+    ///
+    /// [`SetbackError::NoSetback`] where the whole edge is cut;
+    /// [`SetbackError::NoCrossing`] where the cut is not found.
+    const fn least(self, edge: EdgeId) -> Result<f64, SetbackError> {
+        match self {
+            Self::To(d) => Ok(d),
+            Self::Whole => Err(SetbackError::NoSetback { edge }),
+            Self::Unresolved(face, why) => Err(SetbackError::NoCrossing { face, why }),
         }
-        let j = self.curve.jet::<1>(t, self.walked(t));
-        let [d1] = j.d;
-        let off = (target - j.point).dot(d1.normalized()?.as_vec()).abs();
-        let slack = general::ROUNDING * (target.to_vec().length() + j.point.to_vec().length());
-        if !(off <= 1e-3 * tol + slack && slack <= tol) {
-            return None;
-        }
-        self.walk(t, tol)
     }
 }
 
@@ -628,84 +730,115 @@ impl Ring {
         (scale, size)
     }
 
-    /// How far along round `k`'s edge from the vertex the plane square to it holds `c`
-    /// (about the vertex): [`Round::along`].
-    fn along_edge(&self, k: usize, c: Vec3, tol: f64) -> Option<f64> {
-        self.rounds.get(k)?.along(self.at + c, tol)
-    }
-
-    /// The least setbacks (module docs, the pin's `curved_least`), in the order of the
-    /// rounds; `None` where a crossing is not found.
-    fn least(&self, tol: f64) -> Option<Vec<f64>> {
-        let n = self.rounds.len();
-        let mut least = vec![0.0_f64; n];
-        let s = self.s;
+    /// How much of each round's edge the rails beside it cut (module docs, **The least**; the
+    /// pin's `curved_least`), in the order of the rounds. A crossing or a station not found is
+    /// the cut's own ([`Cut::Unresolved`]), on the edges beside that face only.
+    fn cuts(&self, tol: f64) -> Vec<Cut> {
+        let mut cuts = vec![Cut::To(0.0); self.rounds.len()];
         for (i, side) in self.sides.iter().enumerate() {
-            // the two rounds beside face i, and each one's other face
-            let mut beside = self
+            let found = self.crossing(i, side);
+            for (k, round) in self
                 .rounds
                 .iter()
                 .enumerate()
-                .filter(|(_, r)| r.faces.contains(&i));
-            let (ka, ra) = beside.next()?;
-            let (kb, rb) = beside.next()?;
-            let other = |r: &Round| {
-                let [f0, f1] = r.faces;
-                self.form(if f0 == i { f1 } else { f0 })
-            };
-            let (fi, fa, fb) = (&side.form, other(ra)?, other(rb)?);
-            let (sa, sb) = (s * ra.radius, s * rb.radius);
-            let residual = |p: Vec3| -> Option<([f64; 3], Vec3, Vec3)> {
-                let normal = fi.normal(p)?;
-                let ca = p - normal * sa;
-                let cb = p - normal * sb;
-                Some((
-                    [
-                        distance(fi, p),
-                        distance(fa, ca) + sa,
-                        distance(fb, cb) + sb,
-                    ],
-                    ca,
-                    cb,
-                ))
-            };
-            let (scale, size) = Self::size(&[fi, fa, fb], &[ra.radius, rb.radius]);
-            let h = 1e-6 * scale;
-            let mut p = Vec3::new(0.0, 0.0, 0.0);
-            let mut done = None;
-            for _ in 0..STEPS {
-                let (f, ca, cb) = residual(p)?;
-                if f.iter().map(|x| x.abs()).sum::<f64>() <= 1e-13 * size {
-                    done = Some((ca, cb));
-                    break;
+                .filter(|(_, r)| r.faces.contains(&i))
+            {
+                let missed = |why| Cut::Unresolved(side.id, why);
+                let centre = found.and_then(|c| {
+                    c.iter()
+                        .find_map(|&(at, c)| (at == k).then_some(self.at + c))
+                });
+                let cut = match centre.map(|c| round.station(c, tol)) {
+                    None => missed(CrossingMiss::NotFound),
+                    Some(Along::Behind) => Cut::To(0.0),
+                    Some(Along::At(d)) => Cut::To(d),
+                    Some(Along::PastEnd) => Cut::Whole,
+                    Some(Along::Unresolved) => missed(CrossingMiss::NoStation),
+                };
+                if let Some(slot) = cuts.get_mut(k) {
+                    *slot = slot.farther(cut);
                 }
-                let mut jac = [[0.0; 3]; 3];
-                for (col, dv) in [
-                    Vec3::new(h, 0.0, 0.0),
-                    Vec3::new(0.0, h, 0.0),
-                    Vec3::new(0.0, 0.0, h),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let (fp, _, _) = residual(p + dv)?;
-                    let (fm, _, _) = residual(p - dv)?;
-                    for (row, (&a, &b)) in jac.iter_mut().zip(fp.iter().zip(&fm)) {
-                        if let Some(slot) = row.get_mut(col) {
-                            *slot = (a - b) / (2.0 * h);
-                        }
+            }
+        }
+        cuts
+    }
+
+    /// The least setback of each round ([`Self::cuts`]).
+    ///
+    /// # Errors
+    ///
+    /// [`Cut::least`]'s.
+    fn leasts(&self, tol: f64) -> Result<Vec<f64>, SetbackError> {
+        self.rounds
+            .iter()
+            .zip(self.cuts(tol))
+            .map(|(r, c)| c.least(r.edge))
+            .collect()
+    }
+
+    /// Where the rails of the two rounds beside face `i` cross on it: each round's index and
+    /// its ball's centre there, about the vertex. `None` where Newton does not find it.
+    fn crossing(&self, i: usize, side: &Side) -> Option<[(usize, Vec3); 2]> {
+        let s = self.s;
+        // the two rounds beside face i, and each one's other face
+        let mut beside = self
+            .rounds
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.faces.contains(&i));
+        let (ka, ra) = beside.next()?;
+        let (kb, rb) = beside.next()?;
+        let other = |r: &Round| {
+            let [f0, f1] = r.faces;
+            self.form(if f0 == i { f1 } else { f0 })
+        };
+        let (fi, fa, fb) = (&side.form, other(ra)?, other(rb)?);
+        let (sa, sb) = (s * ra.radius, s * rb.radius);
+        let residual = |p: Vec3| -> Option<([f64; 3], Vec3, Vec3)> {
+            let normal = fi.normal(p)?;
+            let ca = p - normal * sa;
+            let cb = p - normal * sb;
+            Some((
+                [
+                    distance(fi, p),
+                    distance(fa, ca) + sa,
+                    distance(fb, cb) + sb,
+                ],
+                ca,
+                cb,
+            ))
+        };
+        let (scale, size) = Self::size(&[fi, fa, fb], &[ra.radius, rb.radius]);
+        let h = 1e-6 * scale;
+        let mut p = Vec3::new(0.0, 0.0, 0.0);
+        let mut done = None;
+        for _ in 0..STEPS {
+            let (f, ca, cb) = residual(p)?;
+            if f.iter().map(|x| x.abs()).sum::<f64>() <= 1e-13 * size {
+                done = Some((ca, cb));
+                break;
+            }
+            let mut jac = [[0.0; 3]; 3];
+            for (col, dv) in [
+                Vec3::new(h, 0.0, 0.0),
+                Vec3::new(0.0, h, 0.0),
+                Vec3::new(0.0, 0.0, h),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let (fp, _, _) = residual(p + dv)?;
+                let (fm, _, _) = residual(p - dv)?;
+                for (row, (&a, &b)) in jac.iter_mut().zip(fp.iter().zip(&fm)) {
+                    if let Some(slot) = row.get_mut(col) {
+                        *slot = (a - b) / (2.0 * h);
                     }
                 }
-                p -= cramer(&jac, f)?;
             }
-            let (ca, cb) = done?;
-            let (da, db) = (self.along_edge(ka, ca, tol)?, self.along_edge(kb, cb, tol)?);
-            let la = least.get_mut(ka)?;
-            *la = la.max(da);
-            let lb = least.get_mut(kb)?;
-            *lb = lb.max(db);
+            p -= cramer(&jac, f)?;
         }
-        Some(least)
+        let (ca, cb) = done?;
+        Some([(ka, ca), (kb, cb)])
     }
 
     /// Round `k`'s end at the setback `d` (module docs): the ball's centre in the plane square
@@ -788,6 +921,12 @@ impl Ring {
 /// The far end's claim on round `e`'s edge from the vertex `v` (module docs): the setback
 /// asked at the far vertex, else the far corner's least along the edge, where its rounds'
 /// rails cut `e`'s round (zero where it has none).
+///
+/// # Errors
+///
+/// [`SetbackError::NoSetback`] where the far corner's rails cut the whole edge;
+/// [`SetbackError::NoCrossing`] where they are a ring's beside curved faces and the cut is
+/// not found (the room is then not known, and none is granted).
 fn claim(
     body: &Brep,
     plan: &Plan,
@@ -795,32 +934,29 @@ fn claim(
     opts: &BlendOptions,
     e: EdgeId,
     far: VertexId,
-) -> Claim {
+) -> Result<Claim, SetbackError> {
     if let Some(d) = opts.asked(e, far) {
-        return Claim::Asked(d.mm());
+        return Ok(Claim::Asked(d.mm()));
     }
     let Some(c) = plan.corners().iter().find(|c| c.vertex() == far) else {
-        return Claim::Cut(0.0);
+        return Ok(Claim::Cut(0.0));
     };
     let tol = body.resolution().approx().mm();
     let least_of = |r: Ring| {
-        r.least(tol).and_then(|l| {
-            let k = r.rounds.iter().position(|x| x.edge == e)?;
-            l.get(k).copied()
-        })
+        let k = r.rounds.iter().position(|x| x.edge == e);
+        k.and_then(|k| r.cuts(tol).get(k).copied())
+            .map_or(Ok(0.0), |c| c.least(e))
     };
     let cut = match ring(body, plan, asks, c) {
-        Some(r) => least_of(r).unwrap_or(0.0),
+        Some(r) => least_of(r)?,
         None => match clearing(body, plan, asks, c.blended(), e, far) {
             Ok(c) => c.least,
             // a far corner beside a curved face with an edge left sharp (a mitre's): where
             // its rounds' rails cut this round, as the pin's rail reach (#13647)
-            Err(_) => far_ring(body, plan, asks, c)
-                .and_then(least_of)
-                .unwrap_or(0.0),
+            Err(_) => far_ring(body, plan, asks, c).map_or(Ok(0.0), least_of)?,
         },
     };
-    Claim::Cut(cut)
+    Ok(Claim::Cut(cut))
 }
 
 /// The far end's claim on a round's edge ([`claim`]).
@@ -849,29 +985,37 @@ impl Claim {
     }
 }
 
-/// The least setbacks of the rounds at `corner` beside curved faces ([`Ring::least`], the
-/// pin's `curved_least`), in the order of the corner's rounds: `None` where [`curved_setbacks`]
-/// answers `Ok(None)` before its leasts (every face a plane, the corner not in this module's
-/// terms, or a crossing not found), the planar closed form answering then.
+/// The least setbacks of the rounds at `corner` beside curved faces ([`Ring::cuts`], the
+/// pin's `curved_least`), in the order of the corner's rounds: `None` where every face is a
+/// plane or the corner is not in this module's terms, the planar closed form answering then.
+///
+/// # Errors
+///
+/// [`Cut::least`]'s.
 pub(crate) fn curved_least(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
     corner: &Corner,
-) -> Option<Vec<f64>> {
-    ring(body, plan, asks, corner)?.least(body.resolution().approx().mm())
+) -> Result<Option<Vec<f64>>, SetbackError> {
+    ring(body, plan, asks, corner)
+        .map(|r| r.leasts(body.resolution().approx().mm()))
+        .transpose()
 }
 
 /// The setbacks of the rounds at `corner` beside curved faces (module docs), each with its
 /// ball and rails at the setback: `Ok(None)` where every face at the corner is a plane, or
-/// the corner is not in this module's terms, or its crossings or centres are not found (the
-/// caller's planar setbacks answer then, as before: a face that is not a plane).
+/// the corner is not in this module's terms, or a ball's centre at its setback is not found
+/// (the caller's planar setbacks answer then, as before: a face that is not a plane).
 ///
 /// # Errors
 ///
 /// [`SetbackError::TooShort`] for an asked setback under the least;
 /// [`SetbackError::TooLong`] for an asked one past its room, or where the default shrunk to
-/// the room is under the least (the pin's unasked `fits` false).
+/// the room is under the least (the pin's unasked `fits` false);
+/// [`SetbackError::NoSetback`] where rails beside an edge cross past its far end, here or from
+/// the far corner; [`SetbackError::NoCrossing`] where a crossing, or its station on its edge,
+/// is not found at either end.
 pub(crate) fn curved_setbacks(
     body: &Brep,
     plan: &Plan,
@@ -883,9 +1027,7 @@ pub(crate) fn curved_setbacks(
         return Ok(None);
     };
     let tol = body.resolution().approx().mm();
-    let Some(least) = ring.least(tol) else {
-        return Ok(None);
-    };
+    let least = ring.leasts(tol)?;
     let v = corner.vertex();
     let mut ends = Vec::with_capacity(ring.rounds.len());
     for (round, &least) in ring.rounds.iter().zip(&least) {
@@ -900,7 +1042,7 @@ pub(crate) fn curved_setbacks(
             return Ok(None);
         };
         let length = length.lower;
-        let claim = claim(body, plan, asks, opts, e, far);
+        let claim = claim(body, plan, asks, opts, e, far)?;
         let room = length - claim.mm() - ROOM_MARGIN * crate::chain::accuracy(body, edge);
         let default = (1.5 * r).max(least + 0.25 * r);
         let chosen = match opts.asked(e, v) {

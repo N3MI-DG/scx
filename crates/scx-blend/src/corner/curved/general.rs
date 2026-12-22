@@ -89,7 +89,7 @@ use scx_nurbs::arc_length::AtLength;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{Surface, SurfaceError};
 
-use super::{STEPS, ring_bend, ring_parts};
+use super::{Along, STEPS, ring_bend, ring_parts};
 use crate::corner::{
     BlendOptions, CrossingMiss, EdgeSetback, ROOM_MARGIN, SetbackError, default_within,
 };
@@ -717,9 +717,13 @@ impl Net<'_> {
                 // the feet found are the ball's contacts, not a fold's or a far sheet's
                 side.touches(here, &pi, c, r.radius, tol, &miss, budget, stop)?;
                 f.touches(foot, &p, c, r.radius, tol, &miss, budget, stop)?;
-                let d = r
-                    .station(Point3::ORIGIN + c, tol)
-                    .ok_or_else(|| miss(CrossingMiss::NoStation))?;
+                let d = match r.station(Point3::ORIGIN + c, tol) {
+                    Along::At(d) => d,
+                    Along::PastEnd => return Err(SetbackError::NoSetback { edge: r.edge }),
+                    Along::Behind | Along::Unresolved => {
+                        return Err(miss(CrossingMiss::NoStation));
+                    }
+                };
                 let slot = least.get_mut(k).ok_or(not_ring)?;
                 if d > *slot {
                     *slot = d;
@@ -908,7 +912,7 @@ fn far_claim(
         let k = c.blended().iter().position(|&x| x == e);
         return Ok(k.and_then(|k| least.get(k).copied()).unwrap_or(0.0));
     }
-    Ok(super::claim(body, plan, asks, opts, e, far).mm())
+    Ok(super::claim(body, plan, asks, opts, e, far)?.mm())
 }
 
 impl Net<'_> {

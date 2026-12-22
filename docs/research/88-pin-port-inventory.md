@@ -142210,3 +142210,28 @@ searched kinds. The boxes are `Extent2d` and `Extent3d`, whose empty box is no b
 - Open from #31095: `seam_pieces::off_short_pieces` (a closed B-spline's own seam) compares a
   piece with the round's radius only, without the pin's corner factor `cot(a / 2)`
   (`within_corner_reach`). A cylinder's seam has no vertex in scx, so its cases do not need it.
+## PF6519 as built (12-22, area-setback-general-7): a setback's cut past an edge's end, or not found
+
+The closed forms beside quadrics (`corner/curved.rs`) read a ball's station on its edge with the pin's `along_edge`: Newton
+from the vertex, clamped to the edge, its settling not looked at. So a crossing past the far end read as the whole edge
+(a least no setback can meet, given as the least), one the clamp threw about as either end, and a far corner whose
+crossing was not found as no claim on the edge's room. t2 review 1221zzUX, section 3.
+
+- `Round::station` answers one of four (`Along`): behind the vertex, at a length, past the far end, not found. Newton
+  as before, each step held between the last point short of the target and the first past it. Both the closed forms and the
+  route solved on the faces read it; `foot`, `along` and the old `station` are gone.
+- `Ring::cuts` gives each round's cut (`Cut`): to a length (zero: none), the whole edge, or not found with its face. The
+  farther of an edge's two faces' crossings is its cut, and one not found leaves it not found.
+- The least, the setbacks and the far end's claim take it from there: the whole edge cut refuses
+  `SetbackError::NoSetback` (new, `Refused`), at this corner or from the far one; a cut not found refuses `NoCrossing`,
+  where the near corner answered `NotPlanar` before and the far one granted the whole room. A far corner that is no ring
+  still claims nothing.
+- Wrong answers this moves: the disc of radius 10 less `x > -1`, rounds of 4.49, and less `x > 1`, rounds of 5.49: the
+  ball's foot lies 79.4 and 90.3 degrees round the top arc, 13.854 and 15.768 mm along it in closed form, past where
+  Newton alone holds (about 67 degrees; past 90 it runs away from the foot).
+- Tests: `general/tests.rs` `a_target_past_an_edges_end_cuts_the_whole_edge` (target 2 and 1 on the unit edge from both
+  ends), `a_target_far_round_an_arc_is_stationed_at_its_angle` (and the arc's axis, unresolved),
+  `a_crossing_not_found_is_never_no_cut`; `curved_setback.rs` `a_ball_far_round_its_arc_is_measured_there`.
+- Between planes (`clearing`, `room_and_cut`) nothing changes: the least there is the lines' crossing, not clamped.
+- sampled: none new (`CrossingNewton` as before). retries: none (the bisected step is the same solve, inside its bracket).
+  slow-downs: one more evaluation of the edge's curve at its far end for each station.
