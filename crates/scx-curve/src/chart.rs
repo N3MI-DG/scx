@@ -531,6 +531,20 @@ impl OnChart {
             .point
     }
 
+    /// [`OnChart::enclose_over`] with the box of the 3-D curve alone (a line's own hull kept).
+    #[must_use]
+    pub fn enclose_boxed_over(&self, a: f64, b: f64) -> Point2<Ivl> {
+        if !matches!(self.curve, Curve::Nurbs(_)) {
+            return self.enclose_over(a, b);
+        }
+        let ts = self.curve_span(a, b);
+        let c = self.about(CurveJet {
+            point: self.curve.enclose_over(ts.lo, ts.hi),
+            d: [],
+        });
+        self.chart_jet::<Ivl, 0>(ts, c, Approach::Above, None).point
+    }
+
     /// An enclosure of the uv and its first derivative over `[a, b]`, `a < b`, as
     /// [`OnChart::enclose_over`]: through the 3-D curve's [`Curve::enclose_jet_over`].
     #[must_use]

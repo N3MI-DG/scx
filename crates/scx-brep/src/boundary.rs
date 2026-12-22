@@ -369,13 +369,38 @@ impl Boundary {
         } else {
             tree.area_sign(rec, seed.filter(|s| s.c == centre(tree.hull)))
         };
+        let other = tree
+            .pieces
+            .iter()
+            .map(|p| match p.src {
+                Src::Part { lp, us, lo, hi, .. } => {
+                    match rec
+                        .loops
+                        .get(lp as usize)
+                        .and_then(|l| l.uses.get(us as usize))
+                    {
+                        Some(u) => match &u.geom {
+                            UseGeom::Pcurve { curve, .. } => {
+                                uv_box(curve.enclose_boxed_over(lo, hi)).unwrap_or(p.bx)
+                            }
+                            UseGeom::Point(_) => p.bx,
+                        },
+                        None => p.bx,
+                    }
+                }
+                Src::Gap => p.bx,
+            })
+            .reduce(Extent2d::union);
+        if other != tree.hull {
+            eprintln!("BOX sign {sign:?} tree {:?} other {other:?}", tree.hull);
+        }
         let (uv_box, decided) = match sign {
             Some(Ordering::Greater) => {
                 tree.w_in = 1;
-                (tree.hull, true)
+                (other, true)
             }
             Some(_) => (window, true),
-            None => (tree.hull.zip(window).map(|(h, w)| h.union(w)), false),
+            None => (other.zip(window).map(|(h, w)| h.union(w)), false),
         };
         let uv_box = uv_box.map(|b| within_domain(&rec.surface, b));
         Self {
