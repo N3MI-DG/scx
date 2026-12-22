@@ -310,7 +310,7 @@ pub enum Node {
 }
 
 /// Which edges of its body a blend takes, chosen by the faces they bound.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Edges {
     /// `between(a, b)`: those between a face side `a` picks and a face side `b` picks
     /// ([`Pick`]: a shape's primitives' faces, or one named face of a primitive).
@@ -362,6 +362,65 @@ pub enum Edges {
         /// The shape whose lofts' seams are matched.
         of: usize,
     },
+    /// `on_side(sel, point, normal)` (PF6361): the edges `sel` picks whose nine readings (both
+    /// ends and [`SIDE_SAMPLES`] parameters between) all lie on the side of the plane through
+    /// `point` that `normal` points to ([`on_side`]): one rim of a groove, say, or one of a
+    /// ring's two junction circles. Both kernels' bodies are read by the one
+    /// scx reading (the pin's opened into scx), so both pick alike.
+    ///
+    /// The contract is the readings', not the whole edge's: every one of the nine must pass,
+    /// and an edge that crosses the plane and returns between two of them is still picked. So
+    /// a case must keep the edges it picks from separated by the plane, each wholly on one
+    /// side and clear of it. An edge with a reading on the plane is on neither side.
+    Side {
+        /// The selection filtered.
+        of: Box<Edges>,
+        /// A point of the plane.
+        point: [f64; 3],
+        /// The side's direction, square to the plane (any length but zero).
+        normal: [f64; 3],
+    },
+}
+
+/// The parameters inside an edge's interval at which [`on_side`] reads it, besides its two
+/// ends: the interval's eighths. They prove nothing between them: even a circle can dip
+/// through the plane and back between any two consecutive readings, anywhere along the edge.
+pub const SIDE_SAMPLES: usize = 7;
+
+/// Whether `edge` of `body` reads on the side of the plane through `point` that `normal`
+/// points to ([`Edges::Side`]): its ends and its curve at [`SIDE_SAMPLES`] parameters between
+/// (a collapsed edge at its point), all nine strictly beyond the plane by more than
+/// [`IN_PLANE`] of the larger of 1 mm and the point's distance from the origin. A sampled
+/// reading, not a proof for the whole edge: the case must keep its edges separated by the
+/// plane. `None` for an edge `body`
+/// lacks or a zero normal. Shared by the lab's scx and pin builds, so both pick alike.
+#[must_use]
+pub fn on_side(
+    body: &scx_brep::Brep,
+    edge: scx_brep::EdgeId,
+    point: [f64; 3],
+    normal: [f64; 3],
+) -> Option<bool> {
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let lm = dot(normal, normal).sqrt();
+    if lm.is_nan() || lm <= 0.0 {
+        return None;
+    }
+    let e = body.edge(edge)?;
+    let mut at = vec![e.start().point().to_array(), e.end().point().to_array()];
+    if let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() {
+        let (lo, hi) = (interval.min(), interval.max());
+        at.extend((1..=SIDE_SAMPLES).map(|k| {
+            #[allow(clippy::cast_precision_loss)]
+            let t = lo + (hi - lo) * k as f64 / (SIDE_SAMPLES + 1) as f64;
+            curve.point(t).to_array()
+        }));
+    }
+    let scale = dot(point, point).sqrt().max(1.0);
+    Some(at.iter().all(|&q| {
+        let gap = [q[0] - point[0], q[1] - point[1], q[2] - point[2]];
+        dot(gap, normal) / lm > IN_PLANE * scale
+    }))
 }
 
 /// Which side an [`Edges::Bent`] selection takes.
@@ -405,11 +464,21 @@ pub fn bend_of(
 }
 
 impl Edges {
+    /// The selection itself, or, for an [`Edges::Side`], the one it filters (to any depth).
+    #[must_use]
+    pub fn base(&self) -> &Self {
+        match self {
+            Self::Side { of, .. } => of.base(),
+            other => other,
+        }
+    }
+
     /// The shapes the selection names.
     #[must_use]
     pub fn shapes(&self) -> Vec<usize> {
         match *self {
             Self::Between(a, b) => vec![a.node(), b.node()],
+            Self::Side { ref of, .. } => of.shapes(),
             Self::InPlane { of, .. }
             | Self::Meeting { of, .. }
             | Self::Bent { of, .. }

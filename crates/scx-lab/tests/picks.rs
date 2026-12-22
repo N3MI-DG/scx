@@ -15,6 +15,13 @@ fn at(pairs: &[(&str, Value)]) -> Point {
         .collect()
 }
 
+/// `torus_groove_rim` with the design's sphere (rs 10), no rim blend, and `more`.
+fn sphere_values<'a>(more: &[(&'a str, Value)]) -> Vec<(&'a str, Value)> {
+    let mut v = vec![("rs", Value::Num(10.0)), ("blend", text("none"))];
+    v.extend(more.iter().cloned());
+    v
+}
+
 fn text(s: &str) -> Value {
     Value::Text(s.to_string())
 }
@@ -450,4 +457,160 @@ fn the_iw2_closed_form_holds_its_known_values() {
     let ring = removed(5.0, 2.0, &[(50.0, 0.0)], false);
     let want = pi * 4.0 * (5.0 + 2.0 / 3.0);
     assert!((ring - want).abs() < 1e-11 * want, "{ring} {want}");
+}
+
+/// `torus_groove_rim`'s sphere (PF6361): the profile's integrals over arcs in the (rho, z)
+/// half plane by Green's theorem, an arc of the circle about `(cr, cz)` of radius `r` from
+/// angle `a0` to `a1`: (the area's line integral, the moment rho's), each with the sign of
+/// the boundary's sense.
+fn arc_integrals(cr: f64, cz: f64, r: f64, a0: f64, a1: f64) -> (f64, f64) {
+    let (h, m) = (0.5 * (a1 - a0), 0.5 * (a1 + a0));
+    let mut out = (0.0, 0.0);
+    for (x, w) in gauss_legendre(64) {
+        let t = m + h * x;
+        let (rho, z) = (cr + r * fmath::cos(t), cz + r * fmath::sin(t));
+        let (dr, dz) = (-r * fmath::sin(t), r * fmath::cos(t));
+        out.0 += w * h * 0.5 * (rho * dz - z * dr);
+        out.1 += w * h * 0.5 * rho * rho * dz;
+    }
+    out
+}
+
+/// The same for the straight segment from `p` to `q`.
+fn segment_integrals(p: (f64, f64), q: (f64, f64)) -> (f64, f64) {
+    let (dr, dz) = (q.0 - p.0, q.1 - p.1);
+    let mut out = (0.0, 0.0);
+    for (x, w) in gauss_legendre(64) {
+        let s = 0.5 * (x + 1.0);
+        let (rho, z) = (p.0 + s * dr, p.1 + s * dz);
+        out.0 += w * 0.5 * 0.5 * (rho * dz - z * dr);
+        out.1 += w * 0.5 * 0.5 * rho * rho * dz;
+    }
+    out
+}
+
+/// The volume swept about the axis by the region a closed boundary of pieces bounds (Pappus).
+fn swept(pieces: &[(f64, f64)]) -> f64 {
+    (2.0 * core::f64::consts::PI * pieces.iter().map(|p| p.1).sum::<f64>()).abs()
+}
+
+/// `torus_groove_rim` at rs 10: the sphere fills the groove's floor, meeting the torus (12, 5)
+/// in two circles at rho 219/24; the volume added to the groove is the lens sphere n tube, two
+/// circular segments in closed form; the junction round of radius r on one circle adds the
+/// region between the two arcs and its ball's (outside the sphere by r, inside the tube by r),
+/// and the junction chamfer d (D59, d along each face's arc) the region between the arcs and
+/// the chord. Every pick by side takes one circle or one rim, the two sides apart.
+#[test]
+fn torus_groove_rim_sphere_junctions_meet_the_closed_forms() {
+    use core::f64::consts::PI;
+    let name = "torus_groove_rim";
+    let (rs, rt, c) = (10.0_f64, 5.0_f64, 12.0_f64);
+    let rho_j = (rs * rs - rt * rt + c * c) / (2.0 * c);
+    assert!((rho_j - 219.0 / 24.0).abs() < 1e-15);
+    let z_j = (rs * rs - rho_j * rho_j).sqrt();
+    let (on_sphere, on_tube) = (fmath::atan2(z_j, rho_j), fmath::atan2(z_j, rho_j - c));
+    // the lens: the sphere's segment beyond rho_j and the tube's short of it
+    let seg = |r: f64, h: f64| r * r * fmath::acos(h / r) - h * (r * r - h * h).sqrt();
+    let moment = |r: f64, h: f64| 2.0 / 3.0 * fmath::powf(r * r - h * h, 1.5);
+    let lens = 2.0 * PI * (moment(rs, rho_j) + c * seg(rt, c - rho_j) - moment(rt, c - rho_j));
+    let groove = 5_626.283_252_893_34; // the case without the sphere: points `unblended`, both kernels
+    let base = groove + lens;
+    assert!((base - 6_545.677_824).abs() < 1e-6, "{base}");
+    let round_adds = |r: f64| {
+        let (a, b) = (rs + r, rt - r);
+        let cr = (a * a - b * b + c * c) / (2.0 * c);
+        let cz = (a * a - cr * cr).sqrt();
+        let (ts, tt) = (fmath::atan2(cz, cr), fmath::atan2(cz, cr - c));
+        let p1 = (rs * fmath::cos(ts), rs * fmath::sin(ts));
+        let p2 = (c + rt * fmath::cos(tt), rt * fmath::sin(tt));
+        let b1 = fmath::atan2(p1.1 - cz, p1.0 - cr);
+        let mut b2 = fmath::atan2(p2.1 - cz, p2.0 - cr);
+        if b2 - b1 > PI {
+            b2 -= 2.0 * PI;
+        } else if b1 - b2 > PI {
+            b2 += 2.0 * PI;
+        }
+        swept(&[
+            arc_integrals(0.0, 0.0, rs, on_sphere, ts),
+            arc_integrals(cr, cz, r, b1, b2),
+            arc_integrals(c, 0.0, rt, tt, on_tube),
+        ])
+    };
+    let chamfer_adds = |d: f64| {
+        let (ts, tt) = (on_sphere - d / rs, on_tube - d / rt);
+        let q1 = (rs * fmath::cos(ts), rs * fmath::sin(ts));
+        let q2 = (c + rt * fmath::cos(tt), rt * fmath::sin(tt));
+        swept(&[
+            arc_integrals(0.0, 0.0, rs, on_sphere, ts),
+            segment_integrals(q1, q2),
+            arc_integrals(c, 0.0, rt, tt, on_tube),
+        ])
+    };
+    assert!((round_adds(1.0) - 9.465_827).abs() < 1e-6);
+    assert!((chamfer_adds(1.0) - 30.109_640).abs() < 1e-6);
+    for (more, want) in [
+        (vec![], base),
+        (vec![("jblend", text("round"))], base + round_adds(1.0)),
+        (
+            vec![
+                ("jblend", text("round")),
+                ("junction", text("both")),
+                ("rj", Value::Num(0.5)),
+            ],
+            base + 2.0 * round_adds(0.5),
+        ),
+        (
+            vec![("jblend", text("chamfer")), ("junction", text("lower"))],
+            base + chamfer_adds(1.0),
+        ),
+    ] {
+        let m = sample(name, &sphere_values(&more));
+        let (Some(volume), Some(area)) = (m.volume.map(|v| v.0), m.area.map(|a| a.0)) else {
+            panic!("{more:?}: not made: {:?}", m.not_made);
+        };
+        assert!(m.outcome.rank >= 3, "{more:?}: {}", m.outcome.name);
+        assert!(
+            (volume - want).abs() <= area * 1e-5,
+            "{more:?}: {volume}, not {want} within {}",
+            area * 1e-5
+        );
+    }
+    // the picks by side: the junction circles one each, the rims apart and together all
+    let path = format!("{}/cases/{name}.rhai", env!("CARGO_MANIFEST_DIR"));
+    let source = std::fs::read_to_string(path).unwrap_or_default();
+    let took = |more: &[(&str, Value)]| {
+        let case = load(&source, &at(&sphere_values(more))).unwrap_or_else(|e| panic!("{e}"));
+        let node = case
+            .nodes
+            .iter()
+            .rposition(|n| matches!(n, scx_lab::case::Node::Blend { .. }))
+            .unwrap_or_else(|| panic!("no blend"));
+        let (body, took) =
+            blend_targets(&case, node, Mode::Sample).unwrap_or_else(|x| panic!("{x:?}"));
+        let z: Vec<f64> = took
+            .iter()
+            .map(|&e| {
+                body.edge(e)
+                    .map_or(0.0, |e| e.start().point().to_array()[2])
+            })
+            .collect();
+        (took, z)
+    };
+    let (upper, zu) = took(&[("jblend", text("round"))]);
+    let (lower, zl) = took(&[("jblend", text("round")), ("junction", text("lower"))]);
+    let (both, _) = took(&[("jblend", text("round")), ("junction", text("both"))]);
+    assert_eq!((upper.len(), lower.len(), both.len()), (1, 1, 2));
+    assert!(zu.iter().all(|z| (z - z_j).abs() < 1e-6), "{zu:?}");
+    assert!(zl.iter().all(|z| (z + z_j).abs() < 1e-6), "{zl:?}");
+    let rim = |side: &str| took(&[("blend", text("round")), ("rim_side", text(side))]);
+    let ((up, zu), (down, zd), (all, _)) = (rim("upper"), rim("lower"), rim("both"));
+    assert!(
+        !up.is_empty() && up.len() == down.len(),
+        "{} {}",
+        up.len(),
+        down.len()
+    );
+    assert!(zu.iter().all(|&z| z > 4.0) && zd.iter().all(|&z| z < -4.0));
+    assert!(up.iter().chain(&down).all(|e| all.contains(e)));
+    assert_eq!(up.len() + down.len(), all.len());
 }

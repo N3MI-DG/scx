@@ -557,42 +557,56 @@ fn loft_seams(case: &Case, made: &Made, of: usize) -> Vec<EdgeId> {
 /// The edges the blend node `i` takes from its input `m`, over every selection in `from`, in
 /// id order and once each: those between the faces the two sides of a `between` pick
 /// ([`joint`]), refused where the two overlap, or those of the faces in a plane
-/// ([`in_plane`]), or those of one bend ([`bent`]), refused where one is not proved; refused
-/// where a selection finds none.
+/// ([`in_plane`]), or those of one bend ([`bent`]), refused where one is not proved, or those of
+/// another selection on one side of a plane ([`crate::case::on_side`]); refused where a
+/// selection finds none.
 fn blend_edges(case: &Case, i: usize, m: &Made, from: &[Edges]) -> Result<Vec<EdgeId>, NotMade> {
     let mut all = BTreeSet::new();
-    for &sel in from {
-        let edges = match sel {
-            Edges::Between(a, b) => {
-                if case.overlaps(a, b) {
-                    return Err(lab_refusal(i, "lab_between_overlaps"));
-                }
-                joint(m, &case.picked(a), &case.picked(b))
-            }
-            Edges::InPlane { of, point, normal } => {
-                in_plane(m, &case.picked(Pick::Shape(of)), point, normal)
-            }
-            Edges::Meeting {
-                of,
-                planes: [(pa, na), (pb, nb)],
-            } => {
-                let of = case.picked(Pick::Shape(of));
-                let b = in_plane(m, &of, pb, nb);
-                in_plane(m, &of, pa, na)
-                    .into_iter()
-                    .filter(|e| b.contains(e))
-                    .collect()
-            }
-            Edges::Bent { of, bend } => bent(m, &case.picked(Pick::Shape(of)), bend)
-                .map_err(|_| lab_refusal(i, "lab_bend_undecided"))?,
-            Edges::LoftSeams { of } => loft_seams(case, m, of),
-        };
+    for sel in from {
+        let edges = selected(case, i, m, sel)?;
         if edges.is_empty() {
             return Err(lab_refusal(i, "lab_no_edges"));
         }
         all.extend(edges);
     }
     Ok(all.into_iter().collect())
+}
+
+/// The edges of `m` one selection `sel` of the blend node `i` picks ([`blend_edges`]).
+fn selected(case: &Case, i: usize, m: &Made, sel: &Edges) -> Result<Vec<EdgeId>, NotMade> {
+    Ok(match *sel {
+        Edges::Between(a, b) => {
+            if case.overlaps(a, b) {
+                return Err(lab_refusal(i, "lab_between_overlaps"));
+            }
+            joint(m, &case.picked(a), &case.picked(b))
+        }
+        Edges::InPlane { of, point, normal } => {
+            in_plane(m, &case.picked(Pick::Shape(of)), point, normal)
+        }
+        Edges::Meeting {
+            of,
+            planes: [(pa, na), (pb, nb)],
+        } => {
+            let of = case.picked(Pick::Shape(of));
+            let b = in_plane(m, &of, pb, nb);
+            in_plane(m, &of, pa, na)
+                .into_iter()
+                .filter(|e| b.contains(e))
+                .collect()
+        }
+        Edges::Bent { of, bend } => bent(m, &case.picked(Pick::Shape(of)), bend)
+            .map_err(|_| lab_refusal(i, "lab_bend_undecided"))?,
+        Edges::LoftSeams { of } => loft_seams(case, m, of),
+        Edges::Side {
+            ref of,
+            point,
+            normal,
+        } => selected(case, i, m, of)?
+            .into_iter()
+            .filter(|&e| crate::case::on_side(&m.body, e, point, normal) == Some(true))
+            .collect(),
+    })
 }
 
 /// The blend node `node`'s input body under `mode` and the edges of it the blend takes, by

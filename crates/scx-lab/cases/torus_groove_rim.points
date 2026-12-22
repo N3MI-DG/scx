@@ -1,14 +1,22 @@
 points 1
-pin 64e7045992
+pin 784a872481
 
 point unblended
   note The groove, no blend.
   mode sample
   param blend none
+  param jblend none
+  param junction upper
   param nurbs off
+  param order after
+  param overflow default
   param rc 11.0
+  param rim_side both
   param rims both
+  param rj 1.0
+  param rs 0.0
   param s 1.0
+  param seam 0.0
   pin {"area":2091.6821818052804,"edges":51,"faces":19,"outcome":"valid","rank":4,"vertices":34,"volume":5626.2832528933395}
   expect match
 
@@ -17,11 +25,19 @@ point rims_chamfer
   row PF1992
   mode sample
   param blend chamfer
+  param jblend none
+  param junction upper
   param nurbs off
+  param order after
+  param overflow default
   param rc 11.0
+  param rim_side both
   param rims both
+  param rj 1.0
+  param rs 0.0
   param s 1.0
-  pin {"area":2040.8001443019364,"edges":103,"faces":37,"outcome":"valid","rank":4,"vertices":68,"volume":5570.447046077724}
+  param seam 0.0
+  pin {"area":2040.8001447741733,"edges":103,"faces":37,"outcome":"valid","rank":4,"vertices":68,"volume":5570.447046077724}
   expect known
   scx {"area":2040.4452819090377,"edges":103,"faces":37,"outcome":"warned","rank":3,"vertices":68,"volume":5569.615788716592}
 
@@ -30,10 +46,18 @@ point rims_round
   row PF5934
   mode sample
   param blend round
+  param jblend none
+  param junction upper
   param nurbs off
+  param order after
+  param overflow default
   param rc 11.0
+  param rim_side both
   param rims both
+  param rj 1.0
+  param rs 0.0
   param s 1.0
+  param seam 0.0
   pin {"area":2065.2765152340985,"edges":103,"faces":37,"outcome":"valid","rank":4,"vertices":68,"volume":5614.330337321241}
   expect match
 
@@ -42,10 +66,304 @@ point flat_faces_chamfer
   row PF1992
   mode sample
   param blend chamfer
+  param jblend none
+  param junction upper
   param nurbs off
+  param order after
+  param overflow default
   param rc 11.0
+  param rim_side both
   param rims flat_faces
+  param rj 1.0
+  param rs 0.0
   param s 1.0
-  pin {"area":2058.036571411696,"edges":79,"faces":29,"outcome":"valid","rank":4,"vertices":52,"volume":5590.353775571998}
+  param seam 0.0
+  pin {"area":2058.036571051946,"edges":79,"faces":29,"outcome":"valid","rank":4,"vertices":52,"volume":5590.353775571998}
   expect known
   scx {"area":2057.4016331493,"edges":79,"faces":29,"outcome":"warned","rank":3,"vertices":52,"volume":5589.190155829506}
+
+point sphere_base
+  note The design's sphere r 10 joined, no blend. Closed form 6545.677824: the groove 5626.283253 plus the lens sphere n tube 919.394571 (Pappus).
+  row PF6361
+  mode sample
+  param blend none
+  param jblend none
+  param junction upper
+  param nurbs off
+  param order after
+  param overflow default
+  param rc 11.0
+  param rim_side both
+  param rims both
+  param rj 1.0
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":2140.313720918897,"edges":55,"faces":21,"outcome":"valid","rank":4,"vertices":36,"volume":6545.677823983064}
+  expect match
+
+point junction_round_1
+  note The upper junction circle rounded 1. Closed form 6555.143652: the base +9.465827 (Green's theorem in the (rho, z) half plane).
+  row PF6361
+  mode sample
+  param blend none
+  param jblend round
+  param junction upper
+  param nurbs off
+  param order after
+  param overflow default
+  param rc 11.0
+  param rim_side both
+  param rims both
+  param rj 1.0
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":2123.220955123067,"edges":57,"faces":22,"outcome":"valid","rank":4,"vertices":37,"volume":6555.14365142307}
+  expect match
+
+point junction_round_1_0294
+  note The junction round just inside its derived limit 35/34 = 1.0294118, where its torus contact reaches the rim at the cube-face middles.
+  row PF6361
+  mode sample
+  param blend none
+  param jblend round
+  param junction upper
+  param nurbs off
+  param order after
+  param overflow default
+  param rc 11.0
+  param rim_side both
+  param rims both
+  param rj 1.0294
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":2122.6501050553265,"edges":56,"faces":22,"outcome":"valid","rank":4,"vertices":36,"volume":6555.781037463339}
+  expect match
+
+point junction_round_1_03
+  note The junction round just past 35/34 = 1.0294118: both refuse. scx names no largest size.
+  row PF6362
+  mode sample
+  param blend none
+  param jblend round
+  param junction upper
+  param nurbs off
+  param order after
+  param overflow default
+  param rc 11.0
+  param rim_side both
+  param rims both
+  param rj 1.03
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":7,"outcome":"blend_unrolled","rank":0,"volume":null}
+
+point junction_round_1_1_keep_edges
+  note The junction round 1.1, past 35/34, the rim's edges kept: both refuse.
+  row PF6362
+  mode sample
+  param blend none
+  param jblend round
+  param junction upper
+  param nurbs off
+  param order after
+  param overflow keep_edges
+  param rc 11.0
+  param rim_side both
+  param rims both
+  param rj 1.1
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":7,"outcome":"blend_unrolled","rank":0,"volume":null}
+
+point after_rim_round_0_5
+  note The upper rim rounded 1, then the junction 0.5, the derived limit exactly: both contacts at tube angle 120 deg at the cube-face middles, the band pinched to points there. Which face split is right is open (PF6363); tests/groove_sphere.rs holds scx's four band patches.
+  row PF6363
+  mode sample
+  param blend round
+  param jblend round
+  param junction upper
+  param nurbs off
+  param order after
+  param overflow default
+  param rc 11.0
+  param rim_side upper
+  param rims both
+  param rj 0.5
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":2119.028822969186,"edges":82,"faces":31,"outcome":"valid","rank":4,"vertices":53,"volume":6541.821523580983}
+  expect match
+
+point after_rim_round_0_501
+  note The upper rim rounded 1, then the junction 0.501, just past the limit 0.5: the two rounds would merge.
+  row PF6364
+  mode sample
+  param blend round
+  param jblend round
+  param junction upper
+  param nurbs off
+  param order after
+  param overflow default
+  param rc 11.0
+  param rim_side upper
+  param rims both
+  param rj 0.501
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":8,"outcome":"TooLarge","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":8,"outcome":"blend_unrolled","rank":0,"volume":null}
+
+point with_rim_round_0_6687
+  note The upper rim and the junction in one round 0.6687, just inside the size 0.6687369 where their contacts meet (5.7e-5 mm of band left at the cube-face middles). The pin builds 0.668 and refuses here: docs/12 round-refused-just-before-two-rounds-meet.
+  row PF6361
+  mode sample
+  param blend round
+  param jblend round
+  param junction upper
+  param nurbs off
+  param order with
+  param overflow default
+  param rc 11.0
+  param rim_side upper
+  param rims both
+  param rj 0.6687
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":7,"outcome":"NotSolidBecause","rank":0,"volume":null}
+  expect ahead
+
+point with_rim_round_0_669
+  note The upper rim and the junction in one round 0.669, just past the size 0.6687369 where their contacts meet.
+  row PF6364
+  mode sample
+  param blend round
+  param jblend round
+  param junction upper
+  param nurbs off
+  param order with
+  param overflow default
+  param rc 11.0
+  param rim_side upper
+  param rims both
+  param rj 0.669
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"refused","name":"blend_too_large","node":7,"outcome":"blend_too_large","rank":0,"volume":null}
+
+point after_rim_chamfer_0_1
+  note The lower rim chamfered 1, then the lower junction rounded 0.1. The volumes are 0.4156 apart, all of it the rim chamfer's (half of rims_chamfer's gap, PF1992), and neither is the D59 truth. The point's allowance does not see the gap; tests/groove_sphere.rs holds scx's volume within 0.001 until PF1992.
+  row PF1992
+  mode sample
+  param blend chamfer
+  param jblend round
+  param junction lower
+  param nurbs off
+  param order after
+  param overflow default
+  param rc 11.0
+  param rim_side lower
+  param rims both
+  param rj 0.1
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":2113.31077856212,"edges":83,"faces":31,"outcome":"valid","rank":4,"vertices":54,"volume":6517.838538834905}
+  expect known
+  scx {"area":2113.133349129431,"edges":83,"faces":31,"outcome":"warned","rank":3,"vertices":54,"volume":6517.422910154345}
+
+point after_rim_chamfer_0_25
+  note The lower rim chamfered 1, then the lower junction rounded 0.25.
+  row PF6364
+  mode sample
+  param blend chamfer
+  param jblend round
+  param junction lower
+  param nurbs off
+  param order after
+  param overflow default
+  param rc 11.0
+  param rim_side lower
+  param rims both
+  param rj 0.25
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":8,"outcome":"TooLarge","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":8,"outcome":"blend_unrolled","rank":0,"volume":null}
+
+point junction_chamfer_1
+  note The upper junction circle chamfered 1, each foot 1 along its face's arc (D59). truth=6575.787464 tol=1e-4: the base 6545.677824 + 30.109640 (Green's theorem in the (rho, z) half plane; the groove's 5626.283253 by shells). The pin's chord law adds 30.178212.
+  row PF6361
+  mode sample
+  param blend none
+  param jblend chamfer
+  param junction upper
+  param nurbs off
+  param order after
+  param overflow default
+  param rc 11.0
+  param rim_side both
+  param rims both
+  param rj 1.0
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":2114.0959083406538,"edges":57,"faces":22,"outcome":"valid","rank":4,"vertices":37,"volume":6575.856036202666}
+  expect truth 6575.787464 tol 0.0001 bug chamfer-section-chord-setback
+
+point junction_chamfer_1_005
+  note The junction chamfer just inside its largest size 1.0054365, the torus band's arc at the cube-face middles. truth=6576.098945 tol=1e-4: the base 6545.677824 + 30.421121 (Green's theorem in the (rho, z) half plane; the groove's 5626.283253 by shells). The pin's chord law runs out at 1.0037434: refused.
+  row PF6361
+  mode sample
+  param blend none
+  param jblend chamfer
+  param junction upper
+  param nurbs off
+  param order after
+  param overflow default
+  param rc 11.0
+  param rim_side both
+  param rims both
+  param rj 1.005
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
+  expect truth 6576.098945 tol 0.0001 bug chamfer-section-chord-setback
+
+point junction_chamfer_1_006
+  note The junction chamfer just past its largest size 1.0054365, the torus band's arc at the cube-face middles.
+  row PF6361
+  mode sample
+  param blend none
+  param jblend chamfer
+  param junction upper
+  param nurbs off
+  param order after
+  param overflow default
+  param rc 11.0
+  param rim_side both
+  param rims both
+  param rj 1.006
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":7,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect match
