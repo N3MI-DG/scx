@@ -5795,6 +5795,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF5079): no: `crates/scx-mesh/tests/qualify.rs` `a_clearance_below_zero_or_a_product_past_a_number_is_no_answer`.
 - Row: none (scx right). Seen: pin 54472e42f5.
 
+
 ### `closed-mesh-negative-zero-reads-open`
 
 **SolidCraft reads a closed mesh as open where one triangle has a corner at -0 and another has it at 0.**

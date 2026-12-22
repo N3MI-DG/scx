@@ -165,9 +165,9 @@ struct Sizes {
 
 /// `Σ p pᵀ` over the three corners and their sum: 120 / det of the tetrahedron's `∫ x xᵀ dV`.
 fn squares(p: [Vec3; 4]) -> Sym3 {
-    let of = |f: fn(Vec3) -> f64, g: fn(Vec3) -> f64| p.iter().map(|&v| f(v) * g(v)).sum::<f64>();
-    let (x, y, z): (fn(Vec3) -> f64, fn(Vec3) -> f64, fn(Vec3) -> f64) =
-        (|v| v.x, |v| v.y, |v| v.z);
+    let along = |axis: fn(Vec3) -> f64| p.map(axis);
+    let (x, y, z) = (along(|v| v.x), along(|v| v.y), along(|v| v.z));
+    let of = |a: [f64; 4], b: [f64; 4]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
     Sym3 {
         xx: of(x, x),
         yy: of(y, y),
