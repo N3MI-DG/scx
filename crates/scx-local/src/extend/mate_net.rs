@@ -35,8 +35,8 @@ use scx_nurbs_surface::{Boundary, ParamAxis};
 use scx_surface::{ContinueAs, Surface, SurfaceError};
 
 use super::{
-    ExtendRefusal, ExtendUnsupported, Grow, NEAR, Plan, box_corner, grow_error, net_view, on_curve,
-    pcurve_box, use_sides,
+    ExtendRefusal, ExtendUnsupported, Grow, Keep, NEAR, Plan, box_corner, grow_error, net_view,
+    on_curve, pcurve_box, use_sides,
 };
 use crate::error::LocalError;
 use crate::replace::{NewCurve, absent};
@@ -185,6 +185,7 @@ impl Grow<'_, '_> {
         ordered.sort_by(|a, b| a.0.total_cmp(&b.0));
         // The first piece both neighbours meet (the pin's `uv_curve_hit` on each).
         'pieces: for (_, piece) in ordered {
+            let on = Keep::On(piece.clone());
             let mut vertices = BTreeMap::new();
             for (v, nb, iso) in &ends {
                 let old = body.vertex(*v).ok_or_else(|| absent((*v).into()))?.point();
@@ -198,7 +199,7 @@ impl Grow<'_, '_> {
                 }
                 let (_, out) = self.carried(*nb, *v)?;
                 let to = self.far(*nb, *v)?;
-                match self.reach(iso, old, out, mating, Some(&piece), to)? {
+                match self.reach(iso, old, out, mating, Some(&on), to)? {
                     Some(p) => {
                         vertices.insert(*v, p);
                     }
