@@ -4671,7 +4671,9 @@ pub enum FitCause {
 }
 
 impl FitCause {
-    fn from_fit(e: &PcurveFitError) -> Self {
+    /// The cause of the fit's refusal `e`.
+    #[must_use]
+    pub fn from_fit(e: &PcurveFitError) -> Self {
         match *e {
             PcurveFitError::EmptyInterval { at } => Self::EmptyInterval { at },
             PcurveFitError::Aim { within } => Self::Aim { within },

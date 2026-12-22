@@ -531,11 +531,19 @@ pub(crate) fn sample_edge_for(
     Ok(out)
 }
 
+/// How near two parameters of an edge over `[lo, hi]` are one place of it but for rounding: a
+/// parameter read back off a chart through a circle's angle (a tangent and its inverse) is some
+/// tens of units in the last place of the interval's larger end off.
+pub(crate) fn station_slack(lo: f64, hi: f64) -> f64 {
+    256.0 * f64::EPSILON * lo.abs().max(hi.abs())
+}
+
 /// Adds `parameters` to `out` as samples of `edge` (the pin's `insert_parameters`): each one
 /// not already a sample or an end of the edge's interval, at the curve's point there, in
-/// order. A display guide's station on the edge so becomes a node every face of it shares.
-/// Only adds samples, so the chord, angle and edge-length bounds the counts proved still hold
-/// ([`grade`]'s argument).
+/// order. A sample within [`station_slack`] of one gives way to it, as the segment between
+/// would have no length. A display guide's station on the edge so becomes a node every face
+/// of it shares. Only adds samples (or moves one by a rounding), so the chord, angle and
+/// edge-length bounds the counts proved still hold ([`grade`]'s argument).
 ///
 /// # Errors
 ///
@@ -572,6 +580,7 @@ pub(crate) fn insert_parameters(
     if extra.is_empty() {
         return Ok(());
     }
+    let slack = station_slack(lo, hi);
     let count = out.params.len() + extra.len();
     if count as f64 >= MAX_SEGMENTS {
         return Err(TessError::Refused(TessRefusal::TooFine {
@@ -584,7 +593,12 @@ pub(crate) fn insert_parameters(
         .iter()
         .copied()
         .zip(out.points.iter().copied())
-        .chain(extra.into_iter().map(|t| (t, curve.point(t))))
+        .filter(|&(p, _)| {
+            let next = extra.partition_point(|t| *t < p);
+            let near = |t: Option<&f64>| t.is_some_and(|t| (t - p).abs() <= slack);
+            p == lo || p == hi || !(near(extra.get(next)) || near(extra.get(next.wrapping_sub(1))))
+        })
+        .chain(extra.iter().map(|&t| (t, curve.point(t))))
         .collect();
     all.sort_by(|a, b| a.0.total_cmp(&b.0));
     (out.params, out.points) = all.into_iter().unzip();

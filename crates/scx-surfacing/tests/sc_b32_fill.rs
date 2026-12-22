@@ -38,7 +38,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_planar::{Region, Segment};
-use scx_repair::Fill;
+use scx_repair::{Fill, PatchCause, RepairCause, RepairError};
 use scx_stitch::{Want, stitch};
 use scx_surface::Surface;
 use scx_surfacing::FeatureError;
@@ -505,6 +505,21 @@ fn a_loop_of_cusps_is_its_plane_in_plane_and_never_a_bad_patch_out_of_it() {
             ("through a point", through),
         ] {
             match with_cx(|cx| patch_edges(&walls, &rim, &spec, cx)) {
+                Err(e) if n == 4 && name == "plain" => {
+                    // The Coons patch's sides leave each cusp along one line: refused naming
+                    // one, as SolidCraft refuses it.
+                    let FeatureError::Op {
+                        cause: FillCause::Patch(RepairError::Cause(RepairCause::Patch(c))),
+                        ..
+                    } = &e
+                    else {
+                        panic!("{e:?}");
+                    };
+                    let PatchCause::FlatCorner { at, .. } = c else {
+                        panic!("{c:?}");
+                    };
+                    assert!(cusps.iter().any(|q| (*q - *at).length() < 1e-6), "{at:?}");
+                }
                 Err(e) => eprintln!("{n} cusps, {name}: refused {e:?} (cusps {cusps:?})"),
                 Ok(p) => {
                     let b = p.body.body();
