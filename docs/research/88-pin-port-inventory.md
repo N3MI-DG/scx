@@ -148417,5 +148417,18 @@ Cost, the emboss alone, 1e9 instructions (raised; sunk is within 18%):
 | 4 letters 5 x 3, each over a hole | 81.5 | 8.39 | not run |
 | 4 letters, no holes | 0.145 | 0.110 | not run |
 
+A letter 6 x 4, 2 past the edge, sunk 2, and one 30 x 6 along a rod of radius 10 drilled through under it (release, the emboss alone, 1e9 instructions). The pin refuses the first six.
+
+| case | main | here |
+|---|---|---|
+| wholly on the top | 0.037 | 0.011 |
+| chamfer 1 / two chamfers | 0.037 / 0.043 | 0.020 / 0.023 |
+| draft / ledge | 0.031 / 0.047 | 0.017 / 0.025 |
+| groove | 0.0004 (refused) | 0.024 (built) |
+| fillet | 0.056 | 0.027 |
+| rod, no hole, sunk 2 | 0.070 | 0.030 |
+| rod, 1 / 4 / 16 holes, sunk 2 | 5.54 / 21.7 / 86.6 | 2.75 / 10.5 / 37.7 |
+| rod, 1 / 4 / 16 holes, raised 2 | 5.90 / 22.2 / 88.6 | 2.38 / 8.92 / 33.0 |
+
 slow-downs: the disc on a plain rod, 1.33 times main (sunk 1.35). Discs stay 4 to 9 times the pin (PF6780): the time is in the general surface intersection.
 sampled: none new. retries: none.
