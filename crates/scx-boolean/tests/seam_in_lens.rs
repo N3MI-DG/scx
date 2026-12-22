@@ -139,7 +139,17 @@ fn wrong(p: Rod, q: Rod, op: BooleanOp) -> Option<String> {
 
 /// What is wrong with the operation on the two bodies, each with its volume, that share `lens`
 /// ([`wrong`]).
-fn off_by([(a, va), (b, vb)]: [(&Brep, f64); 2], lens: f64, op: BooleanOp) -> Option<String> {
+fn off_by(two: [(&Brep, f64); 2], lens: f64, op: BooleanOp) -> Option<String> {
+    off_by_in(1, two, lens, op)
+}
+
+/// [`off_by`] where the result is `pieces` solids.
+fn off_by_in(
+    pieces: usize,
+    [(a, va), (b, vb)]: [(&Brep, f64); 2],
+    lens: f64,
+    op: BooleanOp,
+) -> Option<String> {
     let doc = Document::default();
     let (want, tol) = match op {
         BooleanOp::Union => (va + vb - lens, 1e-8),
@@ -154,7 +164,7 @@ fn off_by([(a, va), (b, vb)]: [(&Brep, f64); 2], lens: f64, op: BooleanOp) -> Op
     };
     let body = &done.body;
     let solids = body.regions().filter(|r| r.is_solid()).count();
-    if solids != 1 {
+    if solids != pieces {
         return Some(format!("{solids} solids, removed {:?}", body.removed()));
     }
     let v = volume(body);
@@ -186,20 +196,21 @@ fn off_by([(a, va), (b, vb)]: [(&Brep, f64); 2], lens: f64, op: BooleanOp) -> Op
     }
 }
 
-/// Whether nothing is found against the body, and all the check leaves open is whether two edges are
-/// one: a lens exactly the resolution deep, whose two arcs at each end stand that far apart, which
-/// neither rounding nor a search tells from less (D103 keeps the lens; it is not a clean one).
+/// Whether nothing is found against the body, and all the check leaves open is whether the two arcs of
+/// a lens's end are one edge: a lens exactly the resolution deep, whose arcs stand that far apart, which
+/// neither rounding nor a search tells from less (D103 keeps the lens; it is not a clean one). Where a
+/// parting of one wall ends on its arc, the other arc is asked against the two pieces, a chain.
 fn at_the_zone_alone(found: &Findings) -> bool {
     found.list.is_empty()
         && !found.undecided.is_empty()
         && found.undecided.iter().all(|u| {
             matches!(
                 u,
-                Undecided::EdgesWithinCoincidence {
-                    why: Why::AtAllowance,
-                    allowed,
-                    ..
-                } if (allowed.mm() - 1e-5).abs() < 1e-12
+                Undecided::EdgesWithinCoincidence { why: Why::AtAllowance, gap, allowed, .. }
+                | Undecided::EdgeAlongChain { why: Why::AtAllowance, gap, allowed, .. }
+                    if (allowed.mm() - 1e-5).abs() < 1e-12
+                        && gap.lower() > 9.99e-6
+                        && gap.upper() < 1.0001e-5
             )
         })
 }
@@ -676,7 +687,9 @@ fn a_lip_that_comes_back_to_its_rim_s_level_is_met_at_both_its_rims() {
         let (a, b) = ((&lipped, volume_of), (&b, flat.volume()));
         for op in [BooleanOp::Union, BooleanOp::Intersect, BooleanOp::Subtract] {
             for (order, two) in [("ab", [a, b]), ("ba", [b, a])] {
-                if let Some(why) = off_by(two, shared, op) {
+                // the rod less the tube: what stands in the bore, and what stands outside
+                let pieces = 1 + usize::from(op == BooleanOp::Subtract && order == "ba");
+                if let Some(why) = off_by_in(pieces, two, shared, op) {
                     bad.push(format!("turn {turn} {op:?} {order}: {why}"));
                 }
             }
