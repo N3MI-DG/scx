@@ -241,23 +241,23 @@ fn a_chamfer_that_runs_off_a_ledge_thinning_to_a_point_is_refused() {
 }
 
 /// `#23148`'s rib on a block: the block `[-20, 0] x [-10, 10] x [-5, 0]` and a rib 2 thick on it
-/// from `(0, 0)` up the slope to `(run, top)` and back to `x = -15`, both with x scaled by
+/// from `(0, 0)` up the slope to `(run, top)` and back to `x = -back`, both with x scaled by
 /// `mirror`.
-fn sloped_rib(mirror: f64, top: f64, run: f64) -> scx_brep::Brep {
+fn sloped_rib(mirror: f64, top: f64, run: f64, back: f64) -> scx_brep::Brep {
     let drawn = |pts: [[f64; 2]; 4]| polygon(&pts.map(|p| [mirror * p[0], p[1]]));
     let profile =
         |pts: [[f64; 2]; 4], half: f64| extrude_on(&plane_xz(), drawn(pts), vec![], -half, half);
     union(
         &profile([[0.0, -5.0], [0.0, 0.0], [-20.0, 0.0], [-20.0, -5.0]], 10.0),
-        &profile([[0.0, 0.0], [run, top], [-15.0, top], [-15.0, 0.0]], 1.0),
+        &profile([[0.0, 0.0], [run, top], [-back, top], [-back, 0.0]], 1.0),
     )
 }
 
 /// The volume of the rib rounded `r` along its sloped edge and its foot on the side `y = side`,
 /// less the rib's own.
-fn rib_rounded(mirror: f64, side: f64, (top, run, r): (f64, f64, f64)) -> f64 {
-    let what = format!("{top}:{run} r{r}, x {mirror}, side {side}");
-    let body = sloped_rib(mirror, top, run);
+fn rib_rounded(mirror: f64, side: f64, back: f64, (top, run, r): (f64, f64, f64)) -> f64 {
+    let what = format!("{top}:{run} r{r}, x {mirror}, side {side}, back {back}");
+    let body = sloped_rib(mirror, top, run, back);
     let slope: Point3 = p3(mirror * run / 2.0, side, top / 2.0);
     let foot = p3(-5.0 * mirror, side, 0.0);
     let b = fillet(&body, &[slope, foot], r).unwrap_or_else(|e| panic!("{what}: {e:?}"));
@@ -267,12 +267,13 @@ fn rib_rounded(mirror: f64, side: f64, (top, run, r): (f64, f64, f64)) -> f64 {
 
 /// SolidCraft's `a_sloped_ribs_mirror_image_rounds_alike` and
 /// `a_sloped_rib_turned_a_half_turn_rounds_alike` (`#23148`): the rib, its mirror image in x and
-/// its half turn about z (rounded on the other side) round to one volume. To the cube of `r` at
-/// the slope's foot, the round takes `(1 - pi / 4) r^2` along the slope and the foot's round
-/// puts as much along the 15 of the foot.
+/// its half turn about z (rounded on the other side) round to one volume. Along its length the
+/// slope's round takes the spandrel `(1 - pi / 4) r^2` and the foot's round puts as much. What
+/// the rounds do where they meet and at their far ends depends on the angles and `r` alone, so
+/// a rib of the same slope half as high, its foot 10 long and not 15, differs from the given
+/// one by the spandrel along the 5 of foot less half the slope, exactly.
 #[test]
 fn a_sloped_rib_its_mirror_image_and_its_half_turn_round_alike() {
-    let mut worst = Vec::new();
     for case in [
         (6.0, 6.0, 0.3),
         (6.0, 2.0, 0.3),
@@ -282,16 +283,19 @@ fn a_sloped_rib_its_mirror_image_and_its_half_turn_round_alike() {
         (5.0, 3.0, 0.3),
     ] {
         let (top, run, r) = case;
-        let given = rib_rounded(1.0, 1.0, case);
+        let given = rib_rounded(1.0, 1.0, 15.0, case);
         for (mirror, side) in [(-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)] {
-            let other = rib_rounded(mirror, side, case);
+            let other = rib_rounded(mirror, side, 15.0, case);
             assert!(
                 (given - other).abs() <= 1e-8,
                 "{case:?} x {mirror} side {side}: {given} vs {other}"
             );
         }
-        let plain = (1.0 - FRAC_PI_4) * r * r * (15.0 - fmath::hypot(run, top));
-        worst.push((case, given, plain, (given - plain) / (r * r * r)));
+        let small = rib_rounded(1.0, 1.0, 10.0, (top / 2.0, run / 2.0, r));
+        let want = (1.0 - FRAC_PI_4) * r * r * (5.0 - fmath::hypot(run, top) / 2.0);
+        assert!(
+            (given - small - want).abs() <= 1e-8,
+            "{case:?}: {given} less {small} is not {want}"
+        );
     }
-    assert!(worst.iter().all(|w| w.3.abs() < 2.0), "{worst:?}");
 }

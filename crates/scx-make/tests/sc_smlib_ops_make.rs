@@ -170,61 +170,74 @@ fn cube() -> Brep {
     block([0.0; 3], [10.0; 3])
 }
 
-fn report(out: &mut Vec<String>, what: &str, sheets: &[&Brep]) {
-    for want in [Want::Sheets, Want::Closed, Want::Solid] {
-        out.push(match stitch(sheets, want, &mut PlainCx::new().cx(&doc())) {
-            Ok(s) => {
-                let b = &s.done.body;
-                let m = measure(b);
-                let c = scx_check::check(b, &mut PlainCx::new().cx(&doc()), Scope::Full).unwrap();
-                format!(
-                    "{what} {want:?}: faces {} solids {} v {} a {} clean {} {:?} joined {} left {:?} list {:?}",
-                    b.faces().len(),
-                    solids(b),
-                    m.volume,
-                    m.area,
-                    c.is_clean(),
-                    c.class,
-                    s.report.joined.len(),
-                    s.report.left,
-                    c.list
-                )
-            }
-            Err(e) => format!("{what} {want:?}: {e:?}"),
-        });
+/// The square `[x, x + 10] x [0, 10]` of the plane `at`.
+fn square(at: &Frame, x: f64) -> Brep {
+    let ring = polygon(&[[x, 0.0], [x + 10.0, 0.0], [x + 10.0, 10.0], [x, 10.0]]);
+    let r = Region::new(ring, vec![], doc().resolution()).unwrap();
+    scx_make::sheet(&[r], at, &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
+}
+
+/// The cube's bottom and four sides, each its own sheet.
+fn open_cube() -> Vec<Brep> {
+    [
+        level(0.0),
+        frame([0.0; 3], Vec3::X, Vec3::Y),
+        frame([10.0, 0.0, 0.0], Vec3::X, Vec3::Y),
+        frame([0.0; 3], Vec3::Y, Vec3::Z),
+        frame([0.0, 10.0, 0.0], Vec3::Y, Vec3::Z),
+    ]
+    .iter()
+    .map(|f| square(f, 0.0))
+    .collect()
+}
+
+/// SolidCraft's covers over a 10 cube, on the cube's other five faces: sewn, they close it into
+/// a solid of six faces. The cover stands off the top by its middle control point's 9 times
+/// that point's two basis functions, whose integrals are `10 / 3` for the biquadratic of one
+/// span and a quarter of its four spans of 1.25 for the bicubic of eight: 100 and `9 x 1.25^2`
+/// over the cube's 1000.
+#[test]
+fn a_cover_sewn_onto_an_open_cube_closes_it() {
+    for (degree, spans, over) in [(2, 1, 100.0), (3, 8, 14.0625)] {
+        let mut sheets = open_cube();
+        sheets.push(cover(degree, spans));
+        let sheets: Vec<&Brep> = sheets.iter().collect();
+        for want in [Want::Solid, Want::Closed] {
+            let s = stitch(&sheets, want, &mut PlainCx::new().cx(&doc()))
+                .unwrap_or_else(|e| panic!("degree {degree} {want:?}: {e:?}"));
+            let b = &s.done.body;
+            clean(b, Class::Solid);
+            assert_eq!((b.faces().len(), solids(b)), (6, 1), "degree {degree}");
+            near(measure(b).volume, 1000.0 + over, 1e-10);
+        }
     }
 }
 
+/// SolidCraft's `a_sheet_hung_on_a_solid_counts_in_the_area` and
+/// `a_flap_on_a_cube_edge_stays_beside_it`: a 10 square sheet on from the cube's top edge at
+/// `x = 10`, gathered or stitched with it: seven faces, the cube's volume, and the area of
+/// both, 600 and 100.
 #[test]
-fn covers_look() {
-    let mut out = Vec::new();
-    let cube = cube();
-    report(&mut out, "biquadratic", &[&cube, &cover(2, 1)]);
-    report(&mut out, "bicubic", &[&cube, &cover(3, 8)]);
-    let r = Region::new(
-        polygon(&[[10.0, 0.0], [20.0, 0.0], [20.0, 10.0], [10.0, 10.0]]),
-        vec![],
-        doc().resolution(),
-    )
-    .unwrap();
-    let flap = scx_make::sheet(&[r], &level(10.0), &mut PlainCx::new().cx(&doc()))
-        .unwrap()
-        .body;
-    report(&mut out, "flap", &[&cube, &flap]);
-    let both = gather(&[&cube, &flap], &mut PlainCx::new().cx(&doc()))
-        .unwrap()
-        .body;
-    let m = measure(&both);
-    out.push(format!("GATHER v {} a {}", m.volume, m.area));
-    let u = boolean(
-        &cube,
-        &flap,
-        BooleanOp::Union,
-        &mut PlainCx::new().cx(&doc()),
-    );
-    let u = u.map(|d| (measure(&d.body).area, d.body.faces().len()));
-    out.push(format!("UNION flap {u:?}"));
-    panic!("LOOK {}", out.join("\nLOOK "));
+fn a_flap_on_a_cubes_edge_stays_beside_it_and_counts_in_the_area() {
+    let (cube, flap) = (cube(), square(&level(10.0), 10.0));
+    let mut bodies = vec![
+        gather(&[&cube, &flap], &mut PlainCx::new().cx(&doc()))
+            .unwrap()
+            .body,
+    ];
+    for want in [Want::Sheets, Want::Closed] {
+        let s = stitch(&[&cube, &flap], want, &mut PlainCx::new().cx(&doc()));
+        bodies.push(s.unwrap_or_else(|e| panic!("{want:?}: {e:?}")).done.body);
+    }
+    for b in &bodies {
+        let m = measure(b);
+        assert_eq!((b.faces().len(), solids(b)), (7, 1));
+        near(m.volume, 1000.0, 1e-12);
+        near(m.area, 700.0, 1e-12);
+        assert!(b.edges().all(|e| e.fins().len() <= 2));
+    }
 }
 
 /// SolidCraft's `an_extrusion_of_arcs_of_nearly_one_circle_is_valid` (#29629): two arcs in a row
@@ -392,16 +405,7 @@ fn a_small_closed_rounded_sweep_keeps_its_volume() {
 /// `loft_strip_without_area_finds_curves_on_one_line` in `loft_sheet.rs` holds.)
 #[test]
 fn a_sheet_lofted_through_two_bent_lines_is_the_two_flat_strips_between_them() {
-    let bent = |z: f64| {
-        let at = [[0.0, 0.0, z], [10.0, 10.0, z], [20.0, 0.0, z]].map(Point3::from_array);
-        let sides = at.windows(2).map(|w| {
-            PatchSide::new(
-                Curve::Line(Line::new(w[0], w[1] - w[0]).unwrap()),
-                Extent1d::new(0.0, 1.0).unwrap(),
-            )
-        });
-        OpenSection::Space(SpaceSection::new(sides.collect()))
-    };
+    let bent = |z: f64| drawn(&[[0.0, 0.0, z], [10.0, 10.0, z], [20.0, 0.0, z]]);
     let b = loft_open_space(&[bent(0.0), bent(30.0)], &mut PlainCx::new().cx(&doc()))
         .unwrap()
         .body;
@@ -415,6 +419,35 @@ fn a_sheet_lofted_through_two_bent_lines_is_the_two_flat_strips_between_them() {
             .any(|q| (p.x - q[0]).abs() < 1e-12 && (p.y - q[1]).abs() < 1e-12);
         assert!(on && (p.z == 0.0 || p.z == 30.0), "{p:?}");
     }
+}
+
+/// The polyline through `p` as a section in space.
+fn drawn(p: &[[f64; 3]]) -> OpenSection {
+    let sides = p.windows(2).map(|w| {
+        let [a, b] = [w[0], w[1]].map(Point3::from_array);
+        PatchSide::new(
+            Curve::Line(Line::new(a, b - a).unwrap()),
+            Extent1d::new(0.0, 1.0).unwrap(),
+        )
+    });
+    OpenSection::Space(SpaceSection::new(sides.collect()))
+}
+
+/// The end of the same SolidCraft test: a zigzag of 4097 pieces, one more than its exact loft
+/// takes, 10 above its copy. Every strip between them is flat, 10 by the root of 2.
+#[test]
+fn a_sheet_lofted_through_two_zigzags_of_4097_pieces_has_a_strip_for_each() {
+    let zigzag = |z: f64| {
+        let p: Vec<[f64; 3]> = (0..=4097)
+            .map(|i| [f64::from(i), f64::from(i % 2), z])
+            .collect();
+        drawn(&p)
+    };
+    let b = loft_open_space(&[zigzag(0.0), zigzag(10.0)], &mut PlainCx::new().cx(&doc()))
+        .unwrap_or_else(|e| panic!("{e:?}: {e}"))
+        .body;
+    assert_eq!(b.faces().len(), 4097);
+    near(measure(&b).area, 40_970.0 * f64::sqrt(2.0), 1e-10);
 }
 
 /// SolidCraft's `a_surface_ending_on_a_tool_uses_its_exact_boundary`: a strip of the cylinder of

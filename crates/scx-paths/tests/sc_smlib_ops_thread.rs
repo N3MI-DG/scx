@@ -5,6 +5,8 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
+use core::f64::consts::PI;
+
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document, FaceId};
@@ -76,42 +78,72 @@ fn threaded() -> Brep {
     .body
 }
 
+/// The groove's flank `z = SLOPE r + FOOT + LEAD t` about its middle, `t` the turn in radians.
+const SLOPE: f64 = 0.577_350_269_189_625_8;
+const LEAD: f64 = 1.25 / PI;
+
+/// The volume of the shaft with every round and screw face moved `d` in. A flank moved along its
+/// normal is the flank of a groove again: its point at `r` goes `d SLOPE r / n` toward the axis,
+/// `d LEAD / n` round it and `d r / n` along it, `n` the root of
+/// `r^2 (1 + SLOPE^2) + LEAD^2`, and the turn is a rise of `LEAD` each radian. The groove's
+/// section is symmetric about z = 40, so to the shaft's end at 60 each radius turns 8 rounds of
+/// its width on the average, from the radius of its floor, `ROOT - d`, to the shaft's, `5 - d`.
+fn moved_in(d: f64) -> f64 {
+    let foot = 0.3125 - SLOPE * ROOT;
+    // where the flank's point at `r` goes: its radius and half the groove's width there
+    let goes = |r: f64| {
+        let n = f64::sqrt(r * r * (1.0 + SLOPE * SLOPE) + LEAD * LEAD);
+        let (x, y) = (r - d * SLOPE * r / n, -d * LEAD / n);
+        let half = SLOPE * r + foot + d * r / n - LEAD * fmath::atan2(y, x);
+        (fmath::hypot(x, y), half)
+    };
+    let half = |at: f64| {
+        let (mut lo, mut hi) = (at - 1.0, at + 1.0);
+        for _ in 0..80 {
+            let m = 0.5 * (lo + hi);
+            if goes(m).0 < at { lo = m } else { hi = m }
+        }
+        goes(lo).1
+    };
+    let (floor, round, n) = (ROOT - d, 5.0 - d, 400);
+    let h = (round - floor) / f64::from(n);
+    let sum: f64 = (0..=n)
+        .map(|i| {
+            let r = floor + h * f64::from(i);
+            let w = if i == 0 || i == n {
+                1.0
+            } else {
+                f64::from(2 + 2 * (i % 2))
+            };
+            w * r * 2.0 * half(r)
+        })
+        .sum();
+    PI * round * round * 60.0 - 16.0 * PI * sum * h / 3.0
+}
+
 #[test]
 fn every_lateral_face_of_a_thread_run_off_the_shafts_end_moves_in_together() {
     let doc = Document::default();
+    let sound = |b: &Brep, d: f64| {
+        let r = scx_check::check(b, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+        assert!(r.class == Class::Solid && r.is_clean(), "{d}: {r:?}");
+        let (got, want) = (vol(b), moved_in(d));
+        assert!((got - want).abs() <= 1e-6 * want, "{d}: {got} vs {want}");
+    };
     let b = threaded();
+    sound(&b, 0.0);
     let sides: Vec<FaceId> = b
         .faces()
         .filter(|f| !matches!(f.surface(), Surface::Plane(_)))
         .map(scx_brep::Face::id)
         .collect();
-    let sound = |b: &Brep| {
-        let r = scx_check::check(b, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
-        (
-            r.class == Class::Solid && r.is_clean(),
-            format!("{:?}", r.list),
-        )
-    };
-    let mut out = vec![format!(
-        "cut: faces {} sides {} v {:.12} {:?}",
-        b.faces().len(),
-        sides.len(),
-        vol(&b),
-        sound(&b)
-    )];
-    for d in [-0.2, -0.05] {
-        let asks: Vec<_> = sides.iter().map(|&f| (f, Length::from_mm(d))).collect();
-        let made = offset_faces(&b, &asks, Join::Extend, &mut PlainCx::new().cx(&doc));
-        out.push(match made {
-            Ok(m) => format!(
-                "{d}: v {:.12} faces {} shells {} {:?}",
-                vol(&m.body),
-                m.body.faces().len(),
-                m.body.shells().count(),
-                sound(&m.body)
-            ),
-            Err(e) => format!("{d}: {e:?}: {e}"),
-        });
+    for d in [0.05, 0.2] {
+        let asks: Vec<_> = sides.iter().map(|&f| (f, Length::from_mm(-d))).collect();
+        let m = offset_faces(&b, &asks, Join::Extend, &mut PlainCx::new().cx(&doc))
+            .unwrap_or_else(|e| panic!("{d}: {e:?}: {e}"))
+            .body;
+        sound(&m, d);
+        assert_eq!(m.shells().count(), b.shells().count(), "{d}");
+        assert_eq!(m.faces().len(), b.faces().len(), "{d}");
     }
-    panic!("LOOK {}", out.join("\nLOOK "));
 }
