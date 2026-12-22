@@ -759,17 +759,18 @@ fn station_feet(blend: &Blend, s: &FeetNear) -> Feet<f64> {
             |own| own.m,
         ),
         vanishes,
-        circle: Circle::of(blend, || centre_rate(blend, s)),
+        circle: Circle::of(blend, || centre_rate(blend, s, Approach::Above, OFF_LINES)),
     }
 }
 
 /// The centre's tangent `m'` along the spine at the station `s`: the middle of the first
 /// coefficient of the centre's series, the feet proved about `s` by Krawczyk's test at its
-/// own `t` (the series the net's knots read, row `PF1092`); `None` where it is not proved.
-fn centre_rate(blend: &Blend, s: &FeetNear) -> Option<Vec3> {
-    let x = feet_x(s);
-    let ov = station::over(blend, Ivl::from(s.t), Approach::Above, x)?;
-    let sol = station_solved(blend, Ivl::from(s.t), Approach::Above, x, &ov, 2)?;
+/// own `t` (the series the net's knots read, row `PF1092`), the spine read from `side` and
+/// the feet on `lines` on their sides; `None` where it is not proved.
+fn centre_rate(blend: &Blend, s: &FeetNear, side: Approach, lines: Lines) -> Option<Vec3> {
+    let (t, x) = (Ivl::from(s.t), feet_x(s));
+    let ov = station::over_met_on(blend, t, side, x, lines).ok()?;
+    let sol = station_solved_on(blend, t, side, x, lines, &ov, 2)?;
     let d = sol.feet.c.map(|c| c.at(1));
     let d = Vec3::new(d.x.mid(), d.y.mid(), d.z.mid());
     (d.is_finite() && d.dot(d) > 0.0).then_some(d)
@@ -781,10 +782,18 @@ impl Blend {
     /// envelope along (row `PF1092`, the pin's touch circle), its centre moved along the
     /// centres' tangent `c'` to the plane through both feet square to it.
     ///
+    /// `side` is the side of `s` the round it is a section of lies on: at a knot of the spine
+    /// or a knot line of a support, `c'` is that side's piece's (a round ending on such a
+    /// line, row `PF6407`).
+    ///
     /// # Errors
     ///
     /// [`StationError::Undecided`] where the centres' tangent is not proved at `s`.
-    pub fn section_circle(&self, s: &Station) -> Result<(Point3, f64), StationError> {
+    pub fn section_circle(
+        &self,
+        s: &Station,
+        side: Approach,
+    ) -> Result<(Point3, f64), StationError> {
         let (c, [f0, _]) = (s.centre(), s.feet());
         if !self.touches() {
             return Ok((c, s.radius()));
@@ -793,7 +802,9 @@ impl Blend {
             t: s.t(),
             residual: None,
         };
-        let d = centre_rate(self, &s.near()).ok_or(undecided)?;
+        let near = s.near();
+        let lines = knot_lines(self, near.t, side, feet_x(&near));
+        let d = centre_rate(self, &near, side, lines).ok_or(undecided)?;
         let m = f0 - c;
         let centre = c + d * (m.dot(d) / d.dot(d));
         let r = (f0 - centre).length();

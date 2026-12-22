@@ -1673,6 +1673,35 @@ fn a_walls_knot_line_is_not_a_fold() {
     );
 }
 
+/// Truth row (PF6407): the touch circle at a station on the wall's knot line, read from either
+/// side, is the one on the cylinder itself (a law's joint there ends both its rounds on it).
+#[test]
+fn a_touch_circle_on_a_walls_knot_line_is_the_cylinders() {
+    use core::f64::consts::{FRAC_PI_2, PI};
+    let cylinder = Surface::Cylinder(
+        Cylinder::new(
+            frame(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0)),
+            mm(10.0),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let over = Extent2d::from_bounds(0.0, 0.0, 10.0 * PI, 10.0).unwrap();
+    let twin = Surface::Nurbs(Arc::new(cylinder.to_nurbs(&over).unwrap()));
+    for side in [Approach::Below, Approach::Above] {
+        let [on_cylinder, on_twin] = [&cylinder, &twin].map(|wall| {
+            let b = rim_law_round(wall.clone(), &[2.0, 3.0]);
+            let st = super::station::solve(&b, FRAC_PI_2).unwrap();
+            b.section_circle(&st, side).unwrap()
+        });
+        assert!(
+            (on_cylinder.0 - on_twin.0).length() <= 1e-12,
+            "{on_cylinder:?} vs {on_twin:?}"
+        );
+        assert!((on_cylinder.1 - on_twin.1).abs() <= 1e-12);
+    }
+}
+
 /// The round where a post's cavity (radius 10 about `z`) meets its ceiling `z = 10`, rounded
 /// by 6 (PF1552's one-post shell): the ball's centre runs on the circle of radius 4 at height
 /// 4, inside the ball's own radius, so the round is a spindle torus, no analytic kind.

@@ -6627,7 +6627,7 @@ impl Ctx<'_> {
         // a rolling ball of varying radius's section is its touch circle (row PF1092)
         let (c, r) = self
             .blend
-            .section_circle(&st)
+            .section_circle(&st, Approach::Above)
             .map_err(|cause| GeomError::Station { edge: e, cause })?;
         self.rib_between(surface, [f0, f1], c, r)
     }
