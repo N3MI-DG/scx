@@ -1,0 +1,291 @@
+// Written for solidcorex. Apache-2.0.
+//! Two parallel rods sunk a hair into each other, a seam of one or both standing in the lens
+//! they share (PF6253).
+//!
+//! The walls cross in two lines, at the zone's depth 1.4e-2 apart, and between them each wall is
+//! within the resolution of the other. Where a cylinder's seam stands is the chart's choice:
+//! every operation, in both orders, gives the lens its closed form gives (two circular segments
+//! over the common height), whatever way either rod is turned about its own axis.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
+use scx_brep::{Brep, Document};
+use scx_check::Contacts;
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_testkit::bodies::made;
+
+/// A rod standing at `(x, 0)` from `z` up by `h`, its seam `turn` radians round from `+x`.
+#[derive(Clone, Copy)]
+struct Rod {
+    x: f64,
+    r: f64,
+    z: f64,
+    h: f64,
+    turn: f64,
+}
+
+impl Rod {
+    fn body(self, doc: Document) -> Brep {
+        let frame = Frame::new(
+            Point3::new(self.x, 0.0, self.z),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(fmath::cos(self.turn), fmath::sin(self.turn), 0.0),
+        )
+        .unwrap();
+        made::cylinder(
+            &frame,
+            Length::from_mm(self.r),
+            Length::from_mm(self.h),
+            &doc,
+        )
+        .unwrap()
+        .body
+    }
+
+    fn volume(self) -> f64 {
+        core::f64::consts::PI * self.r * self.r * self.h
+    }
+}
+
+/// The area the two rods' circles share: for each, the segment past the common chord, its
+/// sagitta `s = (r + q - d)(q + d - r) / 2d` (`q` the other radius), so its half angle `t` has
+/// `sin(t / 2)^2 = s / 2r`, and its area `r^2 (2t - sin 2t) / 2` summed as a series (`2t` is a
+/// few thousandths: the difference taken directly would lose ten digits).
+fn shared_area(p: Rod, q: Rod) -> f64 {
+    let d = (q.x - p.x).abs();
+    let depth = p.r + q.r - d;
+    let segment = |r: f64, q: f64| {
+        let s = depth * (q + d - r) / (2.0 * d);
+        let t = 4.0 * fmath::asin((s / (2.0 * r)).sqrt());
+        r * r / 2.0
+            * (fmath::powi(t, 3) / 6.0 - fmath::powi(t, 5) / 120.0 + fmath::powi(t, 7) / 5040.0)
+    };
+    segment(p.r, q.r) + segment(q.r, p.r)
+}
+
+fn volume(body: &Brep) -> f64 {
+    scx_mass::volume(
+        body,
+        scx_mass::RelAccuracy::new(1e-13).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// What is wrong with the operation on `p` and `q`, whose walls cross: nothing where it gives
+/// one clean solid of the closed form's volume that names and records nothing lost.
+fn wrong(p: Rod, q: Rod, op: BooleanOp) -> Option<String> {
+    let doc = Document::default();
+    let (a, b) = (p.body(doc), q.body(doc));
+    let common = (p.z + p.h).min(q.z + q.h) - p.z.max(q.z);
+    let lens = shared_area(p, q) * common;
+    let (want, tol) = match op {
+        BooleanOp::Union => (p.volume() + q.volume() - lens, 1e-8),
+        BooleanOp::Subtract => (p.volume() - lens, 1e-8),
+        BooleanOp::Intersect => (lens, lens * 1e-7),
+    };
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let done = match boolean(&a, &b, op, &mut cx) {
+        Ok(done) => done,
+        Err(e) => return Some(format!("{e:?}").chars().take(160).collect()),
+    };
+    let body = &done.body;
+    let solids = body.regions().filter(|r| r.is_solid()).count();
+    if solids != 1 {
+        return Some(format!("{solids} solids, removed {:?}", body.removed()));
+    }
+    let v = volume(body);
+    if (v - want).abs() > tol {
+        return Some(format!(
+            "volume {v:.12} for {want:.12} (off {:e}), removed {:?}",
+            v - want,
+            body.removed()
+        ));
+    }
+    let named = done
+        .report
+        .warnings
+        .iter()
+        .any(|w| matches!(w.kind, WarningKind::FeatureRemoved { .. }));
+    if named || !body.removed().is_empty() {
+        return Some(format!("a loss named: {:?}", body.removed()));
+    }
+    scx_check::contract(body, &mut cx, Contacts::Refused)
+        .err()
+        .map(|e| format!("{e:?}").chars().take(160).collect())
+}
+
+/// Every operation on the two rods in both orders, each failure on a line.
+fn sweep(rods: impl IntoIterator<Item = (Rod, Rod)>) {
+    let mut bad = Vec::new();
+    let mut run = 0;
+    for (p, q) in rods {
+        for (name, op) in [
+            ("union", BooleanOp::Union),
+            ("intersect", BooleanOp::Intersect),
+            ("subtract", BooleanOp::Subtract),
+        ] {
+            for (order, a, b) in [("ab", p, q), ("ba", q, p)] {
+                run += 1;
+                if let Some(why) = wrong(a, b, op) {
+                    bad.push(format!(
+                        "depth {:.3e} r {} {} z {} {} turns {:e} {:e} {name} {order}: {why}",
+                        p.r + q.r - (q.x - p.x),
+                        p.r,
+                        q.r,
+                        p.z,
+                        q.z,
+                        p.turn,
+                        q.turn - core::f64::consts::PI
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "{} of {run} wrong:\n{}",
+        bad.len(),
+        bad.join("\n")
+    );
+}
+
+/// The first rod at `x = 26`, the second sunk `depth` into it, each turned so its seam stands
+/// `turns` radians round from the line of centres.
+fn rods(depth: f64, r: [f64; 2], turns: [f64; 2], z: [f64; 2], h: [f64; 2]) -> (Rod, Rod) {
+    let rod = |i: usize, x: f64, turn: f64| Rod {
+        x,
+        r: r[i],
+        z: z[i],
+        h: h[i],
+        turn,
+    };
+    (
+        rod(0, 26.0, turns[0]),
+        rod(
+            1,
+            26.0 + r[0] + r[1] - depth,
+            core::f64::consts::PI + turns[1],
+        ),
+    )
+}
+
+/// The half angle the lens spans on the first rod.
+fn half_angle(depth: f64, r: [f64; 2]) -> f64 {
+    let d = r[0] + r[1] - depth;
+    2.0 * fmath::asin((depth * (r[1] + d - r[0]) / (4.0 * d * r[0])).sqrt())
+}
+
+#[test]
+fn a_seam_in_the_lens_changes_nothing() {
+    sweep(
+        [1e-5, 1.05e-5, 1.2e-5, 1.5e-5]
+            .into_iter()
+            .flat_map(|depth| {
+                [
+                    [0.0, 1.0],
+                    [5e-4, 1.0],
+                    [-1e-3, 1.0],
+                    [1.0, 1e-3],
+                    [0.0, 0.0],
+                    [1e-3, -5e-4],
+                    [1e-3, 1e-3],
+                    // The two seams nearer each other than the resolution, a hair of lens between.
+                    [1e-3, -1e-3],
+                    // Just outside the lens, within the resolution of the other wall.
+                    [2e-3, 1.0],
+                    [1.0, -2e-3],
+                ]
+                .map(|turns| rods(depth, [5.0; 2], turns, [-30.0; 2], [60.0; 2]))
+            }),
+    );
+}
+
+/// A seam a hair past the merge's reach of a crossing (2e-6 radians along the wall) is its own
+/// line beside it, on either side of the crossing. Within the reach it is that crossing's, not
+/// built yet (PF6253, second slice).
+#[test]
+fn a_seam_just_past_a_crossing_s_reach_stands_beside_it() {
+    let depth = 1e-5;
+    let at = half_angle(depth, [5.0; 2]);
+    sweep(
+        [2.1e-6, -2.1e-6, 1e-5, -1e-5]
+            .into_iter()
+            .flat_map(|off| [[at + off, 1.0], [1.0, -at + off], [at + off, at + off]])
+            .map(|turns| rods(depth, [5.0; 2], turns, [-30.0; 2], [60.0; 2])),
+    );
+}
+
+#[test]
+fn a_seam_in_the_lens_of_unequal_and_staggered_rods_changes_nothing() {
+    let depth = 1.1e-5;
+    sweep(
+        [[0.0, 1.0], [1.0, 1e-3], [5e-4, 5e-4]]
+            .into_iter()
+            .flat_map(|turns| {
+                [
+                    rods(depth, [5.0, 2.0], turns, [-30.0; 2], [60.0; 2]),
+                    rods(depth, [5.0; 2], turns, [-30.0, -10.0], [60.0, 20.0]),
+                    rods(depth, [5.0; 2], turns, [-30.0, 0.0], [60.0; 2]),
+                ]
+            }),
+    );
+}
+
+/// A rod with its top edge chamfered, sunk into a plain one by the zone, their seams away from
+/// the lens: the chamfer starts at the lens's end, and every operation keeps the lens's volume.
+#[test]
+fn a_chamfered_rod_shares_the_same_lens() {
+    let (p, q) = rods(1e-5, [5.0; 2], [1.0; 2], [-30.0; 2], [60.0; 2]);
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let top = made::cone(
+        &Frame::new(
+            Point3::new(p.x, 0.0, p.z + p.h),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(fmath::cos(p.turn), fmath::sin(p.turn), 0.0),
+        )
+        .unwrap(),
+        [p.r, 4.0].map(Length::from_mm),
+        Length::from_mm(1.0),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let a = boolean(&p.body(doc), &top, BooleanOp::Union, &mut cx)
+        .unwrap()
+        .body;
+    let b = q.body(doc);
+    // the frustum's volume: pi h (R^2 + R r + r^2) / 3
+    let whole = p.volume() + core::f64::consts::PI * 61.0 / 3.0;
+    let lens = shared_area(p, q) * p.h;
+    for (x, y, op, want, tol) in [
+        (&a, &b, BooleanOp::Union, whole + q.volume() - lens, 1e-8),
+        (&b, &a, BooleanOp::Union, whole + q.volume() - lens, 1e-8),
+        (&a, &b, BooleanOp::Intersect, lens, lens * 1e-7),
+        (&b, &a, BooleanOp::Intersect, lens, lens * 1e-7),
+        (&a, &b, BooleanOp::Subtract, whole - lens, 1e-8),
+        (&b, &a, BooleanOp::Subtract, q.volume() - lens, 1e-8),
+    ] {
+        let got = boolean(x, y, op, &mut cx).unwrap();
+        let v = volume(&got.body);
+        assert!((v - want).abs() <= tol, "{op:?}: {v} for {want}");
+        scx_check::contract(&got.body, &mut cx, Contacts::Refused).unwrap();
+    }
+}
