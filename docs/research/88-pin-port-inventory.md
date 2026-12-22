@@ -143685,3 +143685,112 @@ A chamfer held from the edge whose chord crosses one of its own faces' sections 
   9.2M, 1e6 0.18M and 17M, a degree 12 side of weights 1 and 1e3 by turns 0.42M and 112M; sides that touch 0.12M and 10.7M, that
   cross (refused, was built) 0.15M to 0.24M and 8M to 10M.
 - sampled: `Owed::FlatWallFold` (pending). retries: none.
+Tests: `faces_cross_periods.rs` (the crossing found, and a wall within its record clean, on four turns). Sampled: none.
+Retries: none.
+
+
+
+
+## PF6269 as built (12-21)
+
+- Case lab only: `groove_tip_in_sphere` option `cut plane` (rod only: the rod less wall a's half-space alone, its
+  whole elliptic rim one closed edge), sweep `plane`, gate {host cylinder, cut plane}; every earlier point writes
+  `param cut groove`. Points `rod_plane`, `rod_plane_prove`, `rod_plane_5` (+ twins) are `known` on row PF1992.
+- The held law the case needs (each link's wedge read at its ends and middle, the setbacks held at every station,
+  held from the edge wherever a face bends in the section at the link's quarters) changes the law for every closed
+  chain whose wedge varies along one link: it was backed out of this row (coordinator 12-21, one law on main) and
+  handed to PF1992 (branch `area-lean-rim-held`: the quarters reading and `leaning_rim_chamfer.rs`). docs/12
+  `equal-chamfer-distance-held-at-one-station` holds the truths, the pin's and scx's answers.
+
+## PF6268 as built (12-21; PF6270, PF6109's torus)
+
+- Torus only (coordinator 12-21): the rod is left off option F on purpose. Its whole-rim chamfer is a closed link whose
+  wedge varies, which keeps one offset until PF1992 holds its setbacks; on option F it came out 0.449 short at s 0.3
+  (main 0.228 over) and 10 to 17 short from s 1.2, with Prove and Sample building different bodies. The rod keeps
+  the blend's route (main's answers); its figures below are from the held law of PF6269 (backed out), kept for PF1992.
+- A V-groove slit across an analytic rod or torus, both rims chamfered equally, is built at option F (ruling D95)
+  by `groove_tip::host::option_f`, chosen up front in `groove_tip::chamfer_closing_groove` from the host face's
+  kind (a torus only for now; the sphere keeps its revolved-cone construction): with `T_w` the host cut by wall `w`
+  alone, `C_w` the blend's equal chamfer of `T_w`'s whole rim loop (held at every station, PF6269) and `K_w`
+  wall `w`'s side of the walls' bisector, `F = P \ ((T_a \ C_a) ∩ K_a) \ ((T_b \ C_b) ∩ K_b)`. Mirror geometry
+  only (the tilted torus stays on the blend: row PF1992, truth 69058.922889 at s 0.3 by `chamfer_wrap/exposed.py`).
+- Pin route: none to port. The pin's chamfer never wraps and removes 20 to 40 less than F from s 1.2 (docs/12
+  `pin-groove-rim-chamfer-short-of-option-f`, re-checked at pin 784a872481: rod s 1.2 25102.076770, torus
+  69056.385691). The arm is the one law (option F) built from the blend's own whole-rim chamfers.
+- Results (Sample; truths from `wrap_truth.py`): rod s 1.2 25082.417299 (F 25082.417393), 1.41 25064.625454,
+  1.42 25063.664700, 1.5 25055.554223; torus 1.2 69036.954291 (F 69036.95441), 1.5 69010.152265; zA 8 half 45
+  s 0.3: rod 25105.410994 (F 25105.411001; main removed 0.228 more), torus 69059.895779 (F 69059.89578). All
+  within the allowance `4 pi 10 s 1e-5 / cos(half) + 1e-5` (rails within the zone). Prove: rod builds at 1.2
+  and 1.42 and refuses `blend_groove_tip` at 1.41 and 1.5; torus refuses from 1.2 (`blend_rib`, `blend_finish`):
+  row PF6332.
+- NURBS twins: the arm takes analytic faces only, so the twins stay on the blend: they refuse `blend_mitre` from
+  s 1.2 as on main and at s 0.3 keep main's answer (rod 25105.182835, torus 69059.671550: 0.228 and 0.224
+  more removed than F). Recorded as `twin scx PF6337 ... right=analytic` on each twin point (row PF6337, L).
+- Tests: scx-blend `groove_on_host.rs` `a_slit_torus_has_both_rims_chamfered_at_option_f` (torus s 0.3 in Prove, 1.2
+  and 1.5 in Sample; Full sound; volume within the derived allowance of F); scx-lab `groove_hosts.rs`
+  `the_rim_chamfer_on_a_torus_is_option_f` and `the_torus_slit_chamfers_close_and_wrap_at_option_f`; the rod's
+  `the_rim_chamfer_on_a_rod_is_option_f` is ignored on PF1992. Lab points: `torus_chamfer`, `torus_tip_1_2` and
+  `torus_wrap` are `expect truth` (bug `pin-groove-rim-chamfer-short-of-option-f`); the rod's `cyl_*` chamfer points
+  are known on PF1992.
+- The slit cut under Prove (12-22): at s 1.2 the clip of the two chamfers stopped at faces "neither proved apart nor
+  loop-free" at x = 0. No shared boundary was being traced: the chamfer's own net was folded. The Prove rim ends in a
+  0.003 mm span, and `scx_surface::blend::spine`'s `tangent_end` put the whole move that makes a piece tangent to its
+  neighbour (1.3e-6 mm along the rim) on that span's two controls: 0.9 per mm of curvature, and a rail speed of 0.16 and
+  1.92 at the two ends where 0.879 is right. The move now fades over whole spans, as far as the derivative's share of
+  it stays within the point's. Our own step: the pin's `create_smooth_edge_sequence` only rescales and appends. A slit
+  cut under Prove and chamfered in Sample now builds as one cut in Sample does, to 1.1e-4 in volume, at twelve of
+  thirteen sizes from 0.1 to 2; at 1.41, just under s* 1.412942, it still refuses (the closing groove's cut does not
+  finish).
+- Cost (release; build wall s from `scx-lab-pin --timing`, best of 3; scx-lab whole run instructions:u
+  best of 3, cpu_atom + cpu_core, main 34cefa5645 vs branch):
+
+  | case | mode | scx build | pin build | whole run main -> branch |
+  | rod zA 8 half 45 s 0.3 | sample | 0.781 | 0.067 | 3.84G -> 19.54G |
+  | torus same | sample | 4.748 | 0.203 | 22.05G -> 93.03G |
+  | rod zA 6.15 half 5 s 1.2 | sample | 0.475 | 0.472 | 1.13G (refused) -> 24.09G |
+  | rod s 1.5 | sample | 0.546 | 0.698 | 1.22G (refused) -> 23.15G |
+  | torus s 1.2 | sample | 1.281 | 1.249 | 8.86G (refused) -> 61.03G |
+  | torus s 1.5 | sample | 1.120 | 1.009 | 8.80G (refused) -> 112.56G |
+  | rod s 0.3 | prove | 2.159 | 0.079 | 7.63G -> 43.67G |
+  | torus s 0.3 | prove | 3.129 | 0.242 | 15.25G -> 85.98G |
+  | rod s 1.2 | prove | 1.477 | 2.201 | 11.77G (refused) -> 48.39G |
+  | torus s 1.2 | prove | 0.270 (refuses) | 1.408 | 20.99G -> 7.61G (both refuse) |
+
+  The groove alone costs the same on both (rod 0.05G, torus 6.5G Sample). At the wrapping sizes scx is at the
+  pin; at s 0.3 the op is 12x (rod) and 23x (torus) the pin, and the whole run 4.2x to 5.7x main (main's
+  answer there was 0.228 off F): two whole-rim chamfers and eight Booleans for what the blend did in one pass.
+- Prove on the torus (12-22): s 0.3 builds option F; s 1.2 and 1.5 (zA 6.15, half 5) refuse inside a wall's
+  whole-rim chamfer (a rib ends at no rail's end; an edge ends 0.13 off its vertex), where Sample builds both. Main
+  refuses both in both modes (`blend_mitre`). Row PF6332 owns it, with the ignored
+  `a_slit_torus_is_chamfered_at_option_f_under_prove`; the passing torus test asserts 1.2 and 1.5 in Sample.
+- Tilted slits are the blend's: `host::mirrors` takes only a bisector that mirrors the host (test
+  `a_tilted_slit_is_not_option_f`; off it the trim leaves a step, t2 zzQK).
+- `torus_tilt_chamfer`'s truth (12-22): 69058.922889, the bevels trimmed on their own meeting
+  (`chamfer_wrap/exposed.py`). Checked another way: the bisector sweep's 69058.92194 plus the two slivers by the tips where
+  a wall's cut is not yet over the other's bevel, 0.000948 by counting points against each one's own rim station
+  (zero at no tilt). scx and the pin both remove 0.243 too much: owned by PF1992. The two
+  points stay `expect match` (the points file's `known` is for an answer the pin does not share); PF1992 makes them truths.
+- Review 1222dF's corrections (12-22):
+  - The spine's move is bounded on the control points as moved, not on the fading cubic: a rational piece's control
+    next to the joint goes `w_k / w_nb` times further than the cubic says (weights 1, 0.1, 0.01, 0.001 turned 1e-5: 1e-5
+    against 1e-6), so a move past the joint's gap could pass. Any control's move over the gap, or not finite, now
+    leaves the piece as it was. Test `a_rational_piece_is_not_moved_past_its_gap_by_its_weights`.
+  - A torus bevel that ran on round is warned (`ChamferRanRound`, D95) as the sphere's is, read from the part as cut:
+    its rail on the torus ends nowhere. The entity is that rail's edge, the point its nearest to the bisector.
+    Test `the_torus_slits_run_round_is_warned_where_each_rail_closes`.
+  - `mirrors` bounds how far the mirrored host stands from the host over the torus's whole surface (a rod's within
+    the part's reach): twice the centre's distance from the plane, plus the axis's turn times the reach, within one
+    zone. The cosine test it replaces took a plane 1e-5 rad off square, whose image stands 7e-4 off.
+  - `rim_loop` takes the one loop with an edge on the host passing the groove rim's middle within both edges'
+    accuracies (certified nearest point), where it took the first edge whose box held it; none or two refuse
+    (`GrooveTipError::RimLoop`).
+  - `groove_tip_in_sphere`'s `cut plane` box turns about the apex with `tilt` (its corner stood still, and the face
+    missed the apex by 1.364 at half 45, tilt 15). Unchamfered it is pi R^2 (40 + zA tan(half) / cos(tilt)) with one
+    whole ellipse for a rim: test `the_rod_cut_by_the_tilted_plane_is_its_closed_form`.
+- PF6341 (12-22, open): building F as the union over both walls of `(C_w ∩ K_w) ∪ (P ∩ H_w ∩ K_w)`, to drop the
+  Boolean of two bodies sharing every face but the chamfer, was tried and dropped: at s 0.3 the volume and area are the
+  same to 1e-9, but the torus face is split and made anew (20 edges against 19) where this route keeps it. In a
+  Sample profile at s 0.3 the Booleans' face-face stage is 74% of the run.
+- sampled: none new (the whole-rim chamfers' owed records carry through). retries: none (the arm is chosen
+  from the host's kind; a whole-rim chamfer's refusal is returned as is). slow-downs: above (row PF6341).
+  splits: none new (one law, two constructions by host kind). forgone: none.
