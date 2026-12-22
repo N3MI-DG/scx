@@ -605,6 +605,8 @@ fn planar(
             return Ok(None);
         };
         readies.push(Ready {
+            // the members' nets have taken their stations already
+            on_plane: [None, None],
             ends: r.ends.clone(),
             caps: [None, None],
             crossed: r.crossed,
@@ -699,6 +701,8 @@ fn mapped(ready: &Ready, flip: bool, map: impl Fn(f64) -> Option<f64>) -> Option
     }
     Some((
         Ready {
+            // the members' nets have taken their stations already
+            on_plane: [None, None],
             ends,
             caps,
             crossed,

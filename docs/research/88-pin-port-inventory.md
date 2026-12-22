@@ -143906,3 +143906,26 @@ Retries: none.
   edge has two partners. `N` lines of three flat sheets each, stitched in one call (instructions, the call alone; main joins
   none of them): 1 line, main 0.37M, here 0.43M; 400 lines, 220M and 241M; 1,600 lines, 939M and 1,032M. It grows with the
   lines: a group lists its own pairs, and is not looked for among all pairs (1,554M at 1,600 lines so).
+
+## PF6439 as built (2026-12-22): a sampled net holds its rails' stations on a cap's plane
+
+- **Cases.** One edge of a square-to-circle loft's rim chamfered, ending at smooth vertices:
+  `pt-9e4f424c58ab9c8a#0`, `13682-chamfer-one-arc-of-a-square-to-circle-loft-rim-d1#0` (`blend_loop`) and
+  `pt-da588ecde74236e9#0` (`geom_rib_needs_general`). Prove and the pin build them, Sample refused them.
+- **Cause.** The two rails cross the cap's plane at different stations, so the net's own ends are not both rails'. The
+  cap's corner is made at the rail's point of the net, and between knots a sampled row stands off the rail by up to
+  its allowance, along the rail too: 6.2e-6 (pt-9e4f), 1.5e-5 (13682) and 2.4e-5 (pt-da588) off the plane.
+- **Fix.** `geom::cap_stations`: a sampled run's net takes an exact row where each rail crosses its cap's plane, as it
+  already does at a turn and at a tangent end (`Run::stations`, PF2811, PF5616). The pin finds such an End's rail ends
+  on its plane once the surface is made (`c2_trace_to_edge_ends`, #2500).
+- **Not held**, decided from the geometry before the net is made: the two crossings where the net has one row for both
+  (`Blend::is_one_station`: a second would be a node of its rail's pcurve beside that row and no row of its own), and
+  an end with a valley before a crossing (the valley's capping makes the corners). There the corner still stands
+  off the plane by the sampled allowance, under `Owed::SampledTrace` as before.
+- Tests: `a_loft_rims_chamfer_ends_on_its_caps_under_sample`: both modes at the pin's recorded volume (1e-8, and 1e-4
+  for 13682, whose setback the pin holds along the edge: PF5758), Sample at Prove's within 1e-8, 9 faces, contract kept.
+  The three gaps leave `proofs::SAMPLE_KNOWN`.
+- Costs (op only, instructions:u, release, one core; the pin, Sample, Prove): pt-9e4f 4.29 G, 0.50 G, 3.24 G; pt-da588 9.16 G,
+  0.46 G, 2.89 G; 13682 15.41 G, 0.49 G, 2.91 G. slow-downs: a sampled net has up to two more rows at such an end. Main
+  refuses the three under Sample; other sampled rounds were not measured against main. Prove's nets take no such row.
+- sampled: no new site; the run's `SampledTrace` as before. retries: none.
