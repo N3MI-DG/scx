@@ -536,6 +536,19 @@ impl Extent3d {
         .length()
     }
 
+    /// (not upstream) The distance from `p` to the nearest point of the box: 0 in it or on its
+    /// sides. NaN for a point with a NaN coordinate.
+    #[must_use]
+    pub fn min_distance_to_point(&self, p: Point3) -> f64 {
+        let out = |lo: f64, hi: f64, x: f64| x - x.clamp(lo, hi);
+        Vec3::new(
+            out(self.min.x, self.max.x, p.x),
+            out(self.min.y, self.max.y, p.y),
+            out(self.min.z, self.max.z, p.z),
+        )
+        .length()
+    }
+
     /// (not upstream) How far the box reaches from `origin` along `direction`, `[low, high]`:
     /// the least and the greatest [`Vec3::distance_along`] of its points, as many lengths as
     /// `direction` is long. Those are corners; on each axis the bound farther along `direction`

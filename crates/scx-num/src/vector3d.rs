@@ -755,6 +755,16 @@ impl Vec3 {
         ))
     }
 
+    /// A direction square to this one, the app's rule for a cross axis nobody chose (not
+    /// upstream): square to X too, or to Y where this points within about 26 degrees of X
+    /// (`|x| >= 0.9`, read on the vector as it is, so give it unit). Z for a vector with no
+    /// direction. A saved design's axes follow from this rule, so it does not change.
+    #[must_use]
+    pub fn any_perp(self) -> UnitVec3 {
+        let across = if self.x.abs() < 0.9 { Self::X } else { Self::Y };
+        self.cross(across).normalized().unwrap_or(UnitVec3::Z)
+    }
+
     /// The cosine between two directions, each longer than `min_length` (the pin's,
     /// #21872). `None` for a length not finite or not above `min_length`, or a `min_length`
     /// negative or not finite.

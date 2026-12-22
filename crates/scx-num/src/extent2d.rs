@@ -313,6 +313,34 @@ impl Extent2d {
         Self::from_intervals(self.y_interval(), self.x_interval())
     }
 
+    /// The box of `size` centred on `centre`, shrunk evenly (never grown) until it fits inside
+    /// `limit`, as a picture is placed on a sheet (not upstream). `None` unless `centre` is
+    /// finite and `size`, `limit` and the box are finite and above zero on both axes.
+    #[must_use]
+    pub fn centred_within(centre: Point2, size: Vec2, limit: Vec2) -> Option<Self> {
+        let positive = |v: Vec2| v.is_finite() && v.x > 0.0 && v.y > 0.0;
+        if !(centre.is_finite() && positive(size) && positive(limit)) {
+            return None;
+        }
+        let fit = (limit.x / size.x).min(limit.y / size.y).min(1.0);
+        let half = size * (fit * 0.5);
+        if !positive(half) {
+            return None;
+        }
+        Self::from_corners(centre - half, centre + half)
+    }
+
+    /// Where `p` sits in the box: `(0, 0)` at its least corner, `(1, 1)` at its greatest, and
+    /// past them outside it (not upstream; [`Extent2d::inversion`] refuses a point outside).
+    /// A side is taken as at least `least` long, so a flat box still divides.
+    #[must_use]
+    pub fn relative(&self, p: Point2, least: f64) -> Point2 {
+        Point2::new(
+            (p.x - self.min.x) / self.x_length().max(least),
+            (p.y - self.min.y) / self.y_length().max(least),
+        )
+    }
+
     /// Every end moved outward by `d` (`ExpandAbsolute(double)` with `d >= 0`), `None` when
     /// an end would not be finite. A `d` below zero or NaN leaves the extent: shrinking is
     /// [`Extent2d::shrunk`].

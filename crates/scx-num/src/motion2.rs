@@ -8,7 +8,7 @@
 //! is only the map of points and vectors and the rule for an arc's angles.
 
 use crate::fmath;
-use crate::vector2d::{Point2, Vec2};
+use crate::vector2d::{Point2, UnitVec2, Vec2};
 
 /// A rigid motion of the plane: a turn about the origin, then a shift. It never reflects, so a
 /// panel keeps its handedness and an arc its sense of turning. Finite by construction: every
@@ -37,6 +37,17 @@ impl Rigid2 {
         }
         let (sin, cos) = fmath::sin_cos(angle);
         Some(Self { cos, sin, shift })
+    }
+
+    /// The turn that takes the x axis to `dir`, whose components are its cosine and sine as they
+    /// are, then the shift `shift`. `None` where the shift is not finite.
+    #[must_use]
+    pub fn along(dir: UnitVec2, shift: Vec2) -> Option<Self> {
+        shift.is_finite().then_some(Self {
+            cos: dir.x,
+            sin: dir.y,
+            shift,
+        })
     }
 
     /// The motion that puts the point `from` on `to` and turns the direction `from_dir` to
@@ -188,6 +199,20 @@ impl Similarity2 {
         (self.vector(p.to_vec()) + self.shift).to_point()
     }
 
+    /// The point that [`Similarity2::point`] takes to `p`: moved back, turned back, scaled back
+    /// and mirrored back. Not finite where a scale near the ends of `f64`'s range has a square
+    /// that is not a normal number.
+    #[must_use]
+    pub fn preimage(&self, p: Point2) -> Point2 {
+        let d = p.to_vec() - self.shift;
+        let inverse = 1.0 / (self.cos * self.cos + self.sin * self.sin);
+        let y = (self.cos * d.y - self.sin * d.x) * inverse;
+        Point2::new(
+            (self.cos * d.x + self.sin * d.y) * inverse,
+            if self.mirrored { -y } else { y },
+        )
+    }
+
     /// The angle of the image of the direction at angle `a` (radians from X): `angle - a`
     /// under a mirror, `angle + a` otherwise. An arc's start maps by it; its sweep is
     /// reversed under a mirror ([`Similarity2::sweep`]).
@@ -295,5 +320,34 @@ mod tests {
         assert_eq!(s.point(p), m.point(p));
         assert_eq!(s.scale(), 1.0);
         assert!(!s.mirrored());
+    }
+
+    /// The preimage undoes the similarity at every scale, turn and mirror, far points included.
+    #[test]
+    fn a_similarity_preimage_gives_each_point_back() {
+        let shift = Vec2::new(185.0, -143.5);
+        for (scale, angle) in [(0.5, 0.0), (2.0, 1.0), (1e-3, -2.5), (1e3, PI)] {
+            for mirrored in [false, true] {
+                let m = Similarity2::new(scale, angle, mirrored, shift).unwrap();
+                for q in [
+                    Point2::ORIGIN,
+                    Point2::new(-40.0, 10.0),
+                    Point2::new(1e6, -3.0),
+                ] {
+                    let back = m.preimage(m.point(q));
+                    let size = q.to_vec().length().max(1.0);
+                    assert!(back.distance(q) <= 1e-9 * size, "{m:?}: {q:?} -> {back:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_motion_along_a_direction_turns_x_onto_it() {
+        let (_, dir) = Vec2::new(3.0, 4.0).length_and_unit().unwrap();
+        let m = Rigid2::along(dir, Vec2::new(1.25, -3.5)).unwrap();
+        assert_eq!(m.vector(Vec2::X), *dir);
+        assert_eq!(m.shift(), Vec2::new(1.25, -3.5));
+        assert!(Rigid2::along(dir, Vec2::new(f64::NAN, 0.0)).is_none());
     }
 }

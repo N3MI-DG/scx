@@ -141815,3 +141815,24 @@ or new external dependency; determinism by plain f64 and `fmath`.
   absolute error of an ulp of 1); these do not. Elsewhere the last bits move.
 - tests: `open_conic`'s `inverse_hyperbolics_are_accurate_and_odd` goes with the copies it tested; scx-num
   `fmath.rs` and `fmath_worst.rs` hold the functions to correct rounding.
+
+## PF5073 as built (12-22), third part: motions, boxes, directions and lines on paper
+
+SolidCraft's `cad_geom` vocabulary (107 slice S7, pin 54472e42f5), the part with no scx counterpart:
+
+- `Affine::turned_about_line` (whether two placements differ by a turn about a line) and
+  `Affine::eased_towards` (the pose part of the way of an eased move), in `scx_num::motion3`.
+- `Similarity2::preimage` (with its mirror), `Rigid2::along`, `Extent2d::{centred_within, relative}`,
+  `Extent3d::min_distance_to_point`, `Vec2::length_and_unit`, `Vec3::any_perp`.
+- `scx_algo::geom::paper_line`: `nearest_on_polylines`, `polyline_outside_rect`, `span_through`,
+  `reach_from_middle`, `reading_way`, `end_directions`, `off_unrolled_chord`.
+
+Not carried, because scx answers it already: `arc_reach_along` and `reach_along`, which rebuild an arc from
+its ends and middle and sample every other edge, are `Curve::ends_along` on the edge's own curve;
+`directions_parallel` compared cosines, which cannot tell angles below about 1e-8 apart, and is
+`Vec3::is_parallel_to`; the boxes are `Extent2d` and `Extent3d`, whose empty box is no box; `Rigid3` is
+`scx_sheetmetal`'s. `Aabb3::{may_penetrate, inflated_outward}` go with PF5754, their only use.
+
+- same: the pin's own expected values, in its tests ported here. Unit directions are correctly rounded, so
+  a last bit can differ from the pin's quotient.
+- tests: `scx-num` `motion2`, `motion3`, `tests/app_vocabulary.rs`; `scx-algo` `paper_line`.
