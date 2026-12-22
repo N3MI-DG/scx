@@ -233,7 +233,7 @@ fn held_feet(g: Groove, phi: f64, r: f64, y: f64) -> [Point3; 2] {
     let mut q = p;
     for _ in 0..2000 {
         let half = q + ahead(q) * (0.5 * h);
-        q = q + ahead(half) * h;
+        q += ahead(half) * h;
     }
     [p + down * r, q]
 }
