@@ -14,7 +14,7 @@
     clippy::indexing_slicing
 )]
 
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document};
 use scx_check::Contacts;
@@ -128,17 +128,27 @@ fn volume(body: &Brep) -> f64 {
 /// one clean solid of the closed form's volume that names and records nothing lost.
 fn wrong(p: Rod, q: Rod, op: BooleanOp) -> Option<String> {
     let doc = Document::default();
-    let (a, b) = (p.body(doc), q.body(doc));
     let common = (p.z + p.h).min(q.z + q.h) - p.z.max(q.z);
     let lens = shared_area(p, q) * common;
+    off_by(
+        [(&p.body(doc), p.volume()), (&q.body(doc), q.volume())],
+        lens,
+        op,
+    )
+}
+
+/// What is wrong with the operation on the two bodies, each with its volume, that share `lens`
+/// ([`wrong`]).
+fn off_by([(a, va), (b, vb)]: [(&Brep, f64); 2], lens: f64, op: BooleanOp) -> Option<String> {
+    let doc = Document::default();
     let (want, tol) = match op {
-        BooleanOp::Union => (p.volume() + q.volume() - lens, 1e-8),
-        BooleanOp::Subtract => (p.volume() - lens, 1e-8),
+        BooleanOp::Union => (va + vb - lens, 1e-8),
+        BooleanOp::Subtract => (va - lens, 1e-8),
         BooleanOp::Intersect => (lens, lens * 1e-7),
     };
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let done = match boolean(&a, &b, op, &mut cx) {
+    let done = match boolean(a, b, op, &mut cx) {
         Ok(done) => done,
         Err(e) => return Some(format!("{e:?}").chars().take(160).collect()),
     };
@@ -378,4 +388,55 @@ fn the_lens_keeps_its_two_flat_ends() {
             }
         }
     }
+}
+
+/// The first rod's top cut in two faces by the chord through one corner of the lens, square to the
+/// line of centres' plane: the smaller face touches the lens at that corner alone, though its rim and
+/// the other rod's cap's both run through it, and the larger holds the whole lens's end.
+#[test]
+fn a_cap_split_at_a_corner_of_the_lens_changes_nothing() {
+    let doc = Document::default();
+    let mut bad = Vec::new();
+    for depth in [1e-5, 1.2e-5] {
+        for turns in [[1.0, 1.0], [0.0, 1.0], [1e-3, -5e-4]] {
+            let (p, q) = rods(depth, [5.0; 2], turns, [-30.0; 2], [60.0; 2]);
+            let half = (q.x - p.x) / 2.0;
+            let chord = Frame::new(
+                Point3::new(p.x, ((p.r - half) * (p.r + half)).sqrt(), 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap();
+            let chord = Surface::Plane(Plane::new(chord));
+            let (whole, b) = (p.body(doc), q.body(doc));
+            let top = whole
+                .faces()
+                .find(|f| {
+                    f.uses().all(|u| {
+                        u.edge()
+                            .ends()
+                            .iter()
+                            .all(|&v| whole.vertex(v).unwrap().point().z > 0.0)
+                    })
+                })
+                .unwrap()
+                .id();
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let a = split_faces(&whole, &[top], &[Tool::Surface(&chord)], &mut cx)
+                .unwrap()
+                .body;
+            assert_eq!(a.faces().count(), whole.faces().count() + 1);
+            let lens = shared_area(p, q) * p.h;
+            let (a, b) = ((&a, p.volume()), (&b, q.volume()));
+            for op in [BooleanOp::Union, BooleanOp::Intersect, BooleanOp::Subtract] {
+                for (order, two) in [("ab", [a, b]), ("ba", [b, a])] {
+                    if let Some(why) = off_by(two, lens, op) {
+                        bad.push(format!("{depth:e} {turns:?} {op:?} {order}: {why}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} wrong:\n{}", bad.len(), bad.join("\n"));
 }
