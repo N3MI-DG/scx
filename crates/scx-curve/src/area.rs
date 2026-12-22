@@ -25,7 +25,14 @@
 //!   insertions carry `γ_(12 (I + 1))` of `2 M` (the pin's count, after its
 //!   `nurbs::crv_deviation`): with `e` their sum each control point is within `2 e` of its
 //!   exact place. The points enter the sum as intervals that wide, the sum in intervals.
-//! - **NURBS, rational:** no part (the pin's `None`): the integrand is no polynomial.
+//! - **NURBS, rational** (the pin gave no part): with `P = w (C - O)` the homogeneous points
+//!   of a piece, `(C - O) × C' = P × P' / w²`. About `m`, the middle of the piece's weights,
+//!   `w = m (1 + d)` with `|d| <= r < 1`, and
+//!   `1 / w² = m^-2 (Σ_(k <= K) (-1)^k (k + 1) d^k + R)`,
+//!   `|R| <= r^(K+1) ((K + 2) - (K + 1) r) / (1 - r)²`. Each `P × P' d^k` is a polynomial, whose
+//!   integral is the mean of its Bernstein coefficients; `R` is bounded with those of
+//!   `P × P'`. A piece is halved until `R` is below a double's rounding (halving halves `r` or
+//!   better), at most [`HALVINGS`] times, and what is left of `R` is in the bound.
 
 use std::sync::Arc;
 
@@ -38,6 +45,13 @@ use scx_nurbs::NurbsCurve;
 use scx_nurbs::bezier::{bezier_spans, binomial};
 
 use crate::Curve;
+
+/// The most terms past the first of a rational piece's series (module docs): fewer where the
+/// binomials of the products' degree pass the table.
+const TERMS: usize = 8;
+/// The most times a rational piece is halved (module docs). It ends the refinement and decides
+/// nothing: the rest of the series stays in the part's rounding.
+const HALVINGS: usize = 10;
 
 /// A curve's part of a closed boundary's area vector ([`Curve::area_part`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -69,9 +83,9 @@ fn lift(v: Vec3) -> Vec3<Ivl> {
 
 impl Curve {
     /// The curve's part of a closed boundary's area vector about `about` over `over`: the
-    /// integral `∫ (C(t) - O) × C'(t) dt` (module docs). `None` for a rational NURBS curve, an
-    /// extent past a NURBS curve's domain or one the cut refuses, a degree past the binomial
-    /// table, and numbers not finite: the part is then not bounded.
+    /// integral `∫ (C(t) - O) × C'(t) dt` (module docs). `None` for an extent past a NURBS
+    /// curve's domain or one the cut refuses, a degree past the binomial table, and numbers not
+    /// finite: the part is then not bounded.
     #[must_use]
     pub fn area_part(&self, about: Point3, over: Extent1d) -> Option<AreaPart> {
         let (t0, t1) = (over.min(), over.max());
@@ -134,7 +148,7 @@ impl Curve {
                 let ends = |t: Ivl| p.point_over(t);
                 conic(p.frame(), about, (t0, t1), &ends, k).with_length(self, over)?
             }
-            Self::Nurbs(n) => polynomial(n, about, over)?,
+            Self::Nurbs(n) => spline(n, about, over)?,
         };
         let finite = part.twice_area.length().is_finite()
             && part.rounding.is_finite()
@@ -179,11 +193,8 @@ impl AreaPart {
     }
 }
 
-/// The pin's sum for a non-rational NURBS curve (module docs).
-fn polynomial(n: &Arc<NurbsCurve<3>>, about: Point3, over: Extent1d) -> Option<AreaPart> {
-    if n.is_rational() {
-        return None;
-    }
+/// A NURBS curve's part: the sum over its Bezier pieces (module docs).
+fn spline(n: &Arc<NurbsCurve<3>>, about: Point3, over: Extent1d) -> Option<AreaPart> {
     let degree = n.degree();
     if degree == 0 {
         return None;
@@ -194,7 +205,11 @@ fn polynomial(n: &Arc<NurbsCurve<3>>, about: Point3, over: Extent1d) -> Option<A
         .map(|p| [p[0] - about.x, p[1] - about.y, p[2] - about.z])
         .collect();
     let largest = moved.iter().flatten().fold(0.0_f64, |m, &c| m.max(c.abs()));
-    let moved = Arc::new(NurbsCurve::new(n.knot_vector().clone(), moved, None).ok()?);
+    let weights = n.weights().map(<[f64]>::to_vec);
+    let heaviest = n
+        .weights()
+        .map(|w| w.iter().fold(0.0_f64, |m, &c| m.max(c)));
+    let moved = Arc::new(NurbsCurve::new(n.knot_vector().clone(), moved, weights).ok()?);
     let Curve::Nurbs(cut) = Curve::Nurbs(Arc::clone(&moved)).restrict(over).ok()? else {
         return None;
     };
@@ -215,32 +230,49 @@ fn polynomial(n: &Arc<NurbsCurve<3>>, about: Point3, over: Extent1d) -> Option<A
     let inserted = joined
         .saturating_sub(cut.knots().len())
         .saturating_add(at_ends);
-    let e =
-        gamma(1) * largest + gamma(inserted.saturating_add(1).saturating_mul(12)) * 2.0 * largest;
-    let wide = |p: [f64; 3]| {
-        let w = |x: f64| Ivl::checked(x - 2.0 * e, x + 2.0 * e);
-        Vec3::new(w(p[0]), w(p[1]), w(p[2]))
-    };
+    let cuts = 2.0 * gamma(inserted.saturating_add(1).saturating_mul(12));
+    let within = |x: f64, e: f64| Ivl::checked(x - 2.0 * e, x + 2.0 * e);
     let mut sum = Vec3::splat(Ivl::from(0.0));
     let mut length = 0.0_f64;
     for piece in &pieces {
         if piece.len() != degree + 1 {
             return None;
         }
-        let q: Vec<Vec3<Ivl>> = piece.iter().map(|(p, _)| wide(*p)).collect();
+        if let Some(heaviest) = heaviest {
+            // The homogeneous points: the move, the product with the weight (and, where the cut
+            // divided by it, the product again), then the insertions, on points no larger than
+            // `largest * heaviest`; the weights take the insertions only.
+            let (ep, ew) = (
+                (gamma(5) + cuts) * largest * heaviest,
+                (gamma(4) + cuts) * heaviest,
+            );
+            let p: Vec<Vec3<Ivl>> = piece
+                .iter()
+                .map(|(p, _)| Vec3::new(within(p[0], ep), within(p[1], ep), within(p[2], ep)))
+                .collect();
+            let w: Vec<Ivl> = piece.iter().map(|&(_, w)| within(w, ew)).collect();
+            if w.iter().any(|w| !w.is_positive()) {
+                return None;
+            }
+            // The control polygon, no shorter than the curve (its weights are positive).
+            let at: Vec<Vec3<Ivl>> = p.iter().zip(&w).map(|(p, &w)| p.map(|c| c / w)).collect();
+            for (&a, &b) in at.iter().zip(at.iter().skip(1)) {
+                let d = b - a;
+                length += Vec3::new(d.x.mag(), d.y.mag(), d.z.mag()).length();
+            }
+            sum = sum + rational(&p, &w, 0)?;
+            continue;
+        }
+        let e = gamma(1) * largest + cuts * largest;
+        let q: Vec<Vec3<Ivl>> = piece
+            .iter()
+            .map(|(p, _)| Vec3::new(within(p[0], e), within(p[1], e), within(p[2], e)))
+            .collect();
         for (a, b) in piece.iter().zip(piece.iter().skip(1)) {
             let d = Vec3::from(b.0) - Vec3::from(a.0);
             length += d.length() + 4.0 * e * 3.0_f64.sqrt();
         }
-        for (i, qi) in q.iter().enumerate() {
-            for (k, (qk, qk1)) in q.iter().zip(q.iter().skip(1)).enumerate() {
-                let c = Ivl::from(0.5)
-                    * Ivl::from(binomial(degree, i)?)
-                    * Ivl::from(binomial(degree - 1, k)?)
-                    / Ivl::from(binomial(2 * degree - 1, i + k)?);
-                sum = sum + qi.cross(*qk1 - *qk) * c;
-            }
-        }
+        sum = sum + mean(&swept(&q)?);
     }
     let (twice_area, rounding) = settled(sum);
     Some(AreaPart {
@@ -248,6 +280,107 @@ fn polynomial(n: &Arc<NurbsCurve<3>>, about: Point3, over: Extent1d) -> Option<A
         rounding,
         length: length * (1.0 + gamma(pieces.len().saturating_mul(degree).saturating_add(4))),
     })
+}
+
+/// The Bernstein coefficients of `P × P'` on `[0, 1]`, of degree `2 n - 1`, for the Bezier
+/// piece `P` with the control points `p`, `n + 1` of them.
+fn swept(p: &[Vec3<Ivl>]) -> Option<Vec<Vec3<Ivl>>> {
+    let n = p.len().checked_sub(1).filter(|&n| n > 0)?;
+    let mut out = vec![Vec3::splat(Ivl::from(0.0)); 2 * n];
+    for (i, pi) in p.iter().enumerate() {
+        for (k, (pk, pk1)) in p.iter().zip(p.iter().skip(1)).enumerate() {
+            let c =
+                Ivl::from(n as f64) * Ivl::from(binomial(n, i)?) * Ivl::from(binomial(n - 1, k)?)
+                    / Ivl::from(binomial(2 * n - 1, i + k)?);
+            let slot = out.get_mut(i + k)?;
+            *slot = *slot + pi.cross(*pk1 - *pk) * c;
+        }
+    }
+    Some(out)
+}
+
+/// The Bernstein coefficients of the product of two polynomials given by theirs.
+fn product(a: &[Vec3<Ivl>], b: &[Ivl]) -> Option<Vec<Vec3<Ivl>>> {
+    let (p, q) = (a.len().checked_sub(1)?, b.len().checked_sub(1)?);
+    let mut out = vec![Vec3::splat(Ivl::from(0.0)); p + q + 1];
+    for (i, &ai) in a.iter().enumerate() {
+        for (j, &bj) in b.iter().enumerate() {
+            let c = Ivl::from(binomial(p, i)?) * Ivl::from(binomial(q, j)?)
+                / Ivl::from(binomial(p + q, i + j)?);
+            let slot = out.get_mut(i + j)?;
+            *slot = *slot + ai * (bj * c);
+        }
+    }
+    Some(out)
+}
+
+/// The integral over `[0, 1]` of the polynomial with these Bernstein coefficients: their mean.
+fn mean(c: &[Vec3<Ivl>]) -> Vec3<Ivl> {
+    let sum = c.iter().fold(Vec3::splat(Ivl::from(0.0)), |s, &x| s + x);
+    sum * (Ivl::from(1.0) / Ivl::from(c.len() as f64))
+}
+
+/// `∫ P × P' / w² dt` over a rational Bezier piece (module docs), `p` its homogeneous control
+/// points and `w` its weights, all above zero.
+fn rational(p: &[Vec3<Ivl>], w: &[Ivl], halved: usize) -> Option<Vec3<Ivl>> {
+    let n = p.len().checked_sub(1).filter(|&n| n > 0)?;
+    let all = w.iter().copied().reduce(Ivl::hull)?;
+    let m = Ivl::from(all.mid());
+    let off: Vec<Ivl> = w.iter().map(|&w| w / m - Ivl::from(1.0)).collect();
+    let r = off.iter().fold(0.0_f64, |r, d| r.max(d.mag()));
+    let fits = |k: usize| {
+        let degree = 2 * n - 1 + k * n;
+        binomial(degree, degree / 2).is_some()
+    };
+    let terms = (0..=TERMS).rev().find(|&k| fits(k))?;
+    // The rest of the series, `R`.
+    let rest = if r < 1.0 {
+        let (k, r) = (terms as f64, Ivl::from(r));
+        let mut power = r;
+        for _ in 0..terms {
+            power = power * r;
+        }
+        let gap = Ivl::from(1.0) - r;
+        (power * (Ivl::from(k + 2.0) - Ivl::from(k + 1.0) * r) / (gap * gap)).hi
+    } else {
+        f64::INFINITY
+    };
+    if rest > f64::EPSILON && halved < HALVINGS {
+        let half = |a: Ivl, b: Ivl| (a + b) * Ivl::from(0.5);
+        let ([p0, p1], [w0, w1]) = (halves(p, |a, b| (a + b) * Ivl::from(0.5)), halves(w, half));
+        return Some(rational(&p0, &w0, halved + 1)? + rational(&p1, &w1, halved + 1)?);
+    }
+    if !rest.is_finite() {
+        return None;
+    }
+    let mut term = swept(p)?;
+    let most = term.iter().fold(Vec3::splat(0.0_f64), |m, c| {
+        Vec3::new(m.x.max(c.x.mag()), m.y.max(c.y.mag()), m.z.max(c.z.mag()))
+    });
+    let mut sum = mean(&term) + most.map(|c| Ivl::checked(-c, c) * Ivl::from(rest));
+    for k in 1..=terms {
+        term = product(&term, &off)?;
+        let sign = if k % 2 == 0 { 1.0 } else { -1.0 };
+        sum = sum + mean(&term) * Ivl::from(sign * (k + 1) as f64);
+    }
+    Some(sum * (Ivl::from(1.0) / (m * m)))
+}
+
+/// A Bezier piece's control points cut at its middle, `half` the middle of two points.
+fn halves<T: Copy>(points: &[T], half: impl Fn(T, T) -> T) -> [Vec<T>; 2] {
+    let mut row = points.to_vec();
+    let (mut left, mut right) = (Vec::new(), Vec::new());
+    while let (Some(&a), Some(&b)) = (row.first(), row.last()) {
+        left.push(a);
+        right.push(b);
+        row = row
+            .iter()
+            .zip(row.iter().skip(1))
+            .map(|(&a, &b)| half(a, b))
+            .collect();
+    }
+    right.reverse();
+    [left, right]
 }
 
 #[cfg(test)]
@@ -354,7 +487,7 @@ mod tests {
             (part.twice_area - Vec3::new(0.0, 0.0, -2.0)).length() <= 1.0e-14,
             "{part:?}"
         );
-        // a rational curve has no part
+        // a rational quarter of the unit circle about its centre: pi / 2
         let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
         let rational = Curve::Nurbs(Arc::new(
             NurbsCurve::new(
@@ -364,10 +497,58 @@ mod tests {
             )
             .unwrap(),
         ));
+        let whole = Extent1d::new(0.0, 1.0).unwrap();
+        let part = rational
+            .area_part(Point3::new(0.0, 0.0, 0.0), whole)
+            .unwrap();
+        let quarter = Vec3::new(0.0, 0.0, core::f64::consts::FRAC_PI_2);
         assert!(
-            rational
-                .area_part(Point3::new(0.0, 0.0, 0.0), Extent1d::new(0.0, 1.0).unwrap())
-                .is_none()
+            (part.twice_area - quarter).length() <= part.rounding + 1.0e-16
+                && part.rounding <= 1.0e-11,
+            "{part:?}"
         );
+        assert!(part.length >= core::f64::consts::FRAC_PI_2 && part.length <= 2.0 + 1.0e-12);
+        // its two cuts' parts sum to it
+        let cut = |a: f64, b: f64| {
+            rational
+                .area_part(Point3::ORIGIN, Extent1d::new(a, b).unwrap())
+                .unwrap()
+        };
+        let (a, b) = (cut(0.0, 0.3), cut(0.3, 1.0));
+        assert!(
+            (a.twice_area + b.twice_area - quarter).length() <= a.rounding + b.rounding + 1.0e-16,
+            "{a:?} {b:?}"
+        );
+    }
+
+    /// A line written rational, whatever its weights, sweeps its chord's part, within a bound
+    /// that widens where the weights are far apart (the halvings run out) or the degree's
+    /// products leave the series few terms.
+    #[test]
+    fn a_rational_line_of_any_weights_sweeps_its_chord() {
+        let whole = Extent1d::new(0.0, 1.0).unwrap();
+        for (degree, heavy, most) in [
+            (1, 10.0, 1.0e-9),
+            (1, 1.0e3, 1.0e-2),
+            (3, 50.0, 1.0e-8),
+            (12, 2.0, 1.0e-4),
+        ] {
+            let mut knots = vec![0.0; degree + 1];
+            knots.extend(vec![1.0; degree + 1]);
+            let at: Vec<[f64; 3]> = (0..=degree)
+                .map(|i| [1.0, 2.0 * i as f64 / degree as f64, 0.0])
+                .collect();
+            let weights = (0..=degree)
+                .map(|i| if i % 2 == 0 { 1.0 } else { heavy })
+                .collect();
+            let k = KnotVector::new(degree, knots).unwrap();
+            let c = Curve::Nurbs(Arc::new(NurbsCurve::new(k, at, Some(weights)).unwrap()));
+            let part = c.area_part(Point3::ORIGIN, whole).unwrap();
+            assert!(
+                (part.twice_area - Vec3::new(0.0, 0.0, 2.0)).length() <= part.rounding
+                    && part.rounding <= most,
+                "{degree}: {part:?}"
+            );
+        }
     }
 }

@@ -27,10 +27,14 @@
 
 use std::sync::Arc;
 
+use scx_brep::op::Cx;
 use scx_brep::{
     Brep, EdgeId, EdgeUse, FaceId, FinishCause, LoopRecord, OrientationCause, UseGeom, VertexId,
 };
-use scx_curve::{Curve, Curve2, Line, Line2, ParamShift, length_shift, shifted_nurbs};
+use scx_curve::{
+    Curve, Curve2, CurveError, Line, Line2, Meeting, ParamShift, length_shift, shifted_nurbs,
+};
+use scx_num::budget::{Budget, Stop, Stopped};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
@@ -204,7 +208,11 @@ impl Grid<'_> {
     /// The order the entities are made in: the vertices of the sides that are points; each
     /// column's vertices by level; each column's edges along the rows by level and then across
     /// by band (an open skin's last column across after them); and the faces.
-    pub(super) fn write(&self, asm: &mut Assembly<'_>) -> Result<Cells, MakeError> {
+    pub(super) fn write(
+        &self,
+        asm: &mut Assembly<'_>,
+        cx: &mut Cx<'_>,
+    ) -> Result<Cells, MakeError> {
         let (n, bands) = (
             self.us.len().saturating_sub(1),
             self.vs.len().saturating_sub(1),
@@ -212,7 +220,10 @@ impl Grid<'_> {
         if n == 0 || bands == 0 {
             return Err(bad());
         }
-        let walls = self.walls()?;
+        let mut budget = cx.budget();
+        let walls = self.walls(&mut budget, cx.stop);
+        cx.scratch.note_charged(budget.used());
+        let walls = walls?;
         let wall = |j: usize, i: usize| walls.get(j * bands + i).ok_or(bad());
         let failed = |e| MakeError::from(LoftError::from(e));
         let mut at = |p: Option<Point3>| p.map(|p| asm.vertex(p)).transpose();
@@ -504,7 +515,7 @@ impl Grid<'_> {
     }
 
     /// The cells, column after column, each from the first band to the last.
-    fn walls(&self) -> Result<Vec<Wall>, MakeError> {
+    fn walls(&self, budget: &mut Budget, stop: &Stop) -> Result<Vec<Wall>, MakeError> {
         let mut out = Vec::new();
         for (j, u) in self.us.windows(2).enumerate() {
             for (i, v) in self.vs.windows(2).enumerate() {
@@ -563,9 +574,9 @@ impl Grid<'_> {
                         let touches = inner(j)
                             || inner(j + 1)
                             || (self.round && inner(0) && j + 2 == self.us.len());
-                        let folded = wall.flatten(&sides, zone);
-                        let no_area = matches!(folded, Err(Folded::NoArea));
-                        if folded.is_err() && (!keeps_folds || (no_area && touches)) {
+                        let folded = wall.flatten(&sides, zone, budget, stop)?;
+                        let no_area = matches!(folded, Some(Folded::NoArea));
+                        if folded.is_some() && (!keeps_folds || (no_area && touches)) {
                             return Err(refused(LoftRefusal::Folded { at: [u0, v0] }));
                         }
                     }
@@ -683,10 +694,18 @@ fn on_both(m: Point3, [(o0, n0), (o1, n1)]: [(Point3, Vec3); 2]) -> Option<Point
     q.is_finite().then_some(q)
 }
 
-/// Why a flat wall takes no plane: it has no area, or its sides cross.
+/// Why a flat wall takes no plane: it has no area (or none its bound shows), or its sides cross.
 enum Folded {
     NoArea,
     Crossed,
+}
+
+/// A side of a wall as the skin's iso-curve over its whole range, and whether the loop round
+/// the wall runs against it.
+struct Side {
+    curve: Curve,
+    over: Extent1d,
+    against: bool,
 }
 
 impl Wall {
@@ -723,8 +742,65 @@ impl Wall {
         ]
     }
 
-    /// Gives the wall its plane when it is flat within `zone`, facing the way the skin does.
-    fn flatten(&mut self, sides: &[Vec<Point3>; 4], zone: f64) -> Result<(), Folded> {
+    /// The curves of the four sides, in [`Wall::sides`]' order.
+    fn side_curves(&self) -> Result<Vec<Side>, LoftError> {
+        let dom = self.skin.domain();
+        [
+            (ParamAxis::V, dom.y_min(), false),
+            (ParamAxis::U, dom.x_max(), false),
+            (ParamAxis::V, dom.y_max(), true),
+            (ParamAxis::U, dom.x_min(), true),
+        ]
+        .into_iter()
+        .map(|(axis, at, against)| {
+            let curve = self.skin.iso(axis, at)?;
+            Ok(Side {
+                over: curve.domain(),
+                curve: Curve::Nurbs(Arc::new(curve)),
+                against,
+            })
+        })
+        .collect()
+    }
+
+    /// Twice the area the wall's sides run round, seen along `normal` (a unit vector), and a
+    /// bound on its rounding: a straight side's part is its control points' own, a curved
+    /// side's the integral along the curve ([`Curve::area_part`]), whose control polygon
+    /// bounds another area and can cancel where the curve does not (PF6572). `None` where a
+    /// part is not bounded.
+    fn twice_area(
+        &self,
+        sides: &[Vec<Point3>; 4],
+        curves: &[Side],
+        about: Point3,
+        normal: Vec3,
+    ) -> Option<(f64, f64)> {
+        let (mut twice, mut rounding) = (0.0, 0.0);
+        for ((points, straight), side) in sides.iter().zip(self.straight).zip(curves) {
+            if straight {
+                for (&p, &q) in points.iter().zip(points.iter().skip(1)) {
+                    twice += (p - about).cross(q - about).dot(normal);
+                }
+                continue;
+            }
+            let part = side.curve.area_part(about, side.over)?;
+            let along = part.twice_area.dot(normal);
+            twice += if side.against { -along } else { along };
+            rounding += part.rounding;
+        }
+        Some((twice, rounding))
+    }
+
+    /// Gives the wall its plane when it is flat within `zone`, facing the way its sides run
+    /// round it (the way the skin does, over the wall as a whole). `Some` for a flat wall that
+    /// takes none.
+    fn flatten(
+        &mut self,
+        sides: &[Vec<Point3>; 4],
+        zone: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Folded>, LoftError> {
         let corners: Vec<Point3> = sides.iter().filter_map(|s| s.first().copied()).collect();
         let ring: Vec<Point3> = sides
             .iter()
@@ -737,22 +813,20 @@ impl Wall {
         for (&p, &q) in ring.iter().zip(ring.iter().cycle().skip(1)) {
             twice += (p - middle).cross(q - middle);
         }
-        let area = twice.length() > zone * zone;
-        // With no area round the ring, the plane of the widest pair of points from the middle.
-        let across = if area {
-            twice
-        } else {
-            let far = all().map(|p| p - middle).max_by(longer).unwrap_or(twice);
-            all()
-                .map(|p| far.cross(p - middle))
-                .max_by(longer)
-                .unwrap_or(twice)
-        };
-        let Some(normal) = across.normalized().map(Vec3::from) else {
-            return Err(Folded::NoArea);
+        // The plane's direction: the control ring's area, or the widest pair of points from the
+        // middle where that is larger, as where a curved side's control polygon cancels the
+        // rest of the ring. No wall whose four corners are in convex position is one of those.
+        let far = all().map(|p| p - middle).max_by(longer).unwrap_or(twice);
+        let across = all()
+            .map(|p| far.cross(p - middle))
+            .chain([twice])
+            .max_by(longer)
+            .unwrap_or(twice);
+        let Some(mut normal) = across.normalized().map(Vec3::from) else {
+            return Ok(Some(Folded::NoArea));
         };
         if all().any(|p| (p - middle).dot(normal).abs() > zone) {
-            return Ok(());
+            return Ok(None);
         }
         self.straight = [0, 1, 2, 3].map(|k| sides.get(k).is_some_and(|s| straight(s, zone)));
         let Some(x) = sides
@@ -760,18 +834,37 @@ impl Wall {
             .filter_map(|s| Some(*s.last()? - *s.first()?))
             .max_by(longer)
         else {
-            return Err(Folded::NoArea);
+            return Ok(Some(Folded::NoArea));
         };
-        if !area {
-            return Err(Folded::NoArea);
-        }
+        // Which way the sides run round the plane: the ring's own area where every side is
+        // straight; where one is curved the control ring gives neither the area nor its sign,
+        // and the sides are read themselves.
         let quad = self.straight.iter().all(|&s| s);
-        if quad && crosses(&corners, normal) {
-            return Err(Folded::Crossed);
+        let (area, curves) = if quad {
+            (Some((twice.dot(normal), 0.0)), Vec::new())
+        } else {
+            let curves = self.side_curves()?;
+            (self.twice_area(sides, &curves, middle, normal), curves)
+        };
+        let Some((area, _)) = area.filter(|(a, r)| a.abs() - r > zone * zone) else {
+            return Ok(Some(Folded::NoArea));
+        };
+        if area < 0.0 {
+            normal = -normal;
         }
-        let frame = Frame::new(middle, normal, x).ok_or(Folded::NoArea)?;
+        let crossed = if quad {
+            crosses(&corners, normal)
+        } else {
+            sides_cross(sides, &curves, self.straight, normal, zone, budget, stop)?
+        };
+        if crossed {
+            return Ok(Some(Folded::Crossed));
+        }
+        let Some(frame) = Frame::new(middle, normal, x) else {
+            return Ok(Some(Folded::NoArea));
+        };
         self.plane = Some(Plane::new(frame));
-        Ok(())
+        Ok(None)
     }
 }
 
@@ -819,6 +912,135 @@ fn crosses(corners: &[Point3], normal: Vec3) -> bool {
     let cut =
         |p, q, r, s| left(p, q, r) * left(p, q, s) < 0.0 && left(r, s, p) * left(r, s, q) < 0.0;
     cut(a, b, c, d) || cut(b, c, d, a)
+}
+
+/// Whether one of a flat wall's sides crosses another, not both straight: whether it runs on
+/// one side of the other before a place where they meet and on the other after it. Sides that
+/// only touch, or that pass each other by no more than `zone`, do not cross. A side that is one
+/// point crosses nothing. Two straight sides next to each other meet at their corner only, and
+/// two opposite ones beside a curved side are asked like the rest.
+///
+/// Not read: a side that crosses itself, and one that leaves the wall exactly at a corner of
+/// two others.
+fn sides_cross(
+    sides: &[Vec<Point3>; 4],
+    curves: &[Side],
+    straight: [bool; 4],
+    normal: Vec3,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, LoftError> {
+    let real: Vec<_> = sides
+        .iter()
+        .zip(curves)
+        .zip(straight)
+        .enumerate()
+        .filter(|(_, ((points, _), _))| !one_point(points, zone))
+        .map(|(i, ((_, side), straight))| (i, side, straight))
+        .collect();
+    for (k, &(i, a, a_straight)) in real.iter().enumerate() {
+        for &(j, b, b_straight) in real.iter().skip(k + 1) {
+            if a_straight && b_straight && j - i != 2 {
+                continue;
+            }
+            if a.crosses(b, normal, zone, budget, stop)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// A curve query failing: the budget, the stop, or our defect.
+fn asked(e: CurveError) -> LoftError {
+    match e {
+        CurveError::Exhausted(x) => LoftError::Exhausted(x),
+        CurveError::Stopped => LoftError::Stopped(Stopped),
+        other => LoftError::Defect(LoftDefect::Inversion(other)),
+    }
+}
+
+impl Side {
+    /// Whether this side runs on opposite sides of `b`, seen along `normal`, before and after
+    /// some place where the two come within `zone` ([`Curve::meetings`]). Between two such
+    /// places it is farther than `zone` from `b` all the way.
+    fn crosses(
+        &self,
+        b: &Self,
+        normal: Vec3,
+        zone: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, LoftError> {
+        let met = self
+            .curve
+            .meetings(self.over, &b.curve, b.over, zone, budget, stop)
+            .map_err(asked)?;
+        let places: Vec<[f64; 2]> = met
+            .meets
+            .iter()
+            .map(|m| match *m {
+                Meeting::Point { t: [t, _], .. } => [t, t],
+                Meeting::Overlap { over: [on, _], .. } => [on.min(), on.max()],
+            })
+            .collect();
+        for (k, &[from, to]) in places.iter().enumerate() {
+            let before = k
+                .checked_sub(1)
+                .and_then(|k| places.get(k))
+                .map_or_else(|| self.over.min(), |p| p[1]);
+            let after = places.get(k + 1).map_or_else(|| self.over.max(), |p| p[0]);
+            if from <= before || to >= after {
+                continue; // it ends there
+            }
+            let left = self.beside(b, [from, before], normal, zone, budget, stop)?;
+            let right = self.beside(b, [to, after], normal, zone, budget, stop)?;
+            if left.zip(right).is_some_and(|(l, r)| l != r) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Which side of `b` this side is on beside its place `at`, toward `to`: read where it is
+    /// farther than `zone` from `b` and the halving from the middle of the stretch toward `at`
+    /// would bring it within. `None` where it never is that far, or `b`'s nearest point there is
+    /// an end of it.
+    fn beside(
+        &self,
+        b: &Self,
+        [at, to]: [f64; 2],
+        normal: Vec3,
+        zone: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<bool>, LoftError> {
+        let mut read = None;
+        let mut t = 0.5 * (at + to);
+        while t != at && t != to {
+            let p = self.curve.point(t);
+            let foot = *b
+                .curve
+                .invert_within(p, None, budget, stop)
+                .map_err(asked)?
+                .foot();
+            let off = p - b.curve.point(foot.at);
+            if off.length() <= zone {
+                break;
+            }
+            let inner = foot.at > b.over.min() && foot.at < b.over.max();
+            let along = b.curve.jet::<1>(foot.at, Approach::Above).d[0];
+            let side = along.cross(off).dot(normal);
+            read = (inner && side != 0.0).then_some(side > 0.0);
+            let next = 0.5 * (at + t);
+            if next == t {
+                break;
+            }
+            t = next;
+        }
+        Ok(read)
+    }
 }
 
 /// The line between two vertices.

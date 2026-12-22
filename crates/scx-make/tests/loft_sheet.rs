@@ -1703,3 +1703,116 @@ fn loft_strip_without_area_finds_curves_on_one_line() {
     let half = || vec![arc(1.0, 0.0, 0.0, PI)];
     assert_eq!(loft_strip_without_area(&[half(), half()], 1, 1e-6), None);
 }
+
+/// The cubic from `(0, 0)` to `(1, 0)` with the inner control points `(0.05, bulge)` and
+/// `(0.95, 0)` of weight `w`, and the line `y = 1` over it, the plane turned about x so that
+/// `y` runs along `(0, 0.6, 0.8)`.
+fn bulge(p: f64, w: f64) -> [Vec<PatchSide>; 2] {
+    let at = |x: f64, y: f64| [x, 0.6 * y, 0.8 * y];
+    let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let points = vec![at(0.0, 0.0), at(0.05, p), at(0.95, 0.0), at(1.0, 0.0)];
+    let weights = (w != 1.0).then(|| vec![1.0, w, w, 1.0]);
+    let c = NurbsCurve::new(knots, points, weights).unwrap();
+    let on = Extent1d::new(0.0, 1.0).unwrap();
+    [
+        vec![PatchSide::new(Curve::Nurbs(c.into()), on)],
+        vec![line(at(0.0, 1.0), at(1.0, 1.0))],
+    ]
+}
+
+/// PF6572: a flat wall's area and side are its curves', not their control polygons'. The ring
+/// of [`bulge`]'s control points has the area `1 - 0.475 p`, none at `p = 2 / 0.95` and the
+/// other sign past it, while the sheet's is `1 - 0.2925 p` (`∫ 3 t (1 - t)² p dx`) and its
+/// curve stays under the line up to `p = 9 / 4` (at `t = 1 / 3`, `y = 4 p / 9`). The pin builds
+/// all of them, one face of that area.
+#[test]
+fn a_flat_wall_under_a_bulge_is_read_from_its_curve() {
+    for bulged in [1.0, 2.0, 2.1, 2.0 / 0.95, 2.11, 2.2] {
+        let [low, high] = bulge(bulged, 1.0);
+        for sections in [[low.clone(), high.clone()], [high, low]] {
+            for degree in [1, 3] {
+                let m = made(&sections, degree, Scope::Full);
+                assert_eq!(counts(&m.body), ([1, 4, 4], 4), "{bulged}");
+                let face = m.body.faces().next().unwrap();
+                assert!(matches!(face.surface(), Surface::Plane(_)), "{bulged}");
+                near(area_of(&m.body), 1.0 - 0.2925 * bulged, 1e-10);
+            }
+        }
+    }
+}
+
+/// [`a_flat_wall_under_a_bulge_is_read_from_its_curve`] with weights: at 0.5 the curve stays
+/// under the line past the same cancellation of its control polygon. The area under it is
+/// integrated here.
+#[test]
+fn a_flat_wall_under_a_weighted_bulge_is_read_from_its_curve() {
+    let w = 0.5;
+    let under = |p: f64| {
+        let f = |t: f64| {
+            let s = 1.0 - t;
+            let (b1, b2) = (3.0 * t * s * s, 3.0 * t * t * s);
+            let (d1, d2) = (3.0 * s * (s - 2.0 * t), 3.0 * t * (2.0 * s - t));
+            let den = s * s * s + w * (b1 + b2) + t * t * t;
+            let dden = -3.0 * s * s + w * (d1 + d2) + 3.0 * t * t;
+            let x = w * (0.05 * b1 + 0.95 * b2) + t * t * t;
+            let dx = w * (0.05 * d1 + 0.95 * d2) + 3.0 * t * t;
+            w * p * b1 / den * (dx * den - x * dden) / (den * den)
+        };
+        // Simpson's rule, whose error is far under the bound asked at 2000 steps.
+        let h = 1.0 / 2000.0;
+        let sum: f64 = (0..1000)
+            .map(|i| 2.0 * f64::from(i) * h)
+            .map(|t| f(t) + 4.0 * f(t + h) + f(t + 2.0 * h))
+            .sum();
+        sum * h / 3.0
+    };
+    for bulged in [1.0, 2.1, 2.0 / 0.95, 2.11, 2.6] {
+        let m = made(&bulge(bulged, w), 1, Scope::Full);
+        assert_eq!(counts(&m.body), ([1, 4, 4], 4), "{bulged}");
+        near(area_of(&m.body), 1.0 - under(bulged), 1e-10);
+    }
+}
+
+/// A bulge that passes the line opposite folds the wall over itself, whatever area its two
+/// parts leave: past `p = 9 / 4` where the areas differ, at `p = 1 / 0.2925` where they cancel,
+/// and past it. A weighted bulge passes it where its own top does, `6 p t (1 - t)² / (1 + 3 t
+/// (1 - t)) = 1` at weights of 2. Just under, the wall is built, and where the two only touch it
+/// is not called folded. The pin builds them all (bug:loft-sheet-crosses-itself).
+#[test]
+fn a_bulge_past_the_line_opposite_is_folded() {
+    // The bulge whose curve reaches the line with weights `w`, its top found by thirds.
+    let reach = |w: f64| {
+        let y = |t: f64| {
+            let (s, b) = (1.0 - t, 3.0 * t * (1.0 - t));
+            w * b * s / (s * s * s + w * b + t * t * t)
+        };
+        let (mut a, mut b) = (0.0, 1.0);
+        for _ in 0..200 {
+            let (c, d) = (a + (b - a) / 3.0, b - (b - a) / 3.0);
+            if y(c) < y(d) { a = c } else { b = d }
+        }
+        1.0 / y(0.5 * (a + b))
+    };
+    near(reach(1.0), 2.25, 1e-12);
+    for w in [1.0, 2.0, 0.5] {
+        let top = reach(w);
+        for degree in [1, 3] {
+            for over in [1.0 + 1e-3, 1.02, 1.3, 1.8] {
+                let r = refused(&bulge(top * over, w), degree);
+                assert!(matches!(r, LoftRefusal::Folded { .. }), "{w} {over}: {r:?}");
+            }
+            let under = made(&bulge(top * (1.0 - 1e-3), w), degree, Scope::Full);
+            assert_eq!(counts(&under.body), ([1, 4, 4], 4), "{w}");
+            let touch = loft_sheet(
+                &bulge(top, w),
+                degree,
+                [scx_make::loft::Leave::default(); 2],
+                &mut PlainCx::new().cx(&Document::default()),
+            );
+            assert_eq!(counts(&touch.unwrap().body), ([1, 4, 4], 4), "{w}");
+        }
+    }
+    // The two parts of the area cancel.
+    let r = refused(&bulge(1.0 / 0.2925, 1.0), 1);
+    assert!(matches!(r, LoftRefusal::Folded { .. }), "{r:?}");
+}

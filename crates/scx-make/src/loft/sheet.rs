@@ -1276,7 +1276,7 @@ fn written(
             flat: Flat::Sheet(zone),
             own_length: &[],
         }
-        .write(&mut asm)?;
+        .write(&mut asm, cx)?;
         let bands = vs.len() - 1;
         let faces = us
             .windows(2)
