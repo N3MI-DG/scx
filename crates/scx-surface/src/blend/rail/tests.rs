@@ -1688,8 +1688,8 @@ fn beside_a_log() -> Blend {
     )
 }
 
-/// The feet at `t` with the ball at `y = side`: the log's angle is from `+z` toward `-y`, its
-/// foot at height `1 - 0.6`.
+/// The feet's parameters at `t` with the ball at `y = side`, the log's `u` to within 1e-2: the
+/// angle of its foot, from `+z` toward `-y`, which its chart follows that closely.
 fn beside(t: f64, side: f64) -> [f64; 4] {
     let half = scx_num::fmath::acos(-0.6);
     let around = if side > 0.0 {
@@ -1700,10 +1700,9 @@ fn beside(t: f64, side: f64) -> [f64; 4] {
     [t, side, around, t]
 }
 
-/// The span over `[0, 1]` stored `off` beside the feet at `y = side`, their parameters within
-/// `deviation` of it.
-fn stored(side: f64, off: f64, deviation: [f64; 4]) -> RailSpan {
-    let third = |k: f64| beside(k / 3.0, side).map(|x| x + off);
+/// The span over `[0, 1]` stored at [`beside`], the feet's parameters within `deviation` of it.
+fn stored(side: f64, deviation: [f64; 4]) -> RailSpan {
+    let third = |k: f64| beside(k / 3.0, side);
     let ks = [0.0, 1.0, 2.0, 3.0].map(third);
     let whole = scx_num::extent2d::Extent2d::from_corners(
         Point2::new(-10.0, -10.0),
@@ -1730,19 +1729,19 @@ fn a_station_is_given_only_on_the_branch_its_span_was_traced_on() {
     let b = beside_a_log();
     for side in [1.0, -1.0] {
         for t in [0.25, 0.5, 0.8] {
-            let near = stored(side, 1e-3, [2e-3; 4]);
-            let st = b.station_on(t, &near).unwrap();
-            let [p, q] = st.uv();
-            let want = beside(t, side);
-            for (got, want) in [p.x, p.y, q.x, q.y].into_iter().zip(want) {
-                assert!((got - want).abs() < 1e-12, "{side} {t}: {got} {want}");
+            let st = b.station_on(t, &stored(side, [2e-2; 4])).unwrap();
+            // the ball at height 1/4, 5/4 from the log's axis at height 1: feet at (y, z) of
+            // (1, 0) on the plane and (4/5, 2/5) on the log, or mirrored
+            let want = [Point3::new(t, side, 0.0), Point3::new(t, 0.8 * side, 0.4)];
+            for (got, want) in st.feet().into_iter().zip(want) {
+                assert!(got.distance(want) < 1e-12, "{side} {t}: {got:?} {want:?}");
             }
-            let either = stored(side, 1e-3, [2e-3, 2.1, 2.0, 2e-3]);
+            let either = stored(side, [2e-2, 2.1, 2.0, 2e-2]);
             assert!(b.station_on(t, &either).is_none(), "{side} {t}");
             let seed = beside(t, side);
             let seed = [Point2::new(seed[0], seed[1]), Point2::new(seed[2], seed[3])];
             assert!(b.station_from(t, seed).is_ok(), "{side} {t}");
         }
-        assert!(b.station_on(1.5, &stored(side, 0.0, [1e-3; 4])).is_none());
+        assert!(b.station_on(1.5, &stored(side, [2e-2; 4])).is_none());
     }
 }

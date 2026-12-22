@@ -30,8 +30,8 @@ use std::f64::consts::PI;
 
 use scx_blend::{BlendAsk, Chamfer, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeShape};
-use scx_check::{Class, Scope, Undecided, check};
+use scx_brep::{Brep, Document, EdgeShape, Face};
+use scx_check::{Class, Scope, Undecided, Why, check};
 use scx_mass::{MassSpec, RelAccuracy, face_area, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
@@ -159,15 +159,27 @@ fn keeps_the_strip(a: [f64; 2], size: f64, [want, left]: [f64; 2], faces: usize)
     let found = with_cx(|cx| check(&body, cx, Scope::Full)).unwrap();
     assert!(found.list.is_empty(), "{a:?}: {:?}", found.list);
     assert_eq!(found.class, Class::Solid, "{a:?}");
-    // the check does not intersect a traced chamfer's procedural face with another face yet:
-    // those pairs stay undecided, and nothing else may
-    let traced = |f| matches!(body.face(f).unwrap().surface(), Surface::Procedural(_));
+    // two things the check does not decide on a procedural face (the wrapped walls and the
+    // traced chamfer): its crossing with another face, and the order of the faces round an
+    // edge of it over a piece it cannot enclose. Nothing else may stay undecided
+    let procedural = |f: Face<'_>| matches!(f.surface(), Surface::Procedural(_));
+    let of = |f| procedural(body.face(f).unwrap());
+    let beside = |e| {
+        let mut faces = body
+            .faces()
+            .filter(|f| f.loops().any(|l| l.uses().any(|u| u.edge().id() == e)));
+        faces.any(procedural)
+    };
     for u in &found.undecided {
-        let known = matches!(
-            u,
-            Undecided::SsiRefused { a, b, cause }
-                if cause.name() == "ssi_procedural" && (traced(*a) || traced(*b))
-        );
+        let known = match u {
+            Undecided::SsiRefused { a, b, cause } => {
+                cause.name() == "ssi_procedural" && (of(*a) || of(*b))
+            }
+            Undecided::RadialOrder { edge, why, .. } => {
+                matches!(why, Why::Enclosure) && beside(*edge)
+            }
+            _ => false,
+        };
         assert!(known, "{a:?}: {u:?}");
     }
     let whole = PI * R * R * HEIGHT;
