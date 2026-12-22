@@ -20,7 +20,7 @@ use super::{
     along, apart, back, column, dish_zone, dished, mark_zones, over_disc, side_holding, zones,
 };
 use crate::sc_b12::{
-    area, block, common, copy_faces, face_at, frame, mm, near, p3, sound, sphere, vol, with_cx,
+    area, block, common, copy_faces, cut, face_at, frame, mm, near, p3, sound, sphere, vol, with_cx,
 };
 
 const D: f64 = 5.0;
@@ -158,41 +158,75 @@ fn past(r: f64, k: impl Fn(f64) -> f64) -> f64 {
         .sum()
 }
 
-/// `a_spot_on_an_extruded_spline_face_builds_every_look`, but its dished pin: a sheet whose top is a gentle bump
-/// along x on a flat sheet 1.5 thick, picked at x = 4, off the crest, so the spot's line leans
-/// and crosses the flat underside at a slant. The looks' bodies between the curve, its offset,
-/// the slanted underside and the look's spheres and cylinders.
-#[test]
-fn a_spot_on_an_extruded_spline_face_builds_its_marks_pin_and_ball() {
-    let third = 1.0 / 3.0;
-    let bump = Spline {
-        points: vec![
-            [-30.0, 1.0],
-            [-15.0, 1.0],
-            [-5.0, 2.0],
-            [5.0, 2.0],
-            [15.0, 1.0],
-            [30.0, 1.0],
-        ],
-        knots: vec![0.0, 0.0, 0.0, 0.0, third, 2.0 * third, 1.0, 1.0, 1.0, 1.0],
-    };
-    let upper = bump.sheet();
-    sound("the bump", &upper);
-    near("the bump", vol(&upper), 40.0 * bump.area(), 1e-9);
-    let lower = block([-30.0, -20.0, -1.5], [60.0, 40.0, 1.5]);
+/// The sheets of `a_spot_on_an_extruded_spline_face_builds_every_look`: one whose top is a gentle
+/// bump along x, on a flat one 1.5 thick, picked at x = 4, off the crest, so the spot's line
+/// leans and crosses the flat underside at a slant.
+struct OnBump {
+    bump: Spline,
+    upper: Brep,
+    lower: Brep,
+    /// The outer faces: the bump and the underside.
+    top: Brep,
+    under: Brep,
+    /// The spot's line: up along `n`, through `q` on the underside, `mid` between the sheets and
+    /// `p` on the bump.
+    n: [f64; 3],
+    p: [f64; 3],
+    q: [f64; 3],
+    mid: [f64; 3],
+    /// The line's length between the outer faces.
+    length: f64,
+    slope: f64,
+    c: f64,
+}
 
-    let ([_, z0], [dx, dz]) = bump.at(bump.crossings(4.0, [0.0, 1.0])[0]);
-    let slope = dz / dx;
-    let c = 1.0 / fmath::hypot(slope, 1.0);
-    let n = [-slope * c, 0.0, c];
-    let p = [4.0, 3.0, z0];
-    // the height along the line, off the plane square to it at `p`, of the curve `s` out of the
-    // bump, `a` along that plane
-    let height = |s: f64, a: f64| {
+impl OnBump {
+    fn new() -> Self {
+        let third = 1.0 / 3.0;
+        let bump = Spline {
+            points: vec![
+                [-30.0, 1.0],
+                [-15.0, 1.0],
+                [-5.0, 2.0],
+                [5.0, 2.0],
+                [15.0, 1.0],
+                [30.0, 1.0],
+            ],
+            knots: vec![0.0, 0.0, 0.0, 0.0, third, 2.0 * third, 1.0, 1.0, 1.0, 1.0],
+        };
+        let upper = bump.sheet();
+        let lower = block([-30.0, -20.0, -1.5], [60.0, 40.0, 1.5]);
+        let ([_, z0], [dx, dz]) = bump.at(bump.crossings(4.0, [0.0, 1.0])[0]);
+        let slope = dz / dx;
+        let c = 1.0 / fmath::hypot(slope, 1.0);
+        let n = [-slope * c, 0.0, c];
+        let p = [4.0, 3.0, z0];
+        let length = (z0 + 1.5) / c;
+        let q = along(p, n, -length);
+        OnBump {
+            top: copy_faces(&upper, &[p]),
+            under: copy_faces(&lower, &[q]),
+            mid: along(p, n, -z0 / c),
+            bump,
+            upper,
+            lower,
+            n,
+            p,
+            q,
+            length,
+            slope,
+            c,
+        }
+    }
+
+    /// The height along the line, off the plane square to it at `p`, of the curve `s` out of the
+    /// bump, `a` along that plane.
+    fn height(&self, s: f64, a: f64) -> f64 {
         let at = |t: f64| {
-            let ([x, z], [dx, dz]) = bump.at(t);
+            let ([x, z], [dx, dz]) = self.bump.at(t);
             let l = fmath::hypot(dx, dz);
-            let (x, z) = (x - s * dz / l - 4.0, z + s * dx / l - z0);
+            let (x, z) = (x - s * dz / l - self.p[0], z + s * dx / l - self.p[2]);
+            let (slope, c) = (self.slope, self.c);
             [x * c + z * slope * c, z * c - x * slope * c]
         };
         let (mut lo, mut hi) = (0.3, 0.95);
@@ -205,42 +239,80 @@ fn a_spot_on_an_extruded_spline_face_builds_its_marks_pin_and_ball() {
             }
         }
         at(0.5 * (lo + hi))[1]
-    };
-    let length = (z0 + 1.5) / c;
-    let q = along(p, n, -length);
-    let top = copy_faces(&upper, &[p]);
-    let under = copy_faces(&lower, &[q]);
+    }
+
+    /// The volume between that plane and the bump over the disc of radius `rho`.
+    fn sag(&self, rho: f64) -> f64 {
+        over_disc(rho, |a| self.height(0.0, a))
+    }
+
+    /// `body`, `r` about the line, cut by both outer faces: the part on the faying face.
+    fn between(&self, body: Brep, r: f64) -> Brep {
+        [(&self.top, self.p), (&self.under, self.q)]
+            .into_iter()
+            .fold(body, |kept, (face, at)| {
+                let cutter = common(face, &column(at, self.n, 1.05 * r, [-4.0, 4.0]));
+                side_holding(&kept, &cutter, self.mid)
+            })
+    }
+
+    /// The pin of radius `r` between the outer faces, and its volume.
+    fn pin(&self, r: f64) -> (Brep, f64) {
+        let pin = self.between(column(self.mid, self.n, r, [-6.0, 6.0]), r);
+        (pin, PI * r * r * self.length + self.sag(r))
+    }
+}
+
+/// `a_spot_on_an_extruded_spline_face_builds_every_look`, but its dished pin (the next test): the
+/// looks' bodies between the curve, its offset, the slanted underside and the look's spheres and
+/// cylinders.
+#[test]
+fn a_spot_on_an_extruded_spline_face_builds_its_marks_pin_and_ball() {
+    let on = OnBump::new();
+    sound("the bump", &on.upper);
+    near("the bump", vol(&on.upper), 40.0 * on.bump.area(), 1e-9);
     let dish = [RADII[2], 0.04 * D, 0.004 * D];
     let flat = [
-        mark_zones(&top, p, n, &RADII, H, 4.0),
-        mark_zones(&under, q, back(n), &RADII, H, 4.0),
+        mark_zones(&on.top, on.p, on.n, &RADII, H, 4.0),
+        mark_zones(&on.under, on.q, back(on.n), &RADII, H, 4.0),
     ];
     let hollow = [
-        zones(&dished(&top, p, n, dish, 4.0), p, n, &RADII, 4.0),
-        zones(&dished(&under, q, back(n), dish, 4.0), q, n, &RADII, 4.0),
+        zones(
+            &dished(&on.top, on.p, on.n, dish, 4.0),
+            on.p,
+            on.n,
+            &RADII,
+            4.0,
+        ),
+        zones(
+            &dished(&on.under, on.q, back(on.n), dish, 4.0),
+            on.q,
+            on.n,
+            &RADII,
+            4.0,
+        ),
     ];
-    let shell = |rho: f64| over_disc(rho, |a| height(H, a) - height(0.0, a));
-    let sag = |rho: f64| over_disc(rho, |a| height(0.0, a));
+    let shell = |rho: f64| over_disc(rho, |a| on.height(H, a) - on.height(0.0, a));
     let mut inner = 0.0;
     for (k, rho) in RADII.into_iter().enumerate() {
         let between = dish_zone(inner, rho, dish);
-        let slant = PI * (rho * rho - inner * inner) * H / c;
+        let slant = PI * (rho * rho - inner * inner) * H / on.c;
         for (what, zone, sheet, want) in [
             (
                 "on the bump",
                 &flat[0][k],
-                &upper,
+                &on.upper,
                 shell(rho) - shell(inner),
             ),
-            ("on the underside", &flat[1][k], &lower, slant),
+            ("on the underside", &flat[1][k], &on.lower, slant),
             (
                 "dished on the bump",
                 &hollow[0][k],
-                &upper,
-                between - sag(rho) + sag(inner),
+                &on.upper,
+                between - on.sag(rho) + on.sag(inner),
             ),
             // the slanted plane is as far above the square one on one side as below on the other
-            ("dished on the underside", &hollow[1][k], &lower, between),
+            ("dished on the underside", &hollow[1][k], &on.lower, between),
         ] {
             let case = format!("{what}, zone to {rho}");
             sound(&case, zone);
@@ -250,30 +322,34 @@ fn a_spot_on_an_extruded_spline_face_builds_its_marks_pin_and_ball() {
         inner = rho;
     }
 
-    // `body` cut by both outer faces, the part on the faying face
-    let mid = along(p, n, -z0 / c);
-    let between = |body: Brep, r: f64| {
-        [(&top, p), (&under, q)]
-            .into_iter()
-            .fold(body, |kept, (face, at)| {
-                let cutter = common(face, &column(at, n, 1.05 * r, [-4.0, 4.0]));
-                side_holding(&kept, &cutter, mid)
-            })
-    };
-    let full = |r: f64| PI * r * r * length + sag(r);
-    let thin = 0.275 * D;
-    let pin = between(column(mid, n, thin, [-6.0, 6.0]), thin);
+    let (pin, want) = on.pin(0.275 * D);
     sound("thin pin", &pin);
-    near("thin pin", vol(&pin), full(thin), 1e-6);
+    near("thin pin", vol(&pin), want, 1e-6);
 
     // the ball reaches both outer faces: past the bump, and a cap past the plane 1.5 down
     let r = D / 2.0;
-    let ball = between(sphere(mid, r), r);
+    let ball = on.between(sphere(on.mid, r), r);
     sound("ball", &ball);
     let below = PI * (3.0 * r - 1.0) / 3.0;
-    let above = past(r, |a| z0 / c + height(0.0, a));
+    let above = past(r, |a| on.p[2] / on.c + on.height(0.0, a));
     let want = 4.0 / 3.0 * PI * r * r * r - below - above;
     near("ball", vol(&ball), want, 1e-6);
+}
+
+/// The dished pin of `a_spot_on_an_extruded_spline_face_builds_every_look`: a pin whose top a
+/// ball dishes 0.3 of the sheet deep, down to the rim the bump cuts.
+#[test]
+#[ignore = "PF6563: the Full check gives one TrimShape Sharp finding at the rim's end"]
+fn a_pin_under_an_extruded_spline_face_is_dished_by_a_ball() {
+    let on = OnBump::new();
+    let r = D / 2.0;
+    let deep = 0.3 * on.p[2] / on.c;
+    let radius = (r * r + deep * deep) / (2.0 * deep);
+    let (whole, full) = on.pin(r);
+    let pin = cut(&whole, &sphere(along(on.p, on.n, radius - deep), radius));
+    sound("dished pin", &pin);
+    let taken = past(radius, |a| radius - deep - on.height(0.0, a));
+    near("dished pin", vol(&pin), full - taken, 1e-6);
 }
 
 /// `a_face_curling_over_within_the_footprint_is_not_single_valued`: one B-spline face that runs
