@@ -3785,7 +3785,7 @@ mod tests {
     fn the_room_past_a_domain_is_no_more_than_the_bound_pays_for() {
         let past = 2.5e-6;
         assert!(10.0 - (10.0 - past) > past, "to nearest it is farther out");
-        assert!((1.0 + past) - 1.0 > past, "and so at the other end");
+        assert!((13.0 + past) - 13.0 > past, "and so at the other end");
         let mut rng = Rng::new(6562);
         let mut sides = vec![(10.0, 13.0, past), (-3.0, 1.0, past), (1e6, 2e6, past)];
         // an allowance under the rounding of the knots, which leaves the domain itself
