@@ -146136,3 +146136,18 @@ sampled: none. retries: none. slow-downs: two or more rational comparisons on a 
   open path is: 16 faces, the pin's count. Prove keeps its 4 faces, within 7.4e-5 mm.
 - Cost (M instructions, square 2.4 round the stadium): Sample 1727 to 2638, Prove 2647 to 2648, pin 1094 and 1386. Open sweeps are
   unchanged. The gap to the pin is row PF7017.
+## PF6893 as built (12-22, area-lab-fill-mirror-2): an n-sided patch is the same whichever way round its sides are given
+
+- Cause: across each inner side one patch took a cubic derivative and the other what the G1 sum left, a quartic. The loop taken the
+  other way round swapped the two, so mirrored bodies differed: bends of +10 and -10 degrees by 3.006134 and 3.008668 mm^3 at r 1.
+- Fix: each patch makes its own cubic from its own side's data, and takes the mean of it and what the other's leaves. The sum, and so
+  G1, is unchanged. The pin's `fill_n_sided_hole` treats both sides alike too, by another form.
+- Truth, the largest distance from a unit sphere of a patch of n uneven sides: n 3 0.0449220514 either way round (before 0.0449240188
+  and 0.0449200841); n 4, 5, 6 and 8 as before to 1e-12. Mirrored, turned and at 1e3 mm the same.
+- Records moved, none a truth: the saddle corner's `c` 0.741623174 to 0.741732402; two rotated boxes with every edge rounded,
+  9915.502028 to 9915.522951 (r 1) and 9942.695168 to 9942.708946 (r 0.87). The pin refuses both boxes (`NotSolidBecause`,
+  `BlendFailed`). Beside each: the mirrored body and the edges picked in reverse take the same volume.
+- A cylinder and the sweep of its section give nets of the same degrees, knots and sizes, 2.2e-16 mm apart at worst (2026-12-22); the
+  test allows 1e-14, a tolerance for that fixture, not a derived bound.
+- Cost: the box with every edge rounded, 17431 M instructions before and 16171 M after (Sample).
+- sampled: none. retries: none.
