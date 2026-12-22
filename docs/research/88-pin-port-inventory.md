@@ -142548,3 +142548,18 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
   mesh record by label; it holds no geometry and stays there.
 - tests: `tests/qualify.rs`: the pin's seven but for `mesh_facet_edges` and the volume's, and the inputs above.
 - sampled: none. retries: none. slow-downs: none (new entries, not measured).
+
+## PF5493 as built (2026-12-22): the corner Roll-over at a notch
+
+- Case: a rib on a block whose slope starts on the block's edge, the slope's convex edge and the rib's concave foot
+  rounded in one call. Four edges meet at the slope's foot: the two asked, the seam under the slope (sharp, concave)
+  and the block's own edge (sharp, convex). scx refused `blend_mixed_of_four_edges`; the pin builds it (#23148).
+- Port: `rollover::classify_roll_over`'s `Notch` and `EndToEndNotch` as `rollover::notch::notches`, and
+  `notch_chain_rolls_over` as `chain_rolls_over`, both beside the cusp and the ledge in the one two-pass
+  `rollover::cusp::roll`. The corner is read from the plan and its routes before either round is drawn; the pin tries
+  the Roll-over once its one call has refused.
+- End to end (a wall flush with a plate's notch) scx refused `RailsCross`, so a notch is read at such a corner too.
+- Volumes: the corner's fill is derived apart from both kernels for slopes 6:2, 5:3 and 6:1.5 (canal integral over its
+  normal sections); at 45 degrees it is the pin's figure, met by an own integral along the slope to 1e-4 of the fill.
+- The refusal of a riser that overhangs the slab's wall (`pin_move_pm1_8c`) stands; it now carries why its Roll-over
+  did not build.

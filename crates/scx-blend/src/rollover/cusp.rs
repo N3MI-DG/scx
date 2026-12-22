@@ -39,10 +39,25 @@ use crate::plan::{Character, character};
 use crate::retried::Retried;
 use crate::{Bend, BlendAsk, BlendOptions, Blended, EdgeTurn, InsertError, Plan};
 
-/// A corner blended in two passes, at a cusp or at a ledge ([`super::ledge`]): the convex
-/// round `B1`'s edge and the concave round `B2`'s.
+/// Which corner a [`RollOver`] is at (the pin's `RollOverKind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RollKind {
+    /// A cusp (the module docs).
+    Cusp,
+    /// A ledge ([`super::ledge`]).
+    Ledge,
+    /// A notch whose two edges meet at an angle ([`super::notch`]).
+    Notch,
+    /// A notch whose two edges run on into each other ([`super::notch`]).
+    EndToEnd,
+}
+
+/// A corner blended in two passes, at a cusp, a ledge ([`super::ledge`]) or a notch
+/// ([`super::notch`]): its vertex, the convex round `B1`'s edge and the concave round `B2`'s.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RollOver {
+    pub(crate) vertex: VertexId,
+    pub(crate) kind: RollKind,
     pub(crate) convex: EdgeId,
     pub(crate) concave: EdgeId,
 }
@@ -87,6 +102,8 @@ pub(crate) fn cusps(
                 .owing(&mut retried)
         {
             found.push(RollOver {
+                vertex: at,
+                kind: RollKind::Cusp,
                 convex: ring.convex,
                 concave: ring.concave,
             });
@@ -166,15 +183,15 @@ pub(crate) fn roll(
     let at = &first.done.body;
     let ball = size.radius().map_or(0.0, Length::mm);
     // what is left of each B2, where it is still concave
+    let left_of = |id: EdgeId, b2: EdgeId| {
+        id == b2
+            || (first.done.changes.edges.origins(id))
+                .is_some_and(|o| o.iter().any(|x| matches!(x, Origin::Edge(b) if *b == b2)))
+    };
     let mut remnants = Vec::new();
     for e in at.edges() {
         let id = e.id();
-        let of_b2 = concave.contains(&id)
-            || first.done.changes.edges.origins(id).is_some_and(|o| {
-                o.iter()
-                    .any(|x| matches!(x, Origin::Edge(b) if concave.contains(b)))
-            });
-        if of_b2 && is_concave(at, id, ball, budget, cx.stop)? {
+        if concave.iter().any(|&b2| left_of(id, b2)) && is_concave(at, id, ball, budget, cx.stop)? {
             remnants.push(id);
         }
     }
@@ -183,6 +200,22 @@ pub(crate) fn roll(
     }
     let faces: BTreeSet<FaceId> = first.made.iter().map(|m| m.face).collect();
     let chain = concave_chain(at, &remnants, &faces, ball, budget, cx.stop)?;
+    // a notch's chain rolls over B1 onto its end arc and stops at a smooth edge of B1; any
+    // other would cap B2 wrongly, so the corner's refusal stands (the pin's
+    // `notch_chain_rolls_over`). A B2 with nothing left is not asked
+    for c in corners.iter().filter(|c| c.kind == RollKind::Notch) {
+        let pieces: Vec<EdgeId> = (remnants.iter().copied())
+            .filter(|&e| left_of(e, c.concave))
+            .collect();
+        if !pieces.is_empty()
+            && !super::notch::chain_rolls_over(
+                body, c, at, &pieces, &remnants, &chain, budget, cx.stop,
+            )?
+            .noted(cx)
+        {
+            return Ok(Rolled::Refused(None));
+        }
+    }
     // each remnant keeps the turn rules of the B2 it is left of; the run-on arcs no remnant
     // owns take the blend's turn (the pin's `remnant_turns`, #25510)
     let mut rules: Vec<EdgeTurn> = Vec::new();

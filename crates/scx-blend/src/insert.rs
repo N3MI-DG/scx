@@ -8104,6 +8104,9 @@ fn blend_metered(
         crate::rollover::ledge::ledges(body, &plan, asks, tolerance.mm(), budget, cx.stop)?;
     let mut corners = cusps.noted(cx);
     corners.extend(ledges.noted(cx));
+    // the third Roll-over, the notch (row PF5493, pin #23148)
+    let notches = crate::rollover::notch::notches(body, &plan, asks, &routes, budget, cx.stop)?;
+    corners.extend(notches.noted(cx));
     let mut refused = None;
     if !corners.is_empty() {
         match crate::rollover::cusp::roll(body, &plan, asks, &corners, opts, budget, cx)? {

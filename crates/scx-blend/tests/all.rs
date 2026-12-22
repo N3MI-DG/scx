@@ -204,6 +204,7 @@ mod near_straight;
 mod neck_under_round;
 mod neighbour;
 mod nose_ledge;
+mod notch;
 mod notch_across_seam;
 mod notch_ball_zone;
 mod notch_boss_seam;
