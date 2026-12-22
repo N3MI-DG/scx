@@ -6640,17 +6640,17 @@ fn side_arc(
     {
         let mut kept = Vec::with_capacity(2);
         for cand in [c.clone(), c.reversed()] {
-            let Some(ivl) = span_of(work, &cand, from, to)? else {
+            let Some(run) = oriented_arc(work, cand, from, to)? else {
                 continue;
             };
-            let (uv, _) = work.foot(&surface, cand.point(ivl.mid()))?;
+            let (uv, _) = work.foot(&surface, run.mid())?;
             let at = if along_v { uv.y } else { uv.x };
             if span.contains_periodic_value(at, per, 0.0).contained {
-                kept.push((cand, ivl));
+                kept.push(run);
             }
         }
         if let [one] = &kept[..] {
-            return Ok(Some(one.clone()));
+            return one.clone().build(work);
         }
     }
     arc(work, c, from, to, run_mid(body, r)?)
@@ -8268,28 +8268,156 @@ fn arc_through(
     through: &[Point3],
 ) -> Result<Option<(Curve, Extent1d)>, LocalError> {
     for cand in [c.clone(), c.reversed()] {
-        let Some(ivl) = span_of(work, &cand, from, to)? else {
+        let Some(run) = oriented_arc(work, cand, from, to)? else {
             continue;
         };
         let mut inside = true;
         for &q in through {
-            let t = within(&cand, ivl.min(), work.foot_on(&cand, q)?.foot().at);
-            inside &= t > ivl.min() && t < ivl.max();
+            inside &= run.holds(work, q)?;
         }
         if inside {
-            return Ok(Some((cand, ivl)));
+            return run.build(work);
         }
     }
     Ok(None)
 }
 
-/// The interval of `c` from `from` to `to`, a closed curve's taken onwards from `from`.
+/// One of the two runs of a new edge's section between its ends, on the section as it is: the
+/// runs are compared here, and only the one chosen is built ([`ArcRun::build`]).
+#[derive(Clone)]
+enum ArcRun {
+    /// A run inside the domain of its curve.
+    Direct(Curve, Extent1d),
+    /// A run over the cut of an exactly closed spline without a period: `tail` up to the end
+    /// of the domain, then `head` from its start.
+    Across {
+        curve: Arc<NurbsCurve<3>>,
+        tail: Extent1d,
+        head: Extent1d,
+    },
+}
+
+impl ArcRun {
+    /// The point at the middle of the run's parameters.
+    fn mid(&self) -> Point3 {
+        match self {
+            Self::Direct(c, ivl) => c.point(ivl.mid()),
+            Self::Across { curve, tail, head } => {
+                let half = 0.5 * (tail.length() + head.length());
+                let t = if half <= tail.length() {
+                    tail.min() + half
+                } else {
+                    head.max() - half
+                };
+                Curve::Nurbs(Arc::clone(curve)).point(t)
+            }
+        }
+    }
+
+    /// Whether `q` lies on the run, strictly between its ends.
+    fn holds(&self, work: &mut Work<'_, '_>, q: Point3) -> Result<bool, LocalError> {
+        let foot = |work: &mut Work<'_, '_>, c: &Curve| -> Result<(f64, bool), LocalError> {
+            let inv = work.foot_on(c, q)?;
+            let foot = inv.foot();
+            Ok((foot.at, foot.distance <= work.tol))
+        };
+        Ok(match self {
+            Self::Direct(c, ivl) => {
+                let (at, on) = foot(work, c)?;
+                let t = within(c, ivl.min(), at);
+                on && t > ivl.min() && t < ivl.max()
+            }
+            // A foot on the cut names either end of the domain; both are inside the run.
+            Self::Across { curve, tail, head } => {
+                let (t, on) = foot(work, &Curve::Nurbs(Arc::clone(curve)))?;
+                on && (t > tail.min() || t < head.max())
+            }
+        })
+    }
+
+    /// The run as one curve and its interval, `None` where its two pieces have no common knot
+    /// vector (knots that differ on the section round together once moved along the
+    /// parameter). The other run is not an answer then: the caller declines.
+    ///
+    /// The piece whose end of the domain is further from zero is the one moved, so its knots
+    /// next to the cut move exactly and the finer knots near zero stay as they are.
+    fn build(self, work: &mut Work<'_, '_>) -> Result<Option<(Curve, Extent1d)>, LocalError> {
+        let (n, tail, head) = match self {
+            Self::Direct(c, ivl) => return Ok(Some((c, ivl))),
+            Self::Across { curve, tail, head } => (curve, tail, head),
+        };
+        work.stop.check().map_err(|_| LocalError::Stopped)?;
+        work.budget
+            .charge(n.points().len() as u64)
+            .map_err(CurveError::Exhausted)?;
+        let d = n.domain();
+        let (Ok(tail), Ok(head)) = (n.trimmed_direct(tail), n.trimmed_direct(head)) else {
+            return Ok(None);
+        };
+        // Zero gap: never pull two nearby but distinct ends together.
+        let joined = if d.min().abs() <= d.max().abs() {
+            head.reversed()
+                .joined(&tail.reversed(), 0.)
+                .map(|j| j.reversed())
+        } else {
+            tail.joined(&head, 0.)
+        };
+        Ok(joined.ok().map(|j| {
+            let ivl = j.domain();
+            (Curve::Nurbs(Arc::new(j)), ivl)
+        }))
+    }
+}
+
+/// The run of `c` in its own direction from `from` to `to`, `None` only where there is none. A
+/// section traced as a clamped spline can close exactly without a periodic parameter; its run
+/// over the cut still competes with the other one by the run, its seams or the nearby edges.
+fn oriented_arc(
+    work: &mut Work<'_, '_>,
+    c: Curve,
+    from: Point3,
+    to: Point3,
+) -> Result<Option<ArcRun>, LocalError> {
+    let (t0, t1) = run_parameters(work, &c, from, to)?;
+    if t1 > t0 {
+        return Ok(Extent1d::new(t0, t1).map(|ivl| ArcRun::Direct(c, ivl)));
+    }
+    let Curve::Nurbs(n) = &c else { return Ok(None) };
+    let d = n.domain();
+    if t0 == t1 || c.point(d.min()) != c.point(d.max()) {
+        return Ok(None);
+    }
+    // A foot on the cut may name either end. Do not splice a zero
+    // length piece or treat two coincident feet as a full turn.
+    let piece = |a: f64, b: f64| Extent1d::new(a, b).filter(|i| i.length() > 0.);
+    Ok(match (piece(t0, d.max()), piece(d.min(), t1)) {
+        (Some(tail), Some(head)) => Some(ArcRun::Across {
+            curve: Arc::clone(n),
+            tail,
+            head,
+        }),
+        (Some(ivl), None) | (None, Some(ivl)) => Some(ArcRun::Direct(c, ivl)),
+        (None, None) => None,
+    })
+}
+
+// Existing spokes must retain their own curve and its parameter range.
 fn span_of(
     work: &mut Work<'_, '_>,
     c: &Curve,
     from: Point3,
     to: Point3,
 ) -> Result<Option<Extent1d>, LocalError> {
+    let (a, b) = run_parameters(work, c, from, to)?;
+    Ok(if b > a { Extent1d::new(a, b) } else { None })
+}
+
+fn run_parameters(
+    work: &mut Work<'_, '_>,
+    c: &Curve,
+    from: Point3,
+    to: Point3,
+) -> Result<(f64, f64), LocalError> {
     let t0 = work.foot_on(c, from)?.foot().at;
     let mut t1 = work.foot_on(c, to)?.foot().at;
     if let Some(per) = c.domain().period() {
@@ -8300,7 +8428,7 @@ fn span_of(
             t1 -= per;
         }
     }
-    Ok(if t1 > t0 { Extent1d::new(t0, t1) } else { None })
+    Ok((t0, t1))
 }
 
 /// `t` taken into the period of `c` from `t0`.
@@ -8461,21 +8589,24 @@ fn arc_near(
     to: Point3,
     near: &[Point3],
 ) -> Result<Option<(Curve, Extent1d)>, LocalError> {
-    let mut best: Option<(f64, Curve, Extent1d)> = None;
+    let mut best: Option<(f64, ArcRun)> = None;
     for cand in [c.clone(), c.reversed()] {
-        let Some(ivl) = span_of(work, &cand, from, to)? else {
+        let Some(run) = oriented_arc(work, cand, from, to)? else {
             continue;
         };
-        let m = cand.point(ivl.mid());
+        let m = run.mid();
         let d = near
             .iter()
             .map(|q| m.distance(*q))
             .fold(f64::INFINITY, f64::min);
         if best.as_ref().is_none_or(|(bd, ..)| d < *bd) {
-            best = Some((d, cand, ivl));
+            best = Some((d, run));
         }
     }
-    Ok(best.map(|(_, c, i)| (c, i)))
+    match best {
+        Some((_, run)) => run.build(work),
+        None => Ok(None),
+    }
 }
 
 /// What a spoke gains on `curve` running `new` past its `old` run, at either end: each part's
