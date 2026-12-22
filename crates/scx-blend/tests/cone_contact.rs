@@ -7,6 +7,8 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use std::sync::Arc;
+
 use scx_blend::{BlendAsk, Size, blend};
 use scx_boolean::{
     BooleanError, BooleanOp, BooleanRefusal, BooleanUnsupported, Fact, Incidences, Standing,
@@ -21,8 +23,8 @@ use scx_num::cert::Owed;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Surface;
 use scx_surface::blend::Section;
+use scx_surface::{Definition, Surface};
 use scx_testkit::bodies::made;
 
 fn with_cx<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
@@ -289,4 +291,76 @@ fn a_ball_outside_the_cone_is_not_proved() {
     let (tool, round, rail) = rounded(&whole, 3.0, Proofs::Sample);
     let stands = contact(&whole, round, rail).stands_alone(&tool, &whole);
     assert_eq!(stands, Standing::NoProof);
+}
+
+/// The same round rolled on the cone's NURBS image, which the blend reads as standing for the
+/// cone: the ball is tangent to the image and its rail is in the image's parameters, so the
+/// contact is not proved against the cone, and a Boolean told of it refuses. The support's own
+/// cone is [`a_round_touches_its_own_cone_along_the_rail_alone`].
+#[test]
+fn a_cone_the_support_only_stands_for_is_not_proved() {
+    let whole = with_flat(BooleanOp::Subtract, Proofs::Sample);
+    let wall = whole.faces().find(|f| is_cone(&whole, f.id())).unwrap();
+    let edges = outline(&whole);
+    let image = {
+        let net = wall.surface().to_nurbs(&wall.uv_box().unwrap()).unwrap();
+        let mut draft = whole.clone().into_draft();
+        draft.face_mut(wall.id()).unwrap().surface = Surface::Nurbs(Arc::new(net));
+        draft
+            .finish(&Document::default())
+            .map_err(|u| u.cause)
+            .unwrap()
+            .0
+    };
+    let ask = BlendAsk {
+        edges,
+        size: Size::Radius(Length::from_mm(5.0)),
+        section: Section::Circle,
+    };
+    let tool = with_cx(Proofs::Sample, |cx| blend(&image, &[ask], cx))
+        .unwrap()
+        .done
+        .body;
+    let on_image = |f: FaceId| matches!(tool.face(f).unwrap().surface(), Surface::Nurbs(_));
+    let (round, stand_ins) = tool
+        .faces()
+        .find_map(|f| {
+            let Surface::Procedural(p) = f.surface() else {
+                return None;
+            };
+            let Definition::Blend(b) = p.definition() else {
+                return None;
+            };
+            let cones = b.base().blend().supports().iter().filter(|s| {
+                matches!(s.surface(), Surface::Nurbs(_))
+                    && matches!(s.analytic(), Some(Surface::Cone(_)))
+            });
+            Some((f, cones.count()))
+        })
+        .unwrap();
+    assert_eq!(
+        stand_ins, 1,
+        "the support is the image, standing for the cone"
+    );
+    let rail = round
+        .uses()
+        .map(scx_brep::Use::edge)
+        .find(|e| e.fins().any(|f| on_image(f.face)))
+        .unwrap()
+        .id();
+    let fact = contact(&whole, round.id(), rail);
+    assert_eq!(fact.stands_alone(&tool, &whole), Standing::NoProof);
+    let facts: Incidences = [fact].into_iter().collect();
+    let told = with_cx(Proofs::Sample, |cx| {
+        boolean_given(&whole, &tool, BooleanOp::Subtract, &facts, cx)
+    });
+    assert!(
+        matches!(
+            told,
+            Err(BooleanError::Refused(BooleanRefusal::FalseFact { .. })
+                | BooleanError::Unsupported(BooleanUnsupported::TangentFact { .. }))
+        ),
+        "{:?}",
+        told.err()
+    );
 }
