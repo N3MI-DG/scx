@@ -145986,4 +145986,7 @@ goes on refusing there.
 - Records moved, none a truth: the saddle corner's `c` 0.741623174 to 0.741732402; two rotated boxes with every edge rounded,
   9915.502028 to 9915.522951 (r 1) and 9942.695168 to 9942.708946 (r 0.87). The pin refuses both boxes (`NotSolidBecause`,
   `BlendFailed`). Beside each: the mirrored body and the edges picked in reverse take the same volume.
+- A cylinder and the sweep of its section give nets of the same degrees, knots and sizes, 2.2e-16 mm apart at worst (2026-12-22); the
+  test allows 1e-14, a tolerance for that fixture, not a derived bound.
+- Cost: the box with every edge rounded, 17431 M instructions before and 16171 M after (Sample).
 - sampled: none. retries: none.

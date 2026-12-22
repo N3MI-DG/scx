@@ -32,7 +32,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
-use scx_nurbs_surface::NurbsSurface;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 
 fn p(x: f64, y: f64, z: f64) -> Point3 {
@@ -149,14 +149,39 @@ fn across(s: &NurbsSurface<3>, uv: [f64; 2], along_u: bool) -> f64 {
     (l * a * a + 2.0 * m * a * b + nn * b * b) / (e * a * a + 2.0 * f * a * b + gg * b * b)
 }
 
-/// Every number of the net: its points' coordinates, then its weights.
-fn flat(s: &NurbsSurface<3>) -> Vec<f64> {
-    let points = s.points().points().iter().flatten();
-    let weights = s
-        .weights()
-        .into_iter()
-        .flat_map(scx_nurbs_surface::Net::points);
-    points.chain(weights).copied().collect()
+/// How far apart two nets may be that differ only by the rounding of an axis's length, in mm (the
+/// weights' own unit for theirs): a regression tolerance for this fixture, not a derived bound.
+/// The worst gap measured is 2.2e-16, one rounding at 1, and this is 45 times that.
+const SWEEP_DRIFT: f64 = 1e-14;
+
+/// The largest difference between two surfaces' points and weights, which are finite; their
+/// degrees, knots and net sizes are the same, and both or neither have weights.
+fn apart(x: &NurbsSurface<3>, y: &NurbsSurface<3>) -> f64 {
+    for axis in [ParamAxis::U, ParamAxis::V] {
+        assert_eq!(x.degree(axis), y.degree(axis));
+        assert_eq!(x.knots(axis), y.knots(axis));
+    }
+    let (p, q) = (x.points(), y.points());
+    assert_eq!((p.nrows(), p.ncols()), (q.nrows(), q.ncols()));
+    let mut pairs: Vec<(f64, f64)> = p
+        .points()
+        .iter()
+        .flatten()
+        .copied()
+        .zip(q.points().iter().flatten().copied())
+        .collect();
+    match (x.weights(), y.weights()) {
+        (Some(w), Some(z)) => {
+            assert_eq!((w.nrows(), w.ncols()), (z.nrows(), z.ncols()));
+            pairs.extend(w.points().iter().copied().zip(z.points().iter().copied()));
+        }
+        (None, None) => {}
+        (w, z) => panic!("weights on one only: {} {}", w.is_some(), z.is_some()),
+    }
+    pairs.iter().fold(0.0_f64, |m, &(c, d)| {
+        assert!(c.is_finite() && d.is_finite(), "{c} {d}");
+        m.max((c - d).abs())
+    })
 }
 
 /// A round's cylinder and the sweep of its section along the round's edge are one surface:
@@ -169,26 +194,15 @@ fn a_cylinder_given_as_a_sweep_makes_the_same_patch() {
     let a = tangent(&sides, &cylinders);
     let b = tangent(&sides, &sweeps);
     assert!(b.faces.is_g1());
-    // The axes differ by the factor 3 alone, in the sides' leads and twists: `(e . a) / (a . a)
-    // a` rounds three times more there. From them to a control point, at most 72 roundings: 3 +
-    // 2 (an inner side's point) + 2 (an end derivative) + 3 (a cubic) + 8 (the raised mean) + 54
-    // (the blend's 24 products and sums, twice, and its 6). Each is of a term no larger than the
-    // net times a quartic's degree in each direction, 16.
-    let gap = |x: &NurbsSurface<3>, y: &NurbsSurface<3>| {
-        let (p, q) = (flat(x), flat(y));
-        assert_eq!(p.len(), q.len());
-        let size = p.iter().fold(0.0_f64, |m, c| m.max(c.abs()));
-        let gap = p
-            .iter()
-            .zip(&q)
-            .fold(0.0_f64, |m, (c, d)| m.max((c - d).abs()));
-        (gap, 2.0 * scx_num::certified::gamma(72) * 16.0 * size)
-    };
-    for (x, y) in a.faces.fill.faces.iter().zip(&b.faces.fill.faces) {
-        let (gap, bound) = gap(&nurbs_of(&a.body, *x), &nurbs_of(&b.body, *y));
-        println!("gap {gap:e}, bound {bound:e}");
-        assert!(gap <= bound, "{gap:e} past {bound:e}");
-    }
+    let (fill, swept) = (&a.faces.fill.faces, &b.faces.fill.faces);
+    assert_eq!(fill.len(), swept.len());
+    let worst = fill
+        .iter()
+        .zip(swept)
+        .map(|(x, y)| apart(&nurbs_of(&a.body, *x), &nurbs_of(&b.body, *y)))
+        .fold(0.0_f64, f64::max);
+    assert!(worst <= SWEEP_DRIFT, "{worst:e} past {SWEEP_DRIFT:e}");
+    assert_eq!(a.faces.outer.len(), b.faces.outer.len());
     for (k, (x, y)) in a.faces.outer.iter().zip(&b.faces.outer).enumerate() {
         let (Tangency::Within { angle: p }, Tangency::Within { angle: q }) =
             (x.tangency, y.tangency)
