@@ -296,6 +296,36 @@ fn rows_of_a_higher_order_pole_on_a_side_are_no_pinch() {
     assert_eq!(simple.flaws, vec![row]);
 }
 
+/// The net of [`rows_of_a_higher_order_pole_on_a_side_are_no_pinch`], flat, its second row two
+/// points `d = 2^-22` apart, which the row test takes for one (t2, batch 1222iH). Across the
+/// rows `S` runs by `u^2 - 2 d u (1 - u)`, zero at `u = 2 d / (1 + 2 d)`, inside the span: the
+/// surface pinches to a point there and turns over, so the row keeps its flag. Either way
+/// round, and from either end.
+#[test]
+fn a_row_of_two_near_points_beside_a_pole_is_a_pinch() {
+    let d = 1.0 / 4_194_304.0;
+    let at = |i: usize, j: usize| {
+        [
+            [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+            [[1.0, 0.0, 0.0], [1.0, -d, 0.0]],
+            [[2.0, 0.0, 0.0], [2.0, 1.0, 0.0]],
+        ][i][j]
+    };
+    let row = |axis| vec![Flaw::DegenerateRow { axis, index: 1 }];
+    let (two, one) = (|| clamped(2, &[]), || clamped(1, &[]));
+    for high in [false, true] {
+        let i = |i: usize| if high { 2 - i } else { i };
+        let along_u = nurbs_health(&surface(two(), one(), |k, j| at(i(k), j)));
+        assert_eq!(along_u.flaws, row(ParamAxis::U));
+        let along_v = nurbs_health(&surface(one(), two(), |j, k| at(i(k), j)));
+        assert_eq!(along_v.flaws, row(ParamAxis::V));
+        // two points stored alike are the side's pole
+        let pole = |k: usize, j: usize| if k == 1 { at(1, 0) } else { at(k, j) };
+        let h = nurbs_health(&surface(two(), one(), |k, j| pole(i(k), j)));
+        assert!(h.is_healthy(), "{h:?}");
+    }
+}
+
 #[test]
 fn point_and_curve_are_flagged() {
     let point = surface(clamped(1, &[]), clamped(1, &[]), |_, _| [3.0, 4.0, 5.0]);

@@ -52,8 +52,8 @@
 //! pin's gating runs it on a net without a degenerate row.
 //!
 //! A third (PF3286): rows beside a side that is a point are that side's pole, of a higher
-//! order, where the first span's only other row is not a point ([`pole_rows`]). The surface
-//! is then a point nowhere in the span but on the side. A loft between two circles touching
+//! order, where each is one control point exactly and the first span's only other row is not
+//! a point ([`pole_rows`]). The surface is then a point nowhere in the span but on the side. A loft between two circles touching
 //! at a point, cut there, ends so: both circles leave the touch along one tangent, so their
 //! next control points are one point too. The normal does vanish on the side, as on any pole,
 //! so the regularity proof cannot clear it.
@@ -67,7 +67,7 @@ use scx_num::math::{EFF_ZERO, EFF_ZERO_DEG};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::closure::{Tol, closes};
-use scx_nurbs_surface::{NurbsSurface, ParamAxis, Regularity};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis, Regularity};
 
 /// The pin's tolerance for the net tests, `SM_ZONE_TOL_3D / 10` (upstream: "need a real
 /// tolerance here - this one is just made up").
@@ -439,12 +439,21 @@ fn degenerate_row(s: &NurbsSurface<3>, net: &[Vec<Point3>], tol: f64) -> Option<
 
 /// How many rows of the net along `axis` at its low and its high end make a pole of that side
 /// (0 for a side that is no such pole), `points` saying which rows are point sized: the end's
-/// whole Bezier span but its innermost row, where that one is not a point, the span ends in a
-/// knot of full multiplicity (or is the only one), and each of its rows has one weight. On the
-/// span `S(t, .) = (point sum + B(t) w Q(.)) / W(t)` with `B` the innermost row's basis
-/// function, which is 0 on the side only: every other iso line is a copy of the row `Q`, so
-/// none is a point.
+/// whole Bezier span but its innermost row, where that one is not a point, each of the others
+/// is one control point stored alike throughout, the span ends in a knot of full multiplicity
+/// (or is the only one), and each of its rows has one weight. On the span
+/// `S(t, .) = (point sum + B(t) w Q(.)) / W(t)` with `B` the innermost row's basis function,
+/// which is 0 on the side only: every other iso line is a copy of the row `Q`, so none is a
+/// point. A row whose points differ at all, however little, is no such row: near the side it
+/// outweighs `B Q`, and can cancel it there.
 fn pole_rows(s: &NurbsSurface<3>, axis: ParamAxis, points: &[bool]) -> [usize; 2] {
+    /// Row `i` along `axis` of `net`, no entries past its end.
+    fn along<T: Copy>(net: &Net<T>, axis: ParamAxis, i: usize) -> Vec<T> {
+        match axis {
+            ParamAxis::U => net.row(i).map_or_default(<[T]>::to_vec),
+            ParamAxis::V => net.rows().filter_map(|r| r.get(i).copied()).collect(),
+        }
+    }
     let p = s.degree(axis);
     let runs: Vec<usize> = s
         .knot_vector(axis)
@@ -454,13 +463,13 @@ fn pole_rows(s: &NurbsSurface<3>, axis: ParamAxis, points: &[bool]) -> [usize; 2
         .collect();
     let count = points.len();
     let one_weight = |i: usize| {
-        s.weights().is_none_or(|w| {
-            let row: Vec<f64> = match axis {
-                ParamAxis::U => w.rows().nth(i).map_or_default(<[f64]>::to_vec),
-                ParamAxis::V => w.rows().filter_map(|r| r.get(i).copied()).collect(),
-            };
-            row.windows(2).all(|w| w.first() == w.last())
-        })
+        s.weights()
+            .is_none_or(|w| along(w, axis, i).windows(2).all(|w| w.first() == w.last()))
+    };
+    let one_point = |i: usize| {
+        along(s.points(), axis, i)
+            .windows(2)
+            .all(|w| w.first() == w.last())
     };
     let last = runs.len().saturating_sub(1);
     [false, true].map(|high| {
@@ -477,8 +486,8 @@ fn pole_rows(s: &NurbsSurface<3>, axis: ParamAxis, points: &[bool]) -> [usize; 2
         };
         let span = run(0) == Some(p + 1) && run(1).is_some_and(|m| m >= p);
         let pole = span
-            && (0..p).all(|k| row(k).and_then(|i| points.get(i)) == Some(&true))
             && row(p).and_then(|i| points.get(i)) == Some(&false)
+            && (0..p).all(|k| row(k).is_some_and(one_point))
             && (0..=p).all(|k| row(k).is_some_and(one_weight));
         if pole { p } else { 0 }
     })
