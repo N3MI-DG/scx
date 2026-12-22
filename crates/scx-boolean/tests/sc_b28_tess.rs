@@ -21,13 +21,14 @@ use std::sync::Arc;
 use scx_boolean::BooleanOp;
 use scx_brep::{Brep, Document};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::frame::Sense;
 use scx_num::units::Resolution;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 use scx_tess::{
     CurvedFaces, FaceModes, MESH_MIN_ANGLE, Mesh, MeshTolerance, PlanStats, PlanarFaces, TessSpec,
-    face_id, plan, spec_for,
+    display_plan, face_id, plan, spec_for,
 };
 use scx_testkit::bodies::made::{Segment, sphere};
 
@@ -52,6 +53,15 @@ fn mesh_with(body: &Brep, spec: &TessSpec) -> (Mesh, PlanStats) {
     let (m, stats) = plan(body, spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
     assert!(stats.unmeshed.is_empty(), "{:?}", stats.unmeshed);
     (m, stats)
+}
+
+/// The mesh SolidCraft exports with "Certify geometry" off, its default: [`display_plan`]
+/// under `Proofs::Sample`, with nothing left out.
+fn sampled(body: &Brep, spec: &TessSpec) -> Mesh {
+    let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+    let (p, _) = display_plan(body, spec, Proofs::Sample, budget, stop).unwrap();
+    assert!(p.unmeshed.is_empty(), "{:?}", p.unmeshed);
+    p.mesh().clone()
 }
 
 /// SolidCraft's `Body::mesh(&MeshTolerance::chord(chord))`.
@@ -805,14 +815,10 @@ fn a_sphere_s_pole_rings_to_the_chord_alone_take_fewer_segments() {
     let chord = 0.05;
     let spec = export(chord);
     let (shaped, _) = mesh_with(&b, &spec);
-    let (to_chord, _) = mesh_with(
-        &b,
-        &spec.with_faces(FaceModes {
-            planar: PlanarFaces::Shaped,
-            curved: CurvedFaces::Chord,
-        }),
-    );
-    assert_eq!(open_sides(&to_chord, 1e-7), 0);
+    let modes = spec.clone().with_faces(FaceModes {
+        planar: PlanarFaces::Shaped,
+        curved: CurvedFaces::Chord,
+    });
     let at_poles = |m: &Mesh| {
         m.triangles
             .iter()
@@ -823,11 +829,70 @@ fn a_sphere_s_pole_rings_to_the_chord_alone_take_fewer_segments() {
             })
             .count()
     };
-    let (few, many) = (at_poles(&to_chord), at_poles(&shaped));
-    assert!(few > 0 && few < many, "{few} to the chord, {many} shaped");
-    assert!(to_chord.triangles.len() <= shaped.triangles.len());
-    for t in &to_chord.triangles {
-        let off = 10.0 - from_origin(corners(&to_chord, t));
-        assert!(off <= chord * 1.0001, "a facet {off} off the sphere");
+    for (shaped, to_chord) in [
+        (shaped, mesh_with(&b, &modes).0),
+        (sampled(&b, &spec), sampled(&b, &modes)),
+    ] {
+        assert_eq!(open_sides(&to_chord, 1e-7), 0);
+        let (few, many) = (at_poles(&to_chord), at_poles(&shaped));
+        assert!(few > 0 && few < many, "{few} to the chord, {many} shaped");
+        assert!(to_chord.triangles.len() <= shaped.triangles.len());
+        for t in &to_chord.triangles {
+            let off = 10.0 - from_origin(corners(&to_chord, t));
+            assert!(off <= chord * 1.0001, "a facet {off} off the sphere");
+        }
+    }
+}
+
+/// SolidCraft's `run_flat_and_curved_faces_control_mesh_export_and_reject_invalid_values`
+/// (#25950's strip, 3 x 120 on a radius of 5.88 m through 45 degrees), proved and sampled:
+/// its thin flat rings are shaped by cutting the edges they share with the walls very finely.
+/// Walls to the chord alone take those cuts at their own edges, not across the whole wall, so
+/// the mesh has fewer triangles than shaped; with the flat faces compact it has fewer still.
+#[test]
+fn a_thin_strips_walls_to_the_chord_do_not_carry_their_edges_cuts_across() {
+    let up = [0.0, 0.0, 1.0];
+    let tube = run(
+        &rod([0.0; 3], up, 5883.0, 120.0),
+        &rod([0.0, 0.0, -1.0], up, 5880.0, 122.0),
+        BooleanOp::Subtract,
+    );
+    // Two quarter planes 45 degrees apart: the box on x and y > 0, less the box on y > x.
+    let quarter = run(
+        &tube,
+        &cuboid([0.0; 3], [5884.0, 5884.0, 120.0]),
+        BooleanOp::Intersect,
+    );
+    let turned = frame([0.0, 0.0, -1.0], up, [1.0, 1.0, 0.0]);
+    let past = vec![
+        Segment::line(p(0.0, 0.0), p(9000.0, 0.0)),
+        Segment::line(p(9000.0, 0.0), p(9000.0, 9000.0)),
+        Segment::line(p(9000.0, 9000.0), p(0.0, 9000.0)),
+        Segment::line(p(0.0, 9000.0), p(0.0, 0.0)),
+    ];
+    let strip = run(
+        &quarter,
+        &prism(past, vec![], &turned, 0.0, 122.0),
+        BooleanOp::Subtract,
+    );
+    clean(&strip, 1, "strip");
+    let chord = 0.9;
+    let modes = |planar, curved| export(chord).with_faces(FaceModes { planar, curved });
+    type Mesher = fn(&Brep, &TessSpec) -> Mesh;
+    let proved: Mesher = |b, s| mesh_with(b, s).0;
+    for (what, mesher) in [("proved", proved), ("sampled", sampled as Mesher)] {
+        let count = |planar, curved| {
+            let m = mesher(&strip, &modes(planar, curved));
+            assert_eq!(open_sides(&m, 1e-7), 0, "{what} {planar:?} {curved:?}");
+            m.triangles.len()
+        };
+        let shaped = count(PlanarFaces::Shaped, CurvedFaces::Shaped);
+        let to_chord = count(PlanarFaces::Shaped, CurvedFaces::Chord);
+        let compact = count(PlanarFaces::Compact, CurvedFaces::Shaped);
+        let both = count(PlanarFaces::Compact, CurvedFaces::Chord);
+        assert!(
+            both <= compact && compact < to_chord && to_chord < shaped,
+            "{what}: {shaped} shaped, {to_chord} to the chord, {compact} compact, {both} both"
+        );
     }
 }
