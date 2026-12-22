@@ -67,6 +67,7 @@ mod sc_b33_bodyq;
 mod sc_body_queries;
 mod sc_repin_c10_contact;
 mod sc_repin_c12_contact;
+mod sc_weld_joints;
 mod section_nearest;
 mod sheet_seams;
 mod spacing;
