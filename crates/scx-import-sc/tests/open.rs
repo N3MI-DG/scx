@@ -692,6 +692,70 @@ fn boxes(each: &[([f64; 3], [f64; 3])]) -> record::Brep {
     faceted(&points, &shells, regions)
 }
 
+/// The pin's `each_inside_out_cavity_of_a_record_is_turned_on_its_own` (solidcore#34366,
+/// #33612): the 40 x 20 x 20 block less the 10 mm cube at (5, 5, 5) and the 8 mm cube at
+/// (25, 6, 6), with either cavity's shell, or both, turned inside out. A heal turns each on its
+/// own and says so: 18 faces, 36 edges and 24 vertices, volume `16000 - 1000 - 512`, area
+/// `4000 + 600 + 384`, as the record written the right way round.
+#[test]
+fn each_inside_out_cavity_is_turned_on_its_own() {
+    let block = ([0.0; 3], [40.0, 20.0, 20.0]);
+    let cavities = [
+        ([5.0; 3], [15.0; 3]),
+        ([25.0, 6.0, 6.0], [33.0, 14.0, 14.0]),
+    ];
+    let points: Vec<[f64; 3]> = [block, cavities[0], cavities[1]]
+        .iter()
+        .flat_map(|&(lo, hi)| corners(lo, hi))
+        .collect();
+    let record = |turned: [bool; 2]| {
+        let mut cycles = [box_cycles(0), box_cycles(8), box_cycles(16)];
+        for (cavity, inward) in cycles.iter_mut().skip(1).zip(turned) {
+            if !inward {
+                // a cavity's normals point into it, out of the material
+                for c in cavity {
+                    c.reverse();
+                }
+            }
+        }
+        let shells: Vec<Vec<&[usize]>> = cycles
+            .iter()
+            .map(|s| s.iter().map(Vec::as_slice).collect())
+            .collect();
+        let shells: Vec<&[&[usize]]> = shells.iter().map(Vec::as_slice).collect();
+        let region = |shells: &[u32], void| Region {
+            shells: shells.to_vec(),
+            void,
+        };
+        let regions = vec![
+            infinite(vec![0]),
+            region(&[0, 1, 2], false),
+            region(&[1], true),
+            region(&[2], true),
+        ];
+        faceted(&points, &shells, regions)
+    };
+    let right = opened(&record([false; 2]), Trust::Exact).unwrap();
+    for turned in [[false, false], [true, false], [false, true], [true, true]] {
+        let o = opened(&record(turned), Trust::Heal).unwrap();
+        let warned: Vec<_> = o.report.warnings.iter().map(|w| w.kind).collect();
+        let want = turned.iter().filter(|&&t| t).count();
+        assert_eq!(warned.len(), want, "{turned:?}: {warned:?}");
+        assert!(
+            warned
+                .iter()
+                .all(|k| matches!(k, WarningKind::ShellReversed)),
+            "{turned:?}: {warned:?}"
+        );
+        assert_eq!(counts(&o.body), [18, 36, 24], "{turned:?}");
+        assert_eq!(o.index.faces, right.index.faces, "{turned:?}");
+        assert_eq!(findings(&o.body), Vec::<String>::new(), "{turned:?}");
+        let (volume, area) = measures(&o.body);
+        near(volume, 14488.0, 1e-8, "volume");
+        near(area, 4984.0, 1e-8, "area");
+    }
+}
+
 /// The union of the opened `a` and `b`.
 fn united(a: &record::Brep, b: &record::Brep) -> Brep {
     let a = opened(a, Trust::Exact).unwrap().body;
