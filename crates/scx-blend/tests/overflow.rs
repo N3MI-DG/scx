@@ -24,8 +24,8 @@ use core::f64::consts::PI;
 use std::sync::Arc;
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Blended, Chamfer, EdgeOverflow, InsertError, Overflow, Size,
-    TurnChoice, blend, blend_with,
+    BlendAsk, BlendOptions, Blended, Chamfer, EdgeOverflow, InsertError, Size, TurnChoice, blend,
+    blend_with,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
