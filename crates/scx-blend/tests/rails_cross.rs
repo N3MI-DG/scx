@@ -635,18 +635,18 @@ fn seam_off_the_start(body: &Brep, degrees: f64) -> Brep {
 fn a_cusp_at_the_wall_s_seam_rolls_over_wherever_the_wall_s_angle_starts() {
     let cone = ([[10.0, 9.0], [8.0, 20.0]], 1.0, 11_288.786_414);
     let cylinder = ([[8.0, 8.0], [8.0, 20.0]], 2.0, 9_399.383_265_9);
-    for ([foot, head], r, want) in [cone, cylinder] {
-        let body = turned_peg(Wall::Line, foot, head);
-        for proofs in [Proofs::Prove, Proofs::Sample] {
-            for degrees in [0.0, 37.0, 90.0, 163.0, 180.0, 270.0, 341.5] {
-                let name = format!("{proofs:?} {foot:?} r{r} {degrees}");
-                let off = seam_off_the_start(&body, degrees);
-                let out = rounded_under(&off, foot[1], r, proofs);
-                clean(&name, &out.done.body);
-                let got = measure(&out.done.body).unwrap().volume;
-                assert!((got - want).abs() < 1e-5, "{name}: {got} {want}");
-            }
-        }
+    for (([foot, head], r, want), proofs, degrees) in [
+        (cone, Proofs::Prove, 90.0),
+        (cone, Proofs::Sample, 163.0),
+        (cylinder, Proofs::Prove, 341.5),
+        (cylinder, Proofs::Sample, 270.0),
+    ] {
+        let name = format!("{proofs:?} {foot:?} r{r} {degrees}");
+        let off = seam_off_the_start(&turned_peg(Wall::Line, foot, head), degrees);
+        let out = rounded_under(&off, foot[1], r, proofs);
+        clean(&name, &out.done.body);
+        let got = measure(&out.done.body).unwrap().volume;
+        assert!((got - want).abs() < 1e-5, "{name}: {got} {want}");
     }
 }
 

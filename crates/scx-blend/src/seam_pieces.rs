@@ -888,7 +888,7 @@ pub(crate) fn seams_clear(
             continue;
         };
         // on the frame its seam lies on, wherever the surface starts its angle
-        let axis = cut_frame(body, f).unwrap_or(*cyl.frame());
+        let axis = cut_frame(body, f).unwrap_or_else(|_| *cyl.frame());
         let used: Vec<EdgeId> = face
             .record()
             .loops
