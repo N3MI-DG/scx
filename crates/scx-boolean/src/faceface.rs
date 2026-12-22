@@ -6714,10 +6714,11 @@ fn pairs<'o>(
         // a fact not proved is refused, never traced (`tangent_along`).
         if let Some(&(_, _, side, fact)) = found.tangent.iter().find(|t| (t.0, t.1) == (fa, fb)) {
             budget.charge(1)?;
-            let (plane, net, uv) = match side {
-                Side::A => (sb, &*ta.0, &ua),
-                Side::B => (sa, &*tb.0, &ub),
+            let (plane, own, read, uv) = match side {
+                Side::A => (sb, sa, &ta, &ua),
+                Side::B => (sa, sb, &tb, &ub),
             };
+            let read = crate::tangent_along::NetRead::of(own, uv, (&read.0, read.1));
             let contact = match fact {
                 crate::Fact::CrossesAlong { .. } => crate::tangent_along::Contact::Crossing,
                 crate::Fact::TangentAlong { order, .. } => {
@@ -6725,7 +6726,10 @@ fn pairs<'o>(
                 }
                 _ => crate::tangent_along::Contact::TANGENT,
             };
-            match crate::tangent_along::meets_along(plane, net, uv, reach, contact) {
+            let met = read.map_or(crate::tangent_along::Tangent::NoProof, |read| {
+                crate::tangent_along::meets_along(plane, &read, reach, contact)
+            });
+            match met {
                 crate::tangent_along::Tangent::Proved { .. } => continue,
                 // No outcome of the check refutes the fact (PF2753): unsupported, not false.
                 crate::tangent_along::Tangent::NoProof => {
