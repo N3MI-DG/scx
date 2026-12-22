@@ -205,6 +205,21 @@ point round_past_rod_end_low
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
   expect ahead
 
+point round_past_rod_end_low_nurbs
+  note NURBS twin of round_past_rod_end_low: lean 27.5 on the cylinders' NURBS images; scx refuses them (blend_unrolled: the crease ring takes analytic cylinders only, PF6205) where it builds the analytic base; the pin refuses both (TooLarge).
+  row PF6205
+  mode sample
+  param blend round
+  param lean 27.5
+  param nurbs on
+  param rb 0.49
+  param size 0.1
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":3,"outcome":"blend_unrolled","rank":0,"volume":null}
+  twin scx PF6205 verdict right=analytic
+  equivalence required the shape exists on either input: the round run past both rails' ends and cut by the disc's plane is the same solid on the cylinders' NURBS images, so a refusal of the images is no answer
+
 point round_past_rod_end_dip_low
   note Lean 29.9, just inside topology iii (29.87 to 30.31236): the rib at the round's seam dips back across the disc's plane, which cuts the round in two (the disc's crescent and a planar crescent on the boss's ellipse); scx builds the derived 20.421501883768 (PF6104); the pin refuses (TooLarge).
   mode sample
@@ -215,6 +230,21 @@ point round_past_rod_end_dip_low
   param size 0.1
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
   expect ahead
+
+point round_past_rod_end_dip_low_nurbs
+  note NURBS twin of round_past_rod_end_dip_low: lean 29.9 on the cylinders' NURBS images; scx refuses them (blend_unrolled: the crease ring takes analytic cylinders only, PF6205) where it builds the analytic base; the pin refuses both (TooLarge).
+  row PF6205
+  mode sample
+  param blend round
+  param lean 29.9
+  param nurbs on
+  param rb 0.49
+  param size 0.1
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":3,"outcome":"blend_unrolled","rank":0,"volume":null}
+  twin scx PF6205 verdict right=analytic
+  equivalence required the shape exists on either input: the round cut in two across its seam by the disc's plane is the same solid on the cylinders' NURBS images, so a refusal of the images is no answer
 
 point round_past_rod_end_dip
   note Lean 30, topology iii: the disc's plane cuts the round in two across its seam; scx builds the derived 20.421406896708, two faces more than the union (PF6104); the pin refuses (TooLarge).
@@ -227,6 +257,21 @@ point round_past_rod_end_dip
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
   expect ahead
 
+point round_past_rod_end_dip_nurbs
+  note NURBS twin of round_past_rod_end_dip: lean 30 on the cylinders' NURBS images; scx refuses them (blend_unrolled: the crease ring takes analytic cylinders only, PF6205) where it builds the analytic base; the pin refuses both (TooLarge).
+  row PF6205
+  mode sample
+  param blend round
+  param lean 30.0
+  param nurbs on
+  param rb 0.49
+  param size 0.1
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":3,"outcome":"blend_unrolled","rank":0,"volume":null}
+  twin scx PF6205 verdict right=analytic
+  equivalence required the shape exists on either input: the round cut in two across its seam by the disc's plane is the same solid on the cylinders' NURBS images, so a refusal of the images is no answer
+
 point round_past_rod_end_dip_high
   note Lean 30.3, near topology iii's high edge (30.31236, where the boss's rail stops reaching the plane); scx builds the derived 20.420917958102 (PF6104); the pin refuses (TooLarge).
   mode sample
@@ -237,3 +282,18 @@ point round_past_rod_end_dip_high
   param size 0.1
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
   expect ahead
+
+point round_past_rod_end_dip_high_nurbs
+  note NURBS twin of round_past_rod_end_dip_high: lean 30.3 on the cylinders' NURBS images; scx refuses them (blend_unrolled: the crease ring takes analytic cylinders only, PF6205) where it builds the analytic base; the pin refuses both (TooLarge).
+  row PF6205
+  mode sample
+  param blend round
+  param lean 30.3
+  param nurbs on
+  param rb 0.49
+  param size 0.1
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":3,"outcome":"blend_unrolled","rank":0,"volume":null}
+  twin scx PF6205 verdict right=analytic
+  equivalence required the shape exists on either input: the round cut in two across its seam by the disc's plane is the same solid on the cylinders' NURBS images, so a refusal of the images is no answer
