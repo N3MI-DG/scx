@@ -60,14 +60,14 @@ use super::three_two::{oriented, rib_on_patch};
 use super::{MixedError, Solved, run_faces, trim_to};
 use crate::corner::{
     At, BlendOptions, CornerError, CornerEvent, CornerFace, CornerRoute, EdgeSetback, SetbackError,
-    SetbackWhy, SidesFrom, bend_of, classify, closed_setbacks, crossing_stations, ends_at, face_at,
-    line_away, rail_lines, setbacks, span_room, unasked_least,
+    SetbackWhy, SidesFrom, bend_of, classify, closed_setbacks, ends_at, face_at, line_away,
+    rail_lines, setbacks, span_room, unasked_least,
 };
 use crate::fill::{CornerFill, FillError};
 use crate::law_hole::{hole_fill, point_spring};
 use crate::plan::Bend;
 use crate::setback::{
-    HoleError, HoleSection, SectionForm, SetbackHole, SpringForm, loop_of, loop_order, section,
+    HoleError, HoleSection, SectionForm, SetbackHole, SpringForm, arc, loop_of, loop_order,
 };
 use crate::{BlendAsk, BlendFace, Corner, FaceEnd, Plan, Rib};
 
@@ -416,23 +416,29 @@ pub(crate) fn n_sided(corner: &Corner) -> bool {
 }
 
 /// The hole of the convex N x N corner `corner` of more than four ball rounds between planes
-/// (row `PF5933`, [`crate::corner::mixed_convex_nxn`]), as the pin's regular topology makes it
-/// (`make_convex_nxn_corner_topology` without a setback): on each face the rails of the two
-/// rounds beside it cross (its `RailXRail` vertex), and each round ends on its cross-section
-/// rib between its two crossings. Where both crossings of every round lie at one distance
-/// along its edge, that rib is the round's section there, the arc of its ball, and the corner
-/// is the setback hole of every round set back to its least ([`crate::corner::setbacks`]),
-/// each spring a point ([`SpringForm::Point`]): the hole the fill machinery of the vertex
-/// blend (row `BL14d`) takes. The pin's rib between crossings at different distances (drafted
-/// faces) is no section; that hole is refused ([`HoleError::RibOffSection`]).
+/// (rows `PF5933`, `PF6121`, [`crate::corner::mixed_convex_nxn`]), as the pin's regular
+/// topology makes it (`make_convex_nxn_corner_topology` without a setback): on each face the
+/// rails of the two rounds beside it cross (its `RailXRail` vertex, a closed-form crossing of
+/// two lines in the face's plane), and each round ends on its cross-section rib between its
+/// two crossings (the pin's `FilletBrep::calc_cross_section`). Each rib is [`rib`]
+/// ([`SectionForm::Rib`]): the round's arc between its crossings carried along its axis by a
+/// cubic that turns its tangent at each crossing onto the other round's rail, so the patch
+/// can be tangent to both rounds there (why the pin's ellipse rib does not serve: [`rib`]). Where that lift is zero to rounding
+/// (untapered: the crossings at one distance along the round, the rails there square to it)
+/// the rib is the round's section, the arc of its ball ([`SectionForm::Arc`]), as one
+/// rational quadratic. Each spring is a point ([`SpringForm::Point`]); the hole is the
+/// one the fill machinery of the vertex blend (row `BL14d`) takes, each round's setback its
+/// least ([`crate::corner::setbacks`]) with its section's points its rib's ends.
 ///
-/// Work: the corner's closed-form setbacks; one arc per round.
+/// Work: the corner's closed-form setbacks; one crossing of two lines per face; one rib per
+/// round, a rational quadratic arc, of degree 5 where lifted (one cubic Hermite lift).
 ///
 /// # Errors
 ///
 /// [`HoleError::Setback`] as [`crate::corner::setbacks`]; [`HoleError::NoLoop`] where the
-/// faces close in no one loop; [`HoleError::RibOffSection`] as above;
-/// [`HoleError::NoCentre`] for a section with no ball.
+/// faces close in no one loop; [`HoleError::Pinched`] where the rails on a face do not cross;
+/// [`HoleError::NotCircle`] for a round that is no cylinder; [`HoleError::NoCentre`]
+/// for a rib not made on its round.
 pub(crate) fn hole(
     body: &Brep,
     plan: &Plan,
@@ -443,12 +449,10 @@ pub(crate) fn hole(
     let v = corner.vertex();
     let bad_loop = HoleError::NoLoop { vertex: v };
     let tol = body.resolution().approx().mm();
-    let at = body.vertex(v).ok_or(bad_loop)?.point();
     let mut sets: Vec<(EdgeSetback, Vec3)> = Vec::with_capacity(corner.blended().len());
     for s in closed_setbacks(body, plan, asks, corner, opts)? {
         let (a, _) = line_away(body, s.edge, v).ok_or(HoleError::NoCentre { edge: s.edge })?;
-        // each rail is a line along the edge: its end at the least, where it meets the rail
-        // beside it on one of its faces
+        // each rail is a line along the edge: its end at the least
         let back = a * (s.chosen.mm() - s.least.mm());
         let [p, q] = s.section;
         sets.push((
@@ -470,6 +474,24 @@ pub(crate) fn hole(
             .ok_or(bad_loop)
     };
     let n = order.len();
+    // on each face, where the rails of the round before it in the loop and the round after
+    // cross (the pin's RailXRail vertex), as a point of each round's own rail: one point up
+    // to the rails' gap, within the body's accuracy
+    let mut crossings: Vec<[Point3; 2]> = Vec::with_capacity(n);
+    for k in 0..n {
+        let (i, face) = *order.get(k).ok_or(bad_loop)?;
+        let (j, _) = *order.get((k + 1) % n).ok_or(bad_loop)?;
+        let (si, ai) = *sets.get(i).ok_or(bad_loop)?;
+        let (sj, aj) = *sets.get(j).ok_or(bad_loop)?;
+        let (p, q) = (end_on(&si, face)?, end_on(&sj, face)?);
+        let pinched = HoleError::Pinched { face };
+        let (s, t) = scx_algo::geom::line::line_line_closest_point(p, ai, q, aj).ok_or(pinched)?;
+        let (x, y) = (p + ai * s, q + aj * t);
+        if x.distance(y) > tol || x.distance(y).is_nan() {
+            return Err(pinched);
+        }
+        crossings.push([x, y]);
+    }
     let mut out = SetbackHole {
         vertex: v,
         setbacks: Vec::with_capacity(n),
@@ -481,74 +503,191 @@ pub(crate) fn hole(
         let (_, prev_face) = *order.get((k + n - 1) % n).ok_or(bad_loop)?;
         let (j, _) = *order.get((k + 1) % n).ok_or(bad_loop)?;
         let (si, ai) = *sets.get(i).ok_or(bad_loop)?;
-        let (sj, _) = *sets.get(j).ok_or(bad_loop)?;
-        let (p_prev, p) = (end_on(&si, prev_face)?, end_on(&sj, next_face)?);
-        let mine = end_on(&si, next_face)?;
-        // both rounds' rails end at their crossing on the face: the pin's RailXRail vertex
-        if mine.distance(p) > tol || mine.distance(p).is_nan() {
-            return Err(HoleError::RibOffSection { edge: si.edge });
-        }
-        let foot = at + ai * si.chosen.mm();
-        out.sections.push(section(
-            si.edge,
-            ai,
-            foot,
-            [p_prev, mine],
-            [prev_face, next_face],
-        )?);
+        let (sj, aj) = *sets.get(j).ok_or(bad_loop)?;
+        let (h, _) = *order.get((k + n - 1) % n).ok_or(bad_loop)?;
+        let (_, a_prev) = *sets.get(h).ok_or(bad_loop)?;
+        let [_, from] = *crossings.get((k + n - 1) % n).ok_or(bad_loop)?;
+        let [to, _] = *crossings.get(k).ok_or(bad_loop)?;
+        let faces = [prev_face, next_face];
+        let section = rib(plan, si.edge, ai, [from, to], faces, [a_prev, aj])?;
+        let [from, to] = section.ends;
+        out.sections.push(section);
         out.springs
-            .push(point_spring(next_face, [si.edge, sj.edge], mine)?);
-        out.setbacks.push(si);
+            .push(point_spring(next_face, [si.edge, sj.edge], to)?);
+        let [f0, f1] = si.faces;
+        let end = |f: FaceId| if f == prev_face { from } else { to };
+        out.setbacks.push(EdgeSetback {
+            section: [end(f0), end(f1)],
+            ..si
+        });
     }
     Ok(out)
 }
 
-/// How the convex N x N corner of more than four rounds ends its rounds, chosen once for the
-/// whole corner from its rails' crossings before anything is built (rows `PF5933`, `PF5994`;
-/// t2 1221zzRT).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Ends {
-    /// Every round's two crossings lie at one station along its edge, the corner not the
-    /// crossing class: each round ends at them, on its section ([`hole`], row `PF5933`).
-    AtCrossings,
-    /// The crossing of two continuing convex ridges ([`crossing_class`]), its rounds' crossings
-    /// apart or not: every round is set back past both its crossings ([`crossing_hole`], row
-    /// `PF5994`). Two ridges crossing square have every round's two crossings at one station;
-    /// ended there, the patch is 0.06 to 0.10 rad off its rounds (`two_rotated_boxes` at r 1).
-    PastCrossings,
+/// How many motions since it was made a body's coordinates may carry the rounding of
+/// ([`lift_rounding`]).
+const MOTIONS: f64 = 8.0;
+
+/// The most a rib's lift ([`rib`]) can be by rounding alone, where it is exactly none: `reach`
+/// the largest distance of its ends and its axis's point from the origin, `apart` its ends'
+/// distance and `turn` its arc's longest end derivative.
+///
+/// First order, in roundings `u = EPSILON / 2`, each operation on a length up to `reach` one
+/// `u reach`. A crossing:
+/// - its edge's foot 11: `at - o` 2 (`|at - o| <= 2 reach`), the dot 6, times the direction 2,
+///   the sum 1;
+/// - the section's rail end from the foot 6: along the edge 2, across the face 4; back to the
+///   least 3;
+/// - the rails' crossing 26: the plane's normal 14 (two crosses of 3 and two normalisings of
+///   4), the difference 2, the dots 6 and 3, the quotient 1; on to it along the rail 2;
+/// - put on the cylinder 8 (the foot 5, the ratio 2, the product 1);
+///
+/// 56 in all, and 16 for each motion (six operations a coordinate and three roundings in the
+/// matrix's entries, in length `sqrt 3` times those). A unit direction: 4 (normalised), and 16
+/// for each motion (five operations a component, the matrix's three, normalised). So with
+/// `e` a crossing's and `t` a direction's: `dz = (to - from) . z` is off by
+/// `2 e + (t + 4) apart`, and an end's `m / 3 = (a . z)(d . a) / (3 |a x z|^2)`, whose `a . z` is
+/// zero but for `2 t + 3`, by `(2 t + 3) turn / 3`.
+fn lift_rounding(reach: f64, apart: f64, turn: f64) -> f64 {
+    let (e, t) = (56.0 + 16.0 * MOTIONS, 4.0 + 16.0 * MOTIONS);
+    0.5 * f64::EPSILON * (2.0 * e * reach + (t + 4.0) * apart + (2.0 * t + 3.0) * turn / 3.0)
 }
 
-/// The corner's [`Ends`]: on each round the stations of its two crossings, from the vertex's
-/// foot on its line ([`crate::corner::crossing_stations`], the foot its sections stand on, row
-/// `PF5999`), compared at the body's accuracy, the hole's coincidence. Every round's two
-/// within it: [`Ends::AtCrossings`]. One round's resolved apart: [`HoleError::RibOffSection`]
-/// (the drafted corners of row `PF6121` are not this route's). The crossing class is
-/// [`Ends::PastCrossings`] either way. Work: two 2 x 2 solves a round.
+/// Round `edge`'s rib from `ends[0]` to `ends[1]` (on `faces`), its crossings with the rails
+/// of the rounds beside it on those faces, whose edges run along `partners` ([`hole`], row
+/// `PF6121`): its ball's arc about the axis from `ends[0]`, round to the angle of `ends[1]`
+/// (one rational quadratic, [`crate::law_coons::arc_crv`]), carried along the axis by the
+/// cubic `h` of `h(0) = 0`, `h(1) = dz` (the ends' distance along the axis) whose slopes at
+/// the ends turn the rib's tangent there onto the partner's rail: the rational curve of degree
+/// 5 whose homogeneous points are the arc's times `1 + (h, 0)`, on the round's cylinder
+/// exactly (its radial part is the arc's, whose ends are put on the cylinder first: an arc
+/// between points of unequal distance from the axis leaves it between them). Where `h` is
+/// zero (the ends at one distance along the axis and each partner square to it, to the
+/// rounding of the coordinates, [`lift_rounding`]) the same curve is the round's section, kept as
+/// its arc.
+///
+/// Why the partner's rail: at a crossing `X` of rounds `i` and `j` the patch's sides are the
+/// ribs, `T_i` and `T_j` their tangents, and one twist must serve both sides' tangency:
+/// `T_j . W_i(T_i) = s T_i . W_j(T_j)`, `W` each cylinder's shape operator for its outward
+/// normal (`(1/r)` times the part square to its axis) and `s = N_i . N_j = +-1` (`-1` where
+/// a convex round meets a concave one, as at every crossing of this corner). `T_i` along `j`'s
+/// axis and `T_j` along `i`'s make both sides zero for either sign and any radii; ribs square
+/// to their axes meet it only where the axes are square (`T_i . T_j (1/r_i + 1/r_j) = 0`
+/// otherwise), and the pin's rib (`create_uv_curve`'s carried section, the ellipse in the
+/// plane through the ends) does not on drafted faces. Beyond the pin (own
+/// design; Brett ruled the smooth corner, D104).
 ///
 /// # Errors
 ///
-/// [`HoleError::Setback`] where a crossing has no closed form; [`HoleError::Unresolved`]
-/// where a station is not finite; [`HoleError::RibOffSection`] as above.
-fn ends(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> Result<Ends, HoleError> {
-    let v = corner.vertex();
-    let tol = body.resolution().approx().mm();
-    let mut apart = None;
-    for &e in corner.blended() {
-        let (_, [s0, s1]) = crossing_stations(body, plan, asks, corner, e)?;
-        if !(s0.is_finite() && s1.is_finite()) {
-            return Err(HoleError::Unresolved { vertex: v });
+/// [`HoleError::NotCircle`] where the round is no cylinder; [`HoleError::NoCentre`] where
+/// the arc has no span (its ends a half turn apart or more) or a partner runs along the axis.
+fn rib(
+    plan: &Plan,
+    edge: EdgeId,
+    along: Vec3,
+    ends: [Point3; 2],
+    faces: [FaceId; 2],
+    partners: [Vec3; 2],
+) -> Result<HoleSection, HoleError> {
+    let bad = HoleError::NoCentre { edge };
+    let not_round = HoleError::NotCircle { edge };
+    let (run, _) = crate::runout::run_of(plan, edge).ok_or(not_round)?;
+    let Some(ExactRound::Cylinder(cyl)) = run.exact() else {
+        return Err(not_round);
+    };
+    let frame = cyl.frame();
+    let (o, z, r) = (frame.origin(), frame.z().as_vec(), cyl.radius());
+    // the axis's point beside `p`, and `p` put on the cylinder square to the axis
+    let on = |p: Point3| {
+        let foot = o + z * (p - o).dot(z);
+        let out = p - foot;
+        let k = r.mm() / out.length();
+        k.is_finite().then(|| (foot, foot + out * k)).ok_or(bad)
+    };
+    let ((centre, from), (_, to)) = (on(ends[0])?, on(ends[1])?);
+    let ends = [from, to];
+    let dz = (to - from).dot(z);
+    let round = crate::law_coons::arc_crv(centre, from, to - z * dz).map_err(|_| bad)?;
+    let q = round.seg.first().ok_or(bad)?;
+    let [q0, q1, q2] = q.as_slice() else {
+        return Err(bad);
+    };
+    // the arc's derivative at each end, square to the axis: 2 (w1 / w0) (P1 - P0) and
+    // 2 (w1 / w2) (P2 - P1), P = the homogeneous point over its weight
+    let pt = |&[x, y, zz, w]: &[f64; 4]| Point3::new(x / w, y / w, zz / w);
+    let ([.., w0], [.., w1], [.., w2]) = (*q0, *q1, *q2);
+    let d0 = (pt(q1) - pt(q0)) * (2.0 * w1 / w0);
+    let d1 = (pt(q2) - pt(q1)) * (2.0 * w1 / w2);
+    // the lift's slope that turns the derivative `d` onto the partner `a`: with `a`'s part
+    // square to the axis along `d`, `d + z m` is `a` times `(d . a) / |a x z|^2`
+    let slope = |d: Vec3, a: Vec3| {
+        let m = a.dot(z) * d.dot(a) / a.cross(z).length_squared();
+        m.is_finite().then_some(m).ok_or(bad)
+    };
+    let [p0, p1] = partners;
+    let (m0, m1) = (slope(d0, p0)?, slope(d1, p1)?);
+    // the cubic Hermite lift in Bernstein form
+    let lift = [0.0, m0 / 3.0, dz - m1 / 3.0, dz];
+    // perf: a lift no larger than the rounding of the coordinates it is read from is none: the
+    // rib is then the section's arc, one rational quadratic (degree 2, not 5; the patch over
+    // six of degree 5 costs hundreds of times as much), the same curve to that rounding. An
+    // untapered body off the axes' directions reads its square crossings no closer than this.
+    let origin = Point3::new(0.0, 0.0, 0.0);
+    let reach = [from, to, o]
+        .map(|p| p.distance(origin))
+        .into_iter()
+        .fold(0.0, f64::max);
+    let rounding = lift_rounding(reach, to.distance(from), d0.length().max(d1.length()));
+    if lift.iter().all(|h| h.abs() <= rounding) {
+        return arc(edge, along, centre, r.mm(), ends, faces);
+    }
+    let curve = lifted(q, z, &lift)
+        .and_then(|c| to_curve(&c).ok())
+        .ok_or(bad)?;
+    Ok(HoleSection {
+        edge,
+        form: SectionForm::Rib {
+            origin: o,
+            axis: z,
+            radius: r,
+        },
+        curve: Curve::Nurbs(Arc::new(curve)),
+        over: Extent1d::new(0.0, 1.0).ok_or(bad)?,
+        ends,
+        faces,
+        along,
+    })
+}
+
+/// The rational quadratic span `arc` carried along `z` by the cubic lift of Bernstein
+/// coefficients `lift`: the arc (degree 2) times the lift, degree 5,
+/// `L_k = sum over i + j = k of C(2, i) C(3, j) / C(5, k) (q_i + z w_i h_j)`. With no lift it is
+/// the arc raised to degree 5, the same curve by the same parameter. `None` for a span of
+/// another degree.
+fn lifted(arc: &[[f64; 4]], z: Vec3, lift: &[f64; 4]) -> Option<Crv> {
+    let c2 = [1.0, 2.0, 1.0];
+    let c3 = [1.0, 3.0, 3.0, 1.0];
+    let c5 = [1.0, 5.0, 10.0, 10.0, 5.0, 1.0];
+    if arc.len() != c2.len() {
+        return None;
+    }
+    let mut seg = vec![[0.0; 4]; 6];
+    for (i, (qi, &ci)) in arc.iter().zip(&c2).enumerate() {
+        for (j, (&hj, &cj)) in lift.iter().zip(&c3).enumerate() {
+            let (slot, &ck) = seg.get_mut(i + j).zip(c5.get(i + j))?;
+            let f = ci * cj / ck;
+            let [x, y, zz, w] = *qi;
+            let [sx, sy, sz, sw] = slot;
+            *sx += f * (x + z.x * w * hj);
+            *sy += f * (y + z.y * w * hj);
+            *sz += f * (zz + z.z * w * hj);
+            *sw += f * w;
         }
-        if (s0 - s1).abs() > tol && apart.is_none() {
-            apart = Some(e);
-        }
     }
-    if crossing_class(body, plan, corner) {
-        return Ok(Ends::PastCrossings);
-    }
-    match apart {
-        None => Ok(Ends::AtCrossings),
-        Some(edge) => Err(HoleError::RibOffSection { edge }),
-    }
+    Some(Crv {
+        brk: vec![0.0, 1.0],
+        seg: vec![seg],
+    })
 }
 
 /// Whether `corner` (already the convex N x N corner of more than four ball rounds along
@@ -628,7 +767,7 @@ pub(crate) fn sets_back(
     here && crossing_class(body, plan, corner)
 }
 
-/// The hole of the crossing class (row `PF5994`, [`Ends::PastCrossings`]): the setback hole
+/// The hole of the crossing class (row `PF5994`, [`crossing_class`]): the setback hole
 /// ([`crate::setback::setback_hole`]), every round set back to its default or the setback
 /// asked, past both its crossings (its least is the farther, [`setbacks`]), its section the
 /// arc of its ball about the centre found from the vertex's foot on its line (row `PF5999`),
@@ -818,13 +957,12 @@ fn step(work: usize, budget: &mut Budget, stop: &Stop) -> Result<(), FillError> 
 
 /// The corner of `plan` at `w` where it is set back: by a setback fill
 /// ([`CornerRoute::ViaSetback`]) or by this route past the crossings
-/// ([`Ends::PastCrossings`]); `None` for any other corner, or none. Work: a unit for each
-/// corner of the plan.
+/// ([`crossing_class`]); `None` for any other corner, or none. Work: a unit for each corner
+/// of the plan.
 ///
 /// # Errors
 ///
-/// [`ends`]'s, where the corner there does not build either; [`FillError::Patch`] where
-/// `stop` is set or the budget runs out.
+/// [`FillError::Patch`] where `stop` is set or the budget runs out.
 fn set_back_at<'p>(
     body: &Brep,
     plan: &'p Plan,
@@ -840,7 +978,7 @@ fn set_back_at<'p>(
     };
     let set_back = match classify(body, plan, asks, c, opts) {
         CornerRoute::ViaSetback { .. } => true,
-        CornerRoute::ConvexNxN => n_sided(c) && ends(body, plan, asks, c)? == Ends::PastCrossings,
+        CornerRoute::ConvexNxN => n_sided(c) && crossing_class(body, plan, c),
         _ => false,
     };
     Ok(set_back.then_some(c))
@@ -956,24 +1094,27 @@ fn clear_on_face(
 }
 
 /// The convex N x N corner of more than four rounds filled: the pin's n-sided patch
-/// ([`hole_fill`]) over the hole its [`Ends`] choose, once for the whole corner. At the
-/// crossings, the rounds' sections there ([`hole`], row `PF5933`); past them, the crossing
-/// class's setback hole ([`crossing_hole`], row `PF5994`): eight arcs and eight parabola
-/// springs, sixteen sides, straight to the metered tangent fill (the setback fill's graph
-/// route needs a certificate axis of one sign the mixed corner has not,
-/// `planar_fill/certify.rs`). Each section is its arc as one rational quadratic span over
-/// `[0, 1]`, exactly the circle's points, beside its round's cylinder read as a cone of slope
-/// zero (the arc's centre, the circle's axis, the radius from the centre to the arc's start):
-/// the patch is then made tangent to it along the whole arc (`on_curved`), where the cylinder
-/// neighbour holds it along the axis only and leaves the outer joins 0.75 degrees off at r 3
-/// (t2 1220zzLK); each spring beside its face's plane. The patch must be proved G1 along every
-/// side, inner and outer; past the crossings also each side's edges within the resolution
-/// of its curve, and the patch one-to-one over one axis ([`over_one_axis`]): regular, unfolded
-/// and free of self-contact, which G1 alone does not show.
+/// ([`hole_fill`]) over one of two holes, chosen for the whole corner from its edges before
+/// anything is built ([`crossing_class`]). Where two convex ridges each run straight on
+/// through the vertex, the crossing class's setback hole past the rails' crossings
+/// ([`crossing_hole`], row `PF5994`): eight arcs and eight parabola springs, sixteen sides.
+/// Anywhere else the rounds' ribs at the crossings ([`hole`], rows `PF5933`, `PF6121`). Both
+/// go straight to the metered tangent fill (the setback fill's graph route needs a
+/// certificate axis of one sign the mixed corner has not, `planar_fill/certify.rs`).
+///
+/// Each arc is one rational quadratic span over `[0, 1]`, exactly the circle's points, and a
+/// lifted rib ([`rib`]) its own curve, each beside its round's cylinder read as a cone of
+/// slope zero: the patch is then made tangent to it along the whole side (`on_curved`, which
+/// takes a side running any way on the cylinder), where the cylinder neighbour holds it along
+/// the axis only and leaves the outer joins 0.75 degrees off at r 3 (t2 1220zzLK); each spring
+/// beside its face's plane. The patch must be proved G1 along every side, inner and outer;
+/// past the crossings also each side's edges within the resolution of its curve, and the patch
+/// one-to-one over one axis ([`over_one_axis`]): regular, unfolded and free of self-contact,
+/// which G1 alone does not show.
 ///
 /// # Errors
 ///
-/// [`FillError::Hole`] as [`ends`], [`hole`] and [`crossing_hole`]; [`FillError::Patch`] as
+/// [`FillError::Hole`] as [`hole`] and [`crossing_hole`]; [`FillError::Patch`] as
 /// [`scx_make::n_sided_tangent`]; [`FillError::ConvexNxNNotG1`] where a side is not proved
 /// tangent to its round, or the patch's faces to each other, within [`scx_make::G1_ANGLE`];
 /// [`FillError::ConvexNxNNotOneToOne`] past the crossings where a side is not bounded within
@@ -987,7 +1128,7 @@ pub(crate) fn fill(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<CornerFill, FillError> {
-    let past = ends(body, plan, asks, corner)? == Ends::PastCrossings;
+    let past = crossing_class(body, plan, corner);
     let hole = if past {
         crossing_hole(body, plan, asks, corner, opts, budget, stop)?
     } else {
@@ -995,26 +1136,44 @@ pub(crate) fn fill(
     };
     let side = |s: &HoleSection| {
         let no_ball = || FillError::Hole(HoleError::NoCentre { edge: s.edge });
-        let (SectionForm::Arc { centre, .. }, Curve::Circle(circle)) = (s.form, &s.curve) else {
-            return Err(FillError::Hole(HoleError::NotCircle { edge: s.edge }));
-        };
-        let [p, q] = s.ends;
-        let one_span = crate::law_coons::arc_crv(centre, p, q)
-            .ok()
-            .and_then(|c| to_curve(&c).ok())
-            .ok_or_else(no_ball)?;
-        Ok((
-            PatchSide::new(
-                Curve::Nurbs(Arc::new(one_span)),
-                Extent1d::new(0.0, 1.0).ok_or_else(no_ball)?,
-            ),
-            Neighbour::Cone {
-                origin: centre,
-                axis: circle.frame().z().as_vec(),
-                radius: p.distance(centre),
-                slope: 0.0,
-            },
-        ))
+        match (s.form, &s.curve) {
+            (SectionForm::Arc { centre, .. }, Curve::Circle(circle)) => {
+                let [p, q] = s.ends;
+                let one_span = crate::law_coons::arc_crv(centre, p, q)
+                    .ok()
+                    .and_then(|c| to_curve(&c).ok())
+                    .ok_or_else(no_ball)?;
+                Ok((
+                    PatchSide::new(
+                        Curve::Nurbs(Arc::new(one_span)),
+                        Extent1d::new(0.0, 1.0).ok_or_else(no_ball)?,
+                    ),
+                    Neighbour::Cone {
+                        origin: centre,
+                        axis: circle.frame().z().as_vec(),
+                        radius: p.distance(centre),
+                        slope: 0.0,
+                    },
+                ))
+            }
+            (
+                SectionForm::Rib {
+                    origin,
+                    axis,
+                    radius,
+                },
+                _,
+            ) => Ok((
+                PatchSide::new(s.curve.clone(), s.over),
+                Neighbour::Cone {
+                    origin,
+                    axis,
+                    radius: radius.mm(),
+                    slope: 0.0,
+                },
+            )),
+            _ => Err(FillError::Hole(HoleError::NotCircle { edge: s.edge })),
+        }
     };
     let (fill, g1) = hole_fill(body, hole, side, budget, stop)?;
     let vertex = corner.vertex();
@@ -1196,16 +1355,26 @@ fn face_way(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 mod tests {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::op::PlainCx;
+    use scx_brep::{Document, EdgeShape};
+    use scx_num::frame::Frame;
+    use scx_num::math::Affine;
+    use scx_nurbs::Approach;
+    use scx_surface::blend::Section;
+    use scx_testkit::bodies::made::{self, Region, Segment, Span};
+    use scx_testkit::relations::{self as rel, Map};
+
     use super::*;
+    use crate::Size;
 
     /// A cone search that is stopped or runs out of budget says which, so a caller that
     /// cancelled, or can give more, is told (t2 1221zzTZ: both were a defect).
     #[test]
     fn a_stop_and_a_spent_budget_keep_their_kinds() {
         let plane = Surface::Plane(scx_surface::Plane::new(
-            scx_num::frame::Frame::new(
+            Frame::new(
                 Point3::new(0.0, 0.0, 0.0),
                 Vec3::new(0.0, 0.0, 1.0),
                 Vec3::new(1.0, 0.0, 0.0),
@@ -1220,5 +1389,272 @@ mod tests {
         stop.set();
         let e = face_way(&plane, uv, d, &mut Budget::unlimited(), &stop).unwrap_err();
         assert_eq!(e.kind(), scx_num::error::ErrorKind::Cancelled);
+    }
+
+    /// The radius of every round.
+    const R: f64 = 3.0;
+
+    fn prism(pts: &[[f64; 2]], z: [f64; 2]) -> Brep {
+        let doc = Document::default();
+        let at = |i: usize| Point2::new(pts[i % pts.len()][0], pts[i % pts.len()][1]);
+        let segs = (0..pts.len())
+            .map(|i| Segment::line(at(i), at(i + 1)))
+            .collect();
+        let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+        let [lo, hi] = z.map(Length::from_mm);
+        made::extrude(&region, &Frame::WORLD, Span::new(lo, hi), &doc)
+            .unwrap()
+            .body
+    }
+
+    /// The untapered tower on its L of wings (`tests/six_edge_vertex.rs`), its vertex
+    /// `V = (5, 5, 10)` put `off` its edges' lines as a tolerant one, then moved by `map`, and
+    /// `f` of the plan and the hole of its six rounds' corner there.
+    fn on_hole<T>(map: &Map, off: Vec3, f: impl FnOnce(&Plan, &SetbackHole) -> T) -> T {
+        on_moved(&[map.affine], off, f)
+    }
+
+    /// [`on_hole`] with the body moved by `steps` one after another.
+    fn on_moved<T>(steps: &[Affine], off: Vec3, f: impl FnOnce(&Plan, &SetbackHole) -> T) -> T {
+        let ell = [
+            [-5.0, -5.0],
+            [15.0, -5.0],
+            [15.0, 5.0],
+            [5.0, 5.0],
+            [5.0, 15.0],
+            [-5.0, 15.0],
+        ];
+        let square = [[-5.0, -5.0], [5.0, -5.0], [5.0, 5.0], [-5.0, 5.0]];
+        let doc = Document::default();
+        let body = boolean(
+            &prism(&ell, [0.0, 10.0]),
+            &prism(&square, [10.0, 20.0]),
+            BooleanOp::Union,
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let at = Point3::new(5.0, 5.0, 10.0);
+        let v = body
+            .vertices()
+            .find(|v| v.point().distance(at) < 1e-9)
+            .unwrap()
+            .id();
+        let mut draft = body.edit();
+        let record = draft.vertex_mut(v).unwrap();
+        record.point = at + off;
+        if off.length() > 0.0 {
+            record.accuracy = Some(Arc::new(Recorded {
+                acc: Accuracy::new(Length::from_mm(4.0 * off.length())).unwrap(),
+                basis: Basis::Measured,
+            }));
+        }
+        let mut body = draft.finish(&doc).unwrap().0;
+        for &affine in steps {
+            let map = Map {
+                name: "step",
+                affine,
+                scale: 1.0,
+            };
+            body = rel::moved(&body, &map).unwrap();
+        }
+        let edges: Vec<EdgeId> = body
+            .edges()
+            .filter(|e| e.ends().contains(&v) && !matches!(e.shape(), EdgeShape::Collapsed))
+            .map(scx_brep::Edge::id)
+            .collect();
+        assert_eq!(edges.len(), 6);
+        let asks = [BlendAsk {
+            edges,
+            size: Size::Radius(Length::from_mm(R)),
+            section: Section::Circle,
+        }];
+        let plan = crate::plan::plan(
+            &body,
+            &asks,
+            Length::from_mm(1e-7),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let corner = plan
+            .corners()
+            .iter()
+            .find(|c| c.blended().len() == 6)
+            .unwrap();
+        let hole = hole(&body, &plan, &asks, corner, &BlendOptions::default()).unwrap();
+        f(&plan, &hole)
+    }
+
+    /// Row `PF6121`: untapered, every rib is the round's section as the setback hole makes it
+    /// (the arc of its ball, a circle), as before the row: along the axes, turned off them once
+    /// and up to [`MOTIONS`] times, and out at 1e3 and 1e6, where the crossings read a lift of
+    /// their rounding. A lifted rib is [`SectionForm::Rib`], on a degree 5 curve.
+    #[test]
+    fn untapered_no_rib_is_lifted_by_a_rounding() {
+        let mut maps = vec![Map::IDENTITY, rel::mirrored()];
+        for out in [0.0, 1e3, 1e6] {
+            let away = Affine::translation(Vec3::new(out, -out, out));
+            let (turn, mut affine) = (rel::turned().affine, away);
+            for _ in 0..8 {
+                affine = turn * affine;
+                maps.push(Map {
+                    name: "turned",
+                    affine,
+                    scale: 1.0,
+                });
+            }
+        }
+        for map in &maps {
+            on_hole(map, Vec3::ZERO, |_, hole| {
+                assert_eq!(hole.sections.len(), 6);
+                for s in &hole.sections {
+                    assert!(
+                        matches!(s.form, SectionForm::Arc { .. })
+                            && matches!(s.curve, Curve::Circle(_)),
+                        "{:?}: {s:?}",
+                        map.affine
+                    );
+                }
+            });
+        }
+    }
+
+    /// The same body moved one motion at a time, each rounding every coordinate.
+    #[test]
+    fn untapered_no_rib_is_lifted_after_eight_motions() {
+        for out in [0.0, 1e3, 1e6] {
+            let step =
+                Affine::translation(Vec3::new(out, -out, out) * 0.125) * rel::turned().affine;
+            let steps = [step; 8];
+            on_moved(&steps, Vec3::ZERO, |_, hole| {
+                for s in &hole.sections {
+                    assert!(matches!(s.form, SectionForm::Arc { .. }), "{out}: {s:?}");
+                }
+            });
+        }
+    }
+
+    /// A lift just past the rounding is the general rib's, one just within it the arc's.
+    #[test]
+    fn a_lift_past_the_rounding_is_kept() {
+        on_hole(&Map::IDENTITY, Vec3::ZERO, |plan, hole| {
+            let n = hole.sections.len();
+            for (k, s) in hole.sections.iter().enumerate() {
+                let partners = [(k + n - 1) % n, (k + 1) % n].map(|j| hole.sections[j].along);
+                let origin = Point3::new(0.0, 0.0, 0.0);
+                let reach = s
+                    .ends
+                    .map(|p| p.distance(origin))
+                    .into_iter()
+                    .fold(0.0, f64::max);
+                // a quarter arc: its ends sqrt 2 r apart, its end derivatives sqrt 2 r
+                let root = core::f64::consts::SQRT_2 * R;
+                let [from, to] = s.ends;
+                // at least the bound of `reach` read with no axis point, and at most the one
+                // with every point under 40 mm out
+                let (low, high) = (
+                    lift_rounding(reach, root, root),
+                    lift_rounding(40.0, 5.0, 5.0),
+                );
+                for (dz, lifted) in [(0.9 * low, false), (1.1 * high, true)] {
+                    for dz in [dz, -dz] {
+                        let ends = [from, to + s.along * dz];
+                        let made = rib(plan, s.edge, s.along, ends, s.faces, partners).unwrap();
+                        assert_eq!(
+                            matches!(made.form, SectionForm::Rib { .. }),
+                            lifted,
+                            "{dz}: {made:?}"
+                        );
+                    }
+                }
+            }
+        });
+    }
+
+    /// The rounds stand on their edges' lines, not on the vertex: with it 1e-6 mm off every
+    /// one of them, each rib has the same ends and stays on its round's cylinder (of the exact
+    /// vertex's section).
+    #[test]
+    fn a_tolerant_vertex_moves_no_rib() {
+        let exact = on_hole(&Map::IDENTITY, Vec3::ZERO, |_, hole| hole.sections.clone());
+        on_hole(&Map::IDENTITY, Vec3::new(1e-6, -1e-6, 1e-6), |_, hole| {
+            assert_eq!(hole.sections.len(), exact.len());
+            for s in &hole.sections {
+                let was = exact.iter().find(|x| x.edge == s.edge).unwrap();
+                let SectionForm::Arc { centre, .. } = was.form else {
+                    panic!("{was:?}");
+                };
+                for (face, end) in s.faces.iter().zip(s.ends) {
+                    let k = was.faces.iter().position(|f| f == face).unwrap();
+                    assert!(was.ends[k].distance(end) < 1e-12, "{s:?} was {was:?}");
+                }
+                for i in 0..=32 {
+                    let t = s.over.min() + s.over.length() * f64::from(i) / 32.0;
+                    let d = s.curve.point(t) - centre;
+                    let out = (d - s.along * d.dot(s.along)).length();
+                    assert!((out - R).abs() < 1e-12, "{out}: {s:?}");
+                }
+            }
+        });
+    }
+
+    /// Row `PF6121`: one law: the arc is the rib of no lift, and as the draft goes to zero the
+    /// lifted rib goes to it, position and derivative by the same parameter. Each untapered
+    /// rib's far end is moved `e` along its axis and its partners tipped `e` toward it, either
+    /// way: the lift's coefficients `[0, m0 / 3, dz - m1 / 3, dz]` are at most
+    /// `e (1 + sqrt 2 r / 3)` (a quarter arc's end derivative is `sqrt 2 r`), `2.42 e` at `r = 3`,
+    /// which bounds the move, and three times twice that its derivative's.
+    #[test]
+    fn the_lifted_rib_goes_to_the_arc_with_its_lift() {
+        // the rounding of points of coordinates to 20
+        let eps = 64.0 * f64::EPSILON * 20.0;
+        on_hole(&Map::IDENTITY, Vec3::ZERO, |plan, hole| {
+            let n = hole.sections.len();
+            for (k, s) in hole.sections.iter().enumerate() {
+                let partners = [(k + n - 1) % n, (k + 1) % n].map(|j| hole.sections[j].along);
+                let made =
+                    |ends, partners| rib(plan, s.edge, s.along, ends, s.faces, partners).unwrap();
+                assert_eq!(made(s.ends, partners), *s);
+                let SectionForm::Arc { centre, .. } = s.form else {
+                    panic!("{s:?}");
+                };
+                let [from, to] = s.ends;
+                let arc = crate::law_coons::arc_crv(centre, from, to).unwrap();
+                let flat = Curve::Nurbs(Arc::new(to_curve(&arc).unwrap()));
+                // the largest gap between points, and between derivatives
+                let gaps = |c: &Curve| {
+                    (0..=32).fold([0.0_f64; 2], |[p, d], i| {
+                        let t = f64::from(i) / 32.0;
+                        let side = if i == 32 {
+                            Approach::Below
+                        } else {
+                            Approach::Above
+                        };
+                        let [a, b] = [c, &flat].map(|c| c.jet::<1>(t, side));
+                        [
+                            p.max(c.point(t).distance(flat.point(t))),
+                            d.max((a.d[0] - b.d[0]).length()),
+                        ]
+                    })
+                };
+                let raised = lifted(&arc.seg[0], s.along, &[0.0; 4]).unwrap();
+                let [p, d] = gaps(&Curve::Nurbs(Arc::new(to_curve(&raised).unwrap())));
+                assert!(p <= eps && d <= 10.0 * eps, "raised: {p} {d}");
+                for e in [1e-3_f64, 1e-6, 1e-9, 1e-11]
+                    .into_iter()
+                    .flat_map(|e| [e, -e])
+                {
+                    let unit = 1.0 / (1.0 + e * e).sqrt();
+                    let tipped = partners.map(|p| (p + s.along * e) * unit);
+                    let rib = made([from, to + s.along * e], tipped);
+                    assert!(matches!(rib.form, SectionForm::Rib { .. }));
+                    let [p, d] = gaps(&rib.curve);
+                    let bound = 2.5 * e.abs();
+                    assert!(p <= bound + eps, "{e}: {p}");
+                    assert!(d <= 6.0 * bound + 10.0 * eps, "{e}: {d}");
+                }
+            }
+        });
     }
 }

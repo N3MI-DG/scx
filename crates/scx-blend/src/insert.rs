@@ -11975,17 +11975,6 @@ fn once(
         }
     })
     .map_err(|e| match (two, plane) {
-        // the convex N x N corner's rib off its section (row PF5933) is that corner's own
-        _ if matches!(
-            e,
-            InsertError::Fill {
-                cause: FillError::Hole(crate::setback::HoleError::RibOffSection { .. }),
-                ..
-            }
-        ) =>
-        {
-            e
-        }
         (Some(vertex), _) if e.kind() == ErrorKind::Unsupported => InsertError::EndFaces {
             vertex,
             cause: Box::new(e),
