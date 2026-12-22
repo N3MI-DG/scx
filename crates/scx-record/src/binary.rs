@@ -11,7 +11,7 @@
 
 use crate::error::{ReadCause, ReadError, WriteCause, WriteError};
 use crate::tag::Tag;
-use crate::wire::{Magic, Sink, Source};
+use crate::wire::{Magic, Sink, Source, WrittenBy};
 
 /// Writes a record's bytes.
 #[derive(Debug, Clone, Default)]
@@ -79,6 +79,7 @@ pub struct Reader<'a> {
     bytes: &'a [u8],
     pos: usize,
     version: Option<u16>,
+    by: WrittenBy,
 }
 
 impl<'a> Reader<'a> {
@@ -89,7 +90,15 @@ impl<'a> Reader<'a> {
             bytes,
             pos: 0,
             version: None,
+            by: WrittenBy::Unstated,
         }
+    }
+
+    /// The same reader, of a record written by `by` ([`WrittenBy`]).
+    #[must_use]
+    pub const fn written_by(mut self, by: WrittenBy) -> Self {
+        self.by = by;
+        self
     }
 
     /// The next `N` bytes, or [`ReadCause::Truncated`] at the field's start.
@@ -116,6 +125,10 @@ impl Source for Reader<'_> {
 
     fn version(&self) -> Option<u16> {
         self.version
+    }
+
+    fn writer(&self) -> WrittenBy {
+        self.by
     }
 
     fn set_version(&mut self, version: u16) {

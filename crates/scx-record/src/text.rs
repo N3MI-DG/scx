@@ -18,7 +18,7 @@ use core::fmt::{self, Write as _};
 
 use crate::error::{ReadCause, ReadError, WriteCause, WriteError};
 use crate::tag::Tag;
-use crate::wire::{Magic, Sink, Source};
+use crate::wire::{Magic, Sink, Source, WrittenBy};
 
 /// Writes a record's text.
 #[derive(Debug, Clone)]
@@ -119,6 +119,7 @@ pub struct TextReader<'a> {
     pos: usize,
     sep: u8,
     version: Option<u16>,
+    by: WrittenBy,
 }
 
 impl<'a> TextReader<'a> {
@@ -130,7 +131,15 @@ impl<'a> TextReader<'a> {
             pos: 0,
             sep: b' ',
             version: None,
+            by: WrittenBy::Unstated,
         }
+    }
+
+    /// The same reader, of a record written by `by` ([`WrittenBy`]).
+    #[must_use]
+    pub const fn written_by(mut self, by: WrittenBy) -> Self {
+        self.by = by;
+        self
     }
 
     /// The next word and its offset: past its separator (unless it is the first), up to the
@@ -214,6 +223,10 @@ impl Source for TextReader<'_> {
 
     fn version(&self) -> Option<u16> {
         self.version
+    }
+
+    fn writer(&self) -> WrittenBy {
+        self.by
     }
 
     fn set_version(&mut self, version: u16) {

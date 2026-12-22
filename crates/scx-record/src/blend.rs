@@ -48,7 +48,7 @@ use crate::error::{ReadCause, ReadError, WriteError};
 use crate::geom::{Record, surface_at};
 use crate::tag::Tag;
 use crate::tags;
-use crate::wire::{Sink, Source};
+use crate::wire::{Sink, Source, WrittenBy};
 
 tags! {
     /// A [`Side`] on the wire, and whether the support is led ([`Support::leads`]): a led
@@ -186,19 +186,28 @@ impl Record for Support {
 /// rail, then one lead with no count (row `PF6768`). Under versions 21 and 22 a support held
 /// at most one (`Support::lead` was an option, its list came at version 23, row `PF6113`), so
 /// the lead is all there was. A version 23 support may have held more and wrote its first
-/// alone, no other version wrote these tags, and a record read without a header states no
-/// version ([`Source::version`]): refused ([`ReadCause::FirstLeadOnly`]).
+/// alone: read only where the caller states a writer that gave the lead past the spine's start
+/// first ([`WrittenBy::ScxMain`]) and this lead is not that one, so no other followed it. A
+/// record read without a header states no version ([`Source::version`]) and is taken as one of
+/// 23. Else refused at the tag ([`ReadCause::FirstLeadOnly`]), as in any other version, none of
+/// which wrote these tags.
 fn take_one_lead<R: Source>(
     r: &mut R,
     surface: Surface,
     side: Side,
     at: usize,
 ) -> Result<Support, ReadError> {
-    if !matches!(r.version(), Some(21 | 22)) {
-        return Err(ReadError::new(at, ReadCause::FirstLeadOnly));
-    }
+    let first_only = || ReadError::new(at, ReadCause::FirstLeadOnly);
+    let start_first = match (r.version(), r.writer()) {
+        (Some(21 | 22), _) => false,
+        (Some(23) | None, WrittenBy::ScxMain) => true,
+        _ => return Err(first_only()),
+    };
     let rail = Curve2::take(r)?;
     let lead = take_lead(r)?;
+    if start_first && matches!(lead.past, Some((_, false))) {
+        return Err(first_only());
+    }
     Ok(Support::new(Arc::new(surface), side, rail).led_by(lead))
 }
 

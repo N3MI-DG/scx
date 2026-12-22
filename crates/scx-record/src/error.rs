@@ -183,8 +183,9 @@ pub enum ReadCause {
     /// wrote it, its first lead alone (row `PF6336`), in a record not of version 21 or 22,
     /// whose supports held at most one (row `PF6768`): at version 23 a support led past both
     /// its ends (row `PF6113`) wrote the same bytes as one led past the first, and is another
-    /// definition of the same face, so the bytes do not tell which was written. Refused, so a
-    /// cache replays the operation. [`ErrorKind::Refused`].
+    /// definition of the same face, so the bytes do not tell which was written.
+    /// Where the caller states the writer ([`WrittenBy`](crate::WrittenBy)), only a lead past
+    /// the spine's start is. Refused, so a cache replays the operation. [`ErrorKind::Refused`].
     FirstLeadOnly,
     /// A recorded accuracy is negative: no [`Accuracy`] holds it. [`ErrorKind::Refused`].
     ///
