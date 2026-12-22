@@ -707,7 +707,15 @@ impl Run {
     /// Ends the rail of end `end` that runs on to the Join at the spine parameter `t`, where
     /// the other rail crossed the side edge ([`Run::side_crossing`]): the section there is the
     /// Join's, and both rails end on it.
+    ///
+    /// The run then reaches its join, whatever ended its march past the crossing: a run handed
+    /// over at the boundary hit ([`Run::handed`]) is short of its vertex, not of this section,
+    /// so the end is no longer one (row PF6129: a round across a seam round's narrow end,
+    /// traced on past the joint, met that support's extended domain).
     fn end_join_rail_at(&mut self, end: usize, t: f64) {
+        if let Some(handed) = self.handed.get_mut(end) {
+            *handed = false;
+        }
         for (run, ends) in self.rails.iter_mut().zip(self.ends.iter()) {
             if let (Some(x), Some(TraceEnd::Join { .. })) = (run.get_mut(end), ends.get(end)) {
                 *x = t;
