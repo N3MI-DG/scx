@@ -31,7 +31,8 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::{KnotVector, Net, NurbsCurve, NurbsSurface};
+use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{Plane, Surface};
 
 /// The control values of degree `d` over `[a, b]` of the polynomial `c[0] + c[1] x + ...`: its

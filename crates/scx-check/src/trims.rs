@@ -196,7 +196,7 @@ pub fn sharp_places(
     }
     let v = |[x, y, z]: [f64; 3]| scx_num::vector3d::Vec3::new(x, y, z);
     let dom = curve.domain();
-    let tol = scx_curve::bounded_radius_tol((v(hi) - v(lo)).length(), dom.max() - dom.min());
+    let tol = bounded_radius_tol((v(hi) - v(lo)).length(), dom.max() - dom.min());
     let at = readings(curve);
     budget
         .charge(at.len() as u64)

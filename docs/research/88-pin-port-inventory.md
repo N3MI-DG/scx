@@ -144856,3 +144856,28 @@ rounded onto the knot was read from the span past it. The integrand jumped there
   flat net twice as fast past the corner, the corner 0 to 4 floats short of the knot, in place and turned and moved,
   against its area by its height at three accuracies.
 - Sampled: none. Retries: none (two fewer where the third attempt was reached). Slow-downs: none known, not measured.
+
+
+## PF6383 as built (12-22, area-knee-check-3): a crease's tight turn is an edge of its own
+
+- Fault: `two_cylinders` rb 0.49, round 0.1, lean 29.8694463 and 29.86944632 built the right solid (volume within
+  3.1e-12 of the derived truth) and failed Full (`TrimShape`, `Sharp`) on one of the crease's two mirror arcs. The arcs
+  are the round's crossing with the rod's end plane, nearly tangent there: hyperbolas whose knees turn at 2.4e-5 and
+  1.1e-5 mm, under the tolerance on the whole arc (a ten-thousandth of its box).
+- Not in the check: the fitted arcs read up to 1.2 times (29.8694463) and 1.7 times (29.86944632) the crossing's
+  curvature at single places of the knee, within 5.1e-8 and 2.4e-7 mm of it. No bound from the record tells that from an edge that is really
+  sharper: one 1.8 times as sharp passes any comparison of the turning over an arc once its bend is within the accuracy
+  or its length short enough. So `knee::true_knee` keeps its comparison at the reading's place, `8 a k^2`.
+- Rule (`crease_ring::cut_turn`): a crease that reads a radius under the check's tolerance (`scx_check::sharp_places`,
+  the readings of tests 13 and 14) is cut either side of the turn, the piece the longest by halving toward the arc's
+  ends for which neither it nor what is left reads so. Same curve, trims and record. The pieces meet the ordinary tests;
+  no reading is excused (`Findings::knees` is empty). As a rib that bends so at its end (PF4052), after the pin's
+  `split_sharp_ends`; the pin refuses this blend.
+- The result has two vertices and two edges more on each such arc. At 29.869 (knee 8e-5 mm) the arc stays whole.
+- PF6104: the crescent's searches give a spent budget as spent (`crease_ring`'s
+  `a_budget_short_of_the_crescent_s_searches_is_spent_not_a_refusal`).
+- Tests: scx-check `knee_sharper` (`an_edge_too_short_to_show_its_sharper_turn_is_no_true_knee`,
+  `a_short_bump_on_a_long_crossing_is_no_true_knee`); scx-blend `lean_boss_round_past_rod_end`
+  (`just_below_the_dip_s_lower_transition_builds`, `a_crease_s_tight_turn_is_an_edge_of_its_own`).
+- sampled: none new (where to cut is chosen from readings; the check judges the pieces). retries: none; the halving is a
+  search for the cut, on the finished geometry. slow-downs: each crease's readings, ten a knot span on three curves.
