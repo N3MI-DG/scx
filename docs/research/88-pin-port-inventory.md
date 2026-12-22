@@ -146585,3 +146585,21 @@ help. Open: fewer rounds a witness, or a cheaper side of a trim.
   Prove and Sample, against the volume by hand and a clean Full check.
 - sampled: none. retries: none. slow-downs: one scan of a curve's cuts per oblique cut left on it
   past the reach, and of its two faces' uses where a true cut lies either side.
+
+
+## PF5100 (tilted rim) as built (12-22, area-rim-glue-1): a step between two drawings wider than the zone is closed
+
+- Case: two unrolled walls whose rims are the same slow wave at two radii (150 and 147, 5e-5 of each), each drawn by its
+  own 128 cubics. Intersect and Union were refused: the restored region was open by 1.4751e-5 at a joint.
+- Cause: the loop goes over from one drawing's curve to the other's where the two are between the zone (1e-5) and the
+  section tolerance (2e-5) apart, at a pair of their own joints. `glue_vertices` moved the end of a run cut inside its
+  cubic, and left two runs that each end at their own piece's end.
+- Fix, two parts. Two such runs within reach are glued, the later carried to the earlier's vertex. Where the joints do
+  not face each other (the slit's half width is 0.05 over each radius, so they lie 6.8e-6 apart along the wall) the run
+  between them is shorter than the gap and holds no part clear of the other curve: it was left whole, and is now
+  carried whole where the gap is wider than the zone.
+- Pin: builds the captured rim (Intersect and Union 131 segments, Subtract 116) by `prism::planar_regions_boolean` at the
+  same zone. No pin function's state changes.
+- Test: `boolean_chorded::two_waves_that_part_slowly_from_a_crossing_have_the_closed_form_areas`, joints facing and not.
+- The result's straight sides may stand at either drawing's, within the zone.
+- sampled: no new site. retries: none. splits: none.
