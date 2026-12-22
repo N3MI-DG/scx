@@ -44,10 +44,16 @@ use scx_nurbs_surface::{Boundary, NurbsSurfaceError, ParamAxis};
 use crate::procedural::{Definition, Offset, Procedural};
 use crate::{Result, Surface, SurfaceError};
 
+mod hold;
 mod mirror;
+mod offset_across;
 mod sides;
+mod uniform;
 
+pub use hold::{Held, HoldError, Ray, extend_as_itself, extend_to_hold};
+pub use offset_across::{AcrossOffset, extend_offset_across};
 pub use sides::{ExtendedSides, SideGrown, extend_sides, extend_sides_over, extend_sides_over_by};
+pub use uniform::distance_is_uniform;
 
 /// A surface over a wider domain ([`extend`]): the surface and where continued pieces meet
 /// the old ones.
@@ -962,8 +968,8 @@ fn inside(a: Extent1d, b: Extent1d) -> bool {
 /// geometrically smooth there; its fitted net is a refit, not continued).
 ///
 /// The bounds are the base's, as the pin's: `bound` holds the length across measured on the
-/// base (the offset's own length across differs from it by the offset's curvature term, which
-/// is not measured), `extension` and `source` the base's construction bounds. The new net has
+/// base (the offset's own length across differs from it by the offset's curvature term:
+/// [`extend_offset_across`] measures that), `extension` and `source` the base's construction bounds. The new net has
 /// its own certified bound ([`crate::Offset::bound`]) and proof.
 ///
 /// # Errors
@@ -996,14 +1002,20 @@ pub fn extend_offset_by_distance(
     };
     let flip = o.flip();
     let base_dom = flipped(dom, flip);
-    let base_side = match (side, flip) {
-        (Boundary::UMin, [true, _]) => Boundary::UMax,
-        (Boundary::UMax, [true, _]) => Boundary::UMin,
-        (Boundary::VMin, [_, true]) => Boundary::VMax,
-        (Boundary::VMax, [_, true]) => Boundary::VMin,
-        (s, _) => s,
-    };
+    let base_side = offset_side(side, flip);
     let base = extend_by_distance(o.base(), base_dom, base_side, distance, how)?;
+    offset_of_grown(o, base, budget, stop)
+}
+
+/// Offset `o` over its base as `base` grew it ([`extend_offset_by_distance`], whose bounds it
+/// carries).
+fn offset_of_grown(
+    o: &Offset,
+    base: ByDistance,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<ByDistance> {
+    let flip = o.flip();
     let (surface, to) = offset_over(o, base.extended.surface.clone(), base.to, budget, stop)?;
     Ok(ByDistance {
         extended: Extended {
@@ -1058,6 +1070,17 @@ pub(crate) fn offset_over(
     let grown = grown.transformed(o.place())?;
     let made = Procedural::new(grown).map_err(SurfaceError::Procedural)?;
     Ok((Surface::Procedural(Arc::new(made)), flipped(base_to, flip)))
+}
+
+/// The base's side under side `side` of an offset that runs against it where `flip` says.
+const fn offset_side(side: Boundary, flip: [bool; 2]) -> Boundary {
+    match (side, flip) {
+        (Boundary::UMin, [true, _]) => Boundary::UMax,
+        (Boundary::UMax, [true, _]) => Boundary::UMin,
+        (Boundary::VMin, [_, true]) => Boundary::VMax,
+        (Boundary::VMax, [_, true]) => Boundary::VMin,
+        (s, _) => s,
+    }
 }
 
 /// `b` with each direction negated where `flip` says.

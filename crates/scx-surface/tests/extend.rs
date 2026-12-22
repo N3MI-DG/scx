@@ -18,21 +18,24 @@
 
 use std::sync::Arc;
 
+use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::{self, hypot};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::{Approach, KnotVector};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::Boundary;
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{
-    Cone, ContinueAs, Continuity, Cylinder, Joint, Plane, SideGrown, SideMargins, Sphere, Surface,
-    SurfaceError, Torus, continuation_for, extend, extend_by_distance, extend_by_distance_at,
-    extend_by_margin, extend_by_side_margins, extend_offset_by_distance, extend_sides,
-    extend_sides_over, extend_sides_over_by,
+    Cone, ContinueAs, Continuity, Cylinder, Extrusion, Joint, Offset, Plane, Procedural,
+    Revolution, SideGrown, SideMargins, Sphere, Surface, SurfaceError, Torus, continuation_for,
+    distance_is_uniform, extend, extend_by_distance, extend_by_distance_at, extend_by_margin,
+    extend_by_side_margins, extend_offset_by_distance, extend_sides, extend_sides_over,
+    extend_sides_over_by,
 };
 
 fn frame() -> Frame {
@@ -837,7 +840,7 @@ fn parabola_offset(x: f64, z: f64, d: f64) -> Point3 {
 fn an_offset_extended_by_a_distance_is_the_offset_of_its_base_extended() {
     let d = 0.2;
     let dom = boxed(0.0, 0.0, 1.0, 1.0);
-    let made = scx_surface::Offset::new(
+    let made = Offset::new(
         parabola(),
         Length::from_mm(d),
         dom,
@@ -846,7 +849,7 @@ fn an_offset_extended_by_a_distance_is_the_offset_of_its_base_extended() {
         &Stop::new(),
     )
     .unwrap();
-    let off = Surface::Procedural(Arc::new(scx_surface::Procedural::new(made).unwrap()));
+    let off = Surface::Procedural(Arc::new(Procedural::new(made).unwrap()));
     let grow = |s: &Surface, dom: Extent2d, side| {
         extend_offset_by_distance(
             s,
@@ -908,6 +911,58 @@ fn an_offset_extended_by_a_distance_is_the_offset_of_its_base_extended() {
         ),
         Err(SurfaceError::NotExtendable { .. })
     ));
+}
+
+/// [`parabola`]'s offset by 0.2, and by 0.2 to its other side, grown 0.75 across the offset
+/// itself past either end of `u`, and with its `u` reversed (row `PF6493`): the offset's arc is
+/// the base's with `d` times the normal's turn, `d (atan 2b - atan 2a)`, so the new end is where
+/// that is 0.75 (closed form).
+#[test]
+fn an_offset_is_extended_by_the_distance_across_itself() {
+    let dom = boxed(0.0, 0.0, 1.0, 1.0);
+    for d in [0.2, -0.2] {
+        let made = Offset::new(
+            parabola(),
+            Length::from_mm(d),
+            dom,
+            1e-9,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let off = Surface::Procedural(Arc::new(Procedural::new(made).unwrap()));
+        let (rev, _) = off.reversed(ParamAxis::U);
+        let turned = |x: f64| fmath::atan2(2.0 * x, 1.0);
+        for (s, dom, side) in [
+            (&off, dom, Boundary::UMax),
+            (&off, dom, Boundary::UMin),
+            (&rev, boxed(-1.0, 0.0, 0.0, 1.0), Boundary::UMax),
+        ] {
+            let e = scx_surface::extend_offset_across(
+                s,
+                dom,
+                side,
+                0.75,
+                ContinueAs::Natural,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            assert_eq!(e.sampled, None, "{d} {side:?}");
+            let e = e.by;
+            let to = e.to.x_interval();
+            // the parabola is even: read from its vertex, or from x = 1
+            let (from, end) = match side {
+                Boundary::UMin => (0.0, -to.min()),
+                _ if dom.x_min() < 0.0 => (0.0, to.max()),
+                _ => (1.0, to.max()),
+            };
+            let ran = parabola_arc(end) - parabola_arc(from) + d * (turned(end) - turned(from));
+            // proved: the closed form's miss is within the bound, but for its own rounding
+            assert!((ran - 0.75).abs() < e.bound + 1e-14, "{d} {side:?}: {ran}");
+            assert!(e.bound < 1e-7, "{d} {side:?}: {}", e.bound);
+        }
+    }
 }
 
 /// The pin's `a_huge_sheet_extends_ruled_on_every_side_rational_or_not` (#13714, the
@@ -1031,7 +1086,6 @@ fn round(r: f64, a: f64, z: f64) -> (Surface, Extent2d) {
 /// [`round`] with the section `section`: the chord's face is the plane through the feet.
 fn round_of(r: f64, a: f64, z: f64, section: scx_surface::blend::Section) -> (Surface, Extent2d) {
     use scx_curve::{Curve, Curve2, Line, Line2};
-    use scx_num::extent1d::Extent1d;
     use scx_num::vector2d::Vec2;
     use scx_surface::blend::{Blend, NetFit, Side, Size, Support};
     use scx_surface::{BlendSurface, Procedural};
@@ -1464,17 +1518,17 @@ fn sides_extended_in_turn_refuse_an_analytic_kind() {
 #[test]
 fn a_revolved_line_grows_to_its_apex_at_most() {
     let rev = |origin: Point3| {
-        let r = scx_surface::Revolution::from_generator(
+        let r = Revolution::from_generator(
             &scx_surface::Generator::Line {
                 origin,
                 direction: Vec3::new(0.5, 0.0, 1.0),
             },
-            scx_num::extent1d::Extent1d::new(0.0, 2.0).unwrap(),
+            Extent1d::new(0.0, 2.0).unwrap(),
             Point3::new(0.0, 0.0, 0.0),
             Vec3::new(0.0, 0.0, 1.0).normalized().unwrap(),
         )
         .unwrap();
-        Surface::Procedural(Arc::new(scx_surface::Procedural::new(r).unwrap()))
+        Surface::Procedural(Arc::new(Procedural::new(r).unwrap()))
     };
     let fb = Extent2d::from_bounds(0.0, 0.0, 0.25, 2.0).unwrap();
     // radius 2 at v = 0, the apex at v = -4
@@ -1656,12 +1710,11 @@ fn natural_sides_round_an_edge_rows_circle_stop_at_a_quarter_of_the_turn_left() 
 #[test]
 fn procedural_surfaces_extend_on_every_side_in_turn() {
     use core::f64::consts::FRAC_PI_2;
-    use scx_num::extent1d::Extent1d;
     use scx_surface::{Extrusion, Procedural, Revolution};
-    let line = scx_curve::Line::new(Point3::new(5.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0)).unwrap();
+    let line = Line::new(Point3::new(5.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0)).unwrap();
     let rev: Surface = Procedural::new(
         Revolution::new(
-            &scx_curve::Curve::Line(line),
+            &Curve::Line(line),
             Extent1d::new(0.0, 10.0).unwrap(),
             Point3::ORIGIN,
             Vec3::new(0.0, 0.0, 1.0),
@@ -1708,7 +1761,7 @@ fn procedural_surfaces_extend_on_every_side_in_turn() {
     let c = scx_curve::Circle::new(Frame::WORLD, mm(5.0), Sense::Forward).unwrap();
     let ext: Surface = Procedural::new(
         Extrusion::new(
-            &scx_curve::Curve::Circle(c),
+            &Curve::Circle(c),
             Extent1d::new(0.0, FRAC_PI_2).unwrap(),
             Vec3::new(0.0, 0.0, 10.0),
             Extent1d::new(0.0, 1.0).unwrap(),
@@ -1742,11 +1795,10 @@ fn procedural_surfaces_extend_on_every_side_in_turn() {
 /// `u` and the generator's whole range in `v`.
 fn revolved_arc(circle: scx_curve::Circle) -> (Surface, Extent2d) {
     use core::f64::consts::FRAC_PI_2;
-    use scx_num::extent1d::Extent1d;
     use scx_surface::{Procedural, Revolution};
     let rev: Surface = Procedural::new(
         Revolution::new(
-            &scx_curve::Curve::Circle(circle),
+            &Curve::Circle(circle),
             Extent1d::new(0.0, FRAC_PI_2).unwrap(),
             Point3::ORIGIN,
             Vec3::new(0.0, 0.0, 1.0),
@@ -1879,7 +1931,7 @@ fn a_revolved_circle_off_the_axis_plane_keeps_its_sides_round_the_axis() {
 /// The offset by `d` of `base` over `face`, procedural (its points exact; the coarse aim is
 /// only its fit's).
 fn offset_of(base: Surface, face: Extent2d, d: f64) -> Surface {
-    let made = scx_surface::Offset::new(
+    let made = Offset::new(
         base,
         Length::from_mm(d),
         face,
@@ -1888,7 +1940,7 @@ fn offset_of(base: Surface, face: Extent2d, d: f64) -> Surface {
         &Stop::new(),
     )
     .unwrap();
-    Surface::Procedural(Arc::new(scx_surface::Procedural::new(made).unwrap()))
+    Surface::Procedural(Arc::new(Procedural::new(made).unwrap()))
 }
 
 /// The pin's `revolution_turned_on` under its offsets (ledger-surface-7): the offset by 0.5 of
@@ -1946,10 +1998,7 @@ fn an_offset_of_a_revolved_circle_arc_turns_on_round_its_axis_as_its_base() {
         assert!((radius * turned - d).abs() <= 1e-9 * d, "{turned}");
     }
     // Nine tenths of the turn made: a quarter of the open tenth, pi / 20, is less than 2 / 10.
-    let wide = Extent2d::from_intervals(
-        scx_num::extent1d::Extent1d::new(0.0, 0.9).unwrap(),
-        face.y_interval(),
-    );
+    let wide = Extent2d::from_intervals(Extent1d::new(0.0, 0.9).unwrap(), face.y_interval());
     let off = offset_of(base, wide, 0.5);
     let e = extend_sides_over(
         &off,
@@ -2322,14 +2371,14 @@ fn a_round_over_part_of_its_section_is_its_net_restricted_and_extends_back() {
     let src = blend_face(&s);
     let (v0, v1) = (dom.y_min(), dom.y_max());
     let cut = v0 + 0.3 * (v1 - v0);
-    let part = scx_num::extent1d::Extent1d::new(cut, v1).unwrap();
+    let part = Extent1d::new(cut, v1).unwrap();
     let on = src.over_v(part).unwrap();
     assert_eq!(on.net().domain().y_interval(), part);
     assert_eq!(on.net().domain().x_interval(), dom.x_interval());
     // the bound grown by the insertions' rounding only (t2 1221zzPY)
     assert!(on.bound() >= src.bound() && on.bound() <= src.bound() + 1e-12);
     assert!(on.across().is_some());
-    let face = Surface::Procedural(Arc::new(scx_surface::Procedural::new(on).unwrap()));
+    let face = Surface::Procedural(Arc::new(Procedural::new(on).unwrap()));
     assert_eq!(face.domain().v, scx_num::domain::ParamDomain::Bounded(part));
     for i in 0..=4 {
         for j in 0..=4 {
@@ -2361,7 +2410,7 @@ fn a_round_over_part_of_its_section_is_its_net_restricted_and_extends_back() {
     let p = grown.point(Point2::new(dom.x_max() + 1.0, 0.5 * (cut + v1)));
     assert!((hypot(p.y - r, p.z - r) - r).abs() < 1e-6, "{p:?}");
     // a part off the section is refused
-    let off = scx_num::extent1d::Extent1d::new(v1 + 0.1, v1 + 0.2).unwrap();
+    let off = Extent1d::new(v1 + 0.1, v1 + 0.2).unwrap();
     assert!(src.over_v(off).is_err());
 }
 
@@ -2378,12 +2427,196 @@ fn a_blend_face_cut_an_ulp_inside_its_end_ends_there_and_an_ulp_strip_is_refused
     let lo = v0 - 0.25 * (v1 - v0);
     let grown = Extent2d::from_bounds(dom.x_min(), lo, dom.x_max(), v1).unwrap();
     let wide = extend(&s, grown).unwrap().surface;
-    let part = scx_num::extent1d::Extent1d::new(lo, v1.next_down()).unwrap();
+    let part = Extent1d::new(lo, v1.next_down()).unwrap();
     let on = blend_face(&wide).over_v(part).unwrap();
     assert_eq!(on.net().domain().y_interval(), part);
     assert!(on.across().is_some());
     let mid = v0 + 0.3 * (v1 - v0);
-    let strip = scx_num::extent1d::Extent1d::new(mid, mid.next_up()).unwrap();
+    let strip = Extent1d::new(mid, mid.next_up()).unwrap();
     let err = src.over_v(strip).unwrap_err();
     assert!(matches!(err, SurfaceError::NotExtendable { .. }), "{err:?}");
+}
+
+const EVERY_WAY: [ContinueAs; 4] = [
+    ContinueAs::Natural,
+    ContinueAs::Tangent,
+    ContinueAs::Curvature,
+    ContinueAs::Ruled,
+];
+const SIDES: [Boundary; 4] = [
+    Boundary::UMin,
+    Boundary::UMax,
+    Boundary::VMin,
+    Boundary::VMax,
+];
+
+/// The quadratic of the rows `[x, y, z]` at v = 0 and at v = 1, over the unit box.
+fn two_rows(a: [[f64; 3]; 3], b: [[f64; 3]; 3]) -> Surface {
+    let points = a.into_iter().zip(b).flat_map(|(p, q)| [p, q]).collect();
+    NurbsSurface::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(3, 2, points).unwrap(),
+        None,
+    )
+    .unwrap()
+    .into()
+}
+
+/// The length of `s` along u at `v`, from `u0` to `u1`, by Simpson's rule on its points' chords
+/// refined once (Richardson): under 1e-9 on the smooth rows here.
+fn length_at(s: &Surface, v: f64, u0: f64, u1: f64) -> f64 {
+    let chords = |n: u32| -> f64 {
+        let at = |i: u32| s.point(Point2::new(u0 + (u1 - u0) * f64::from(i) / f64::from(n), v));
+        (0..n).map(|i| (at(i + 1) - at(i)).length()).sum()
+    };
+    (4.0 * chords(2000) - chords(1000)) / 3.0
+}
+
+/// The pin's `a_side_is_uniform_where_one_step_makes_one_distance_on_every_row` (solidcore#33017):
+/// one step past a side is one distance all along it exactly where the rows across it are one
+/// row moved. The parabola extruded meets 0.5 at every point of the side; the loft from
+/// `y = x^2` to `y = 2 x^2` meets it at the middle only, and is said not to be uniform.
+#[test]
+fn a_side_is_uniform_where_one_step_makes_one_distance_on_every_row() {
+    let dom = boxed(0.0, 0.0, 1.0, 1.0);
+    let past = |s: &Surface, v: f64| {
+        let e = extend_by_distance(s, dom, Boundary::UMax, 0.5, ContinueAs::Natural).unwrap();
+        length_at(&e.extended.surface, v, 1.0, e.to.max().x)
+    };
+    let uniform =
+        |s: &Surface| distance_is_uniform(s, dom, Boundary::UMax, ContinueAs::Natural).unwrap();
+    let s = parabola();
+    assert!(uniform(&s));
+    for v in [0.1, 0.25, 0.5, 0.75, 0.9] {
+        let l = past(&s, v);
+        assert!((l - 0.5).abs() < 1e-6, "{l} at v = {v}");
+    }
+    let row = |y: f64, z: f64| [[0.0, 0.0, z], [0.5, 0.0, z], [1.0, y, z]];
+    let loft = two_rows(row(1.0, 0.0), row(2.0, 1.0));
+    assert!(!uniform(&loft));
+    assert!((past(&loft, 0.5) - 0.5).abs() < 1e-6);
+    let (low, high) = (past(&loft, 0.1), past(&loft, 0.9));
+    assert!((low - high).abs() > 1e-3, "{low} and {high}");
+}
+
+/// The pin's `distance_is_uniform_on_every_kind_and_side` (solidcore#33017), on scx's kinds.
+/// Against the pin: a cone, sphere and torus are themselves in every continuation, so their
+/// generators are uniform in all of them (the pin's sphere and torus: Natural only).
+#[test]
+fn distance_is_uniform_on_every_kind_and_side() {
+    let f = frame();
+    let unit = boxed(0.0, 0.0, 1.0, 1.0);
+    let says =
+        |what: &str, s: &Surface, dom: Extent2d, want: &dyn Fn(Boundary, ContinueAs) -> bool| {
+            for side in SIDES {
+                for how in EVERY_WAY {
+                    assert_eq!(
+                        distance_is_uniform(s, dom, side, how).unwrap(),
+                        want(side, how),
+                        "{what} {side:?} {how:?}"
+                    );
+                }
+            }
+        };
+    let every = |_: Boundary, _: ContinueAs| true;
+    let none = |_: Boundary, _: ContinueAs| false;
+    let generators =
+        |side: Boundary, _: ContinueAs| matches!(side, Boundary::VMin | Boundary::VMax);
+    let natural = |side: Boundary, how: ContinueAs| {
+        matches!(side, Boundary::VMin | Boundary::VMax) && how == ContinueAs::Natural
+    };
+    says("plane", &Plane::new(f).into(), unit, &every);
+    let cylinder = Cylinder::new(f, mm(2.0), Sense::Forward).unwrap();
+    says("cylinder", &cylinder.into(), unit, &every);
+    let cone = Cone::new(f, mm(2.0), 0.3, Sense::Forward).unwrap();
+    says("cone", &cone.into(), unit, &generators);
+    let ball = Sphere::new(f, mm(2.0), Sense::Forward).unwrap();
+    says(
+        "sphere",
+        &ball.into(),
+        boxed(0.0, -0.5, 1.0, 0.5),
+        &generators,
+    );
+    let ring = Torus::new(f, mm(5.0), mm(1.0), Sense::Forward).unwrap();
+    says("torus", &ring.into(), unit, &generators);
+
+    // rows moved square to themselves, polynomial and rational; and moved at a slant
+    says("parabola", &parabola(), unit, &every);
+    says("quarter", &quarter(), unit, &every);
+    let row = |x: f64, z: f64| [[x, 0.0, z], [x + 0.5, 0.0, z], [x + 1.0, 1.0, z]];
+    says(
+        "slanted",
+        &two_rows(row(0.0, 0.0), row(0.5, 1.0)),
+        unit,
+        &none,
+    );
+
+    // extrusions of a parabolic arc and of a quarter circle in z = 0
+    let arc = |points: Vec<[f64; 3]>, weights: Option<Vec<f64>>| {
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        Curve::from(NurbsCurve::new(knots, points, weights).unwrap())
+    };
+    let ext = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+    let swept = |c: &Curve, by: Vec3| {
+        let e = Extrusion::new(c, ext(0.0, 1.0), by, ext(0.0, 1.0)).unwrap();
+        Surface::from(Procedural::new(e).unwrap())
+    };
+    let bent = arc(
+        vec![[0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [2.0, 0.0, 0.0]],
+        None,
+    );
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let round = arc(
+        vec![[10.0, 0.0, 0.0], [10.0, 10.0, 0.0], [0.0, 10.0, 0.0]],
+        Some(vec![1.0, h, 1.0]),
+    );
+    says(
+        "extrusion",
+        &swept(&bent, Vec3::new(0.0, 0.0, 2.0)),
+        unit,
+        &every,
+    );
+    says(
+        "oblique",
+        &swept(&bent, Vec3::new(1.0, 0.0, 2.0)),
+        unit,
+        &none,
+    );
+    says(
+        "right cylinder",
+        &swept(&round, Vec3::new(0.0, 0.0, 20.0)),
+        unit,
+        &every,
+    );
+
+    // a line turned about z: on a meridian plane at a slant (a cone), uniform along it, Natural;
+    // off it, (2, t, t), its turned copies are not square to the parallels: never
+    let turned = |b: Point3| {
+        let a = Point3::new(2.0, 0.0, 0.0);
+        let line = Curve::from(Line::new(a, b - a).unwrap());
+        let r =
+            Revolution::new(&line, ext(0.0, (b - a).length()), Point3::ORIGIN, Vec3::Z).unwrap();
+        Surface::from(Procedural::new(r).unwrap())
+    };
+    says(
+        "meridian",
+        &turned(Point3::new(1.0, 0.0, 1.0)),
+        unit,
+        &natural,
+    );
+    says("askew", &turned(Point3::new(2.0, 1.0, 1.0)), unit, &none);
+
+    // an offset is as its base is
+    let moved = |base: Surface| {
+        let mut budget = Budget::unlimited();
+        let o = Offset::new(base, mm(0.25), unit, 1e-9, &mut budget, &Stop::new()).unwrap();
+        Surface::from(Procedural::new(o).unwrap())
+    };
+    says("offset parabola", &moved(parabola()), unit, &every);
+    let twisted = two_rows(
+        [[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [1.0, 0.0, 0.0]],
+        [[0.0, 1.0, 0.0], [0.5, 1.0, 0.25], [1.0, 1.0, 0.5]],
+    );
+    says("offset twist", &moved(twisted), unit, &none);
 }

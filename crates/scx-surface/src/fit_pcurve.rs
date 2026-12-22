@@ -88,7 +88,7 @@ use scx_num::fmath;
 use scx_num::trig::Trig;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::fit::{
     CLOSE, Certified, CurveFn, Ended, FitAim, FitError, Fitted, MAX_CONTROL_POINTS, SpanBound,
     SpanCertificate, fit_within_by, fit_within_most_by,
@@ -744,6 +744,14 @@ impl<S: CurveFn<2>> CurveFn<2> for Piece<'_, S> {
 
     fn eval<T: Trig>(&self, t: T) -> [T; 2] {
         self.source.eval(t)
+    }
+
+    fn keeps_to(&self) -> [Option<Extent1d>; 2] {
+        self.source.keeps_to()
+    }
+
+    fn bend(&self, t: f64) -> Option<f64> {
+        self.source.bend(t)
     }
 }
 
@@ -2360,6 +2368,55 @@ impl CurveFn<2> for InverseSource<'_> {
 
     fn breaks(&self) -> &[f64] {
         &self.breaks
+    }
+
+    /// A procedural face's net holds its bound inside its box only, so its feet are taken
+    /// there ([`Self::foot`]) and the fit keeps there too: a curve that leaves a corner along
+    /// a side has its next pole on that side, and the fit's own error put it past it, where
+    /// nothing is proved however short the spans (row `PF6493`). Not in a direction the net
+    /// closes in, where the uv may run on across the seam.
+    fn keeps_to(&self) -> [Option<Extent1d>; 2] {
+        let boxed = matches!(self.surface, Surface::Procedural(_));
+        [(ParamAxis::U, 0), (ParamAxis::V, 1)].map(|(axis, k)| {
+            self.domain
+                .get(k)
+                .copied()
+                .filter(|_| boxed && self.net.period(axis).is_none())
+        })
+    }
+
+    /// How much the parameter lines bend along the edge at `t`: the length of
+    /// `S_u u'' + S_v v''` over the edge's speed, as a geodesic's steps read it
+    /// ([`crate::geodesic_offset()`]). Near where a net's parameter runs out the uv runs away; a
+    /// fit from one span there swings, all along, past the values where the net's weights
+    /// vanish, and the search ran to the rounding about one of those (row `PF6493`). `None`
+    /// where the surface is singular.
+    fn bend(&self, t: f64) -> Option<f64> {
+        let [u, v] = self.eval(t);
+        if !(u.is_finite() && v.is_finite()) {
+            return None;
+        }
+        let side = if t < self.over.max() {
+            Approach::Above
+        } else {
+            Approach::Below
+        };
+        let c = self.curve.jet::<2>(t, side).d;
+        let jet = self.surface.jet::<2>(Point2::new(u, v), [side; 2]);
+        let at = |i, j| jet.get(i, j).copied();
+        let (su, sv) = (at(1, 0)?, at(0, 1)?);
+        let (e, f, g) = (su.dot(su), su.dot(sv), sv.dot(sv));
+        let det = e * g - f * f;
+        // the rates `(a, b)` with `S_u a + S_v b` nearest `w`, by their normal equations
+        let along = |w: Vec3| {
+            let (wu, wv) = (w.dot(su), w.dot(sv));
+            ((g * wu - f * wv) / det, (e * wv - f * wu) / det)
+        };
+        let (a, b) = along(c[0]);
+        let own = at(2, 0)? * (a * a) + at(1, 1)? * (2.0 * a * b) + at(0, 2)? * (b * b);
+        let (x, y) = along(c[1] - own);
+        let bend = (su * x + sv * y).length() / c[0].length();
+        bend.is_finite().then_some(bend)
     }
 
     /// At a parameter, the nearest point's uv. The inverse is a search taken at points: over

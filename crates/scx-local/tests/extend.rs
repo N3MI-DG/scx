@@ -21,7 +21,7 @@ use common::{
     procedural_sheet, rel, round_blend, total_area, with_cx,
 };
 use scx_brep::op::Done;
-use scx_brep::{Brep, EdgeId, EdgeShape};
+use scx_brep::{Brep, EdgeId, EdgeShape, Entity};
 use scx_check::Class;
 use scx_local::{
     Continuation, ExtendRefusal, ExtendUnsupported, Extended, LocalCause, LocalError, LocalRefusal,
@@ -521,32 +521,47 @@ fn a_cone_s_parallel_moves_along_its_generators() {
     assert_eq!(refusal(err), ExtendRefusal::PastCentre(bottom));
 }
 
-/// The quarter cone above, its ruling at angle 0 grown by 2: the pin's box extension, the
-/// length across measured at the side's middle (height 5, radius `rad(5)`), so the face
-/// turns by `2 / rad(5)` and its area is that sector's frustum `(θ/2)(r0 + r1)·slant`. The
-/// new ruling is at the turned angle. Grown 100 (past a whole turn at the middle): refused.
+/// The quarter cone above, its ruling at angle 0 grown by 2 (solidcore#33017): every point of
+/// the new edge 2 from the ruling across the cone. Unrolled, the strip added is the rectangle on
+/// the ruling, its ends square to it: `2 slant`. The arcs beside it are kept and each run on
+/// along its geodesic, an edge of its own. No distance is too far for it: 100 on, its lower corner
+/// has turned `atan(100 / 20) / sin a`, 157 degrees of the 270 open.
 #[test]
-fn a_cone_s_ruling_turns_by_the_length_across_its_middle() {
+fn a_cone_s_ruling_moves_the_distance_all_along() {
     let a = PI / 6.0;
     let k = fmath::tan(a);
     let cone = Surface::Cone(Cone::new(plain(), mm(10.0), a, Sense::Forward).unwrap());
     let b = patch(&cone, [0.0, PI / 2.0], [0.0, 10.0]);
     let rad = |v: f64| 10.0 + k * v;
     let ruling = edge_through(&b, [rad(5.0), 0.0, 5.0]);
-    let out = natural(&b, ruling, 2.0);
-    let turn = 2.0 / rad(5.0);
-    let want = (PI / 2.0 + turn) / 2.0 * (rad(0.0) + rad(10.0)) * 10.0 / fmath::cos(a);
-    assert!(
-        rel(total_area(&out), want) < 1e-12,
-        "{} {want}",
-        total_area(&out)
-    );
-    assert_eq!(counts(&out), (1, 4, 4));
-    assert_eq!(class(&out), Class::Sheet);
-    let (c, s) = (fmath::cos(-turn), fmath::sin(-turn));
-    edge_through(&out, [rad(5.0) * c, rad(5.0) * s, 5.0]);
-    let err = run(&b, &[ruling], 100.0, Continuation::Natural).unwrap_err();
-    assert!(matches!(refusal(err), ExtendRefusal::Wraps(_)));
+    let slant = 10.0 / fmath::cos(a);
+    for d in [2.0, 15.0, 60.0, 100.0] {
+        let done = run(&b, &[ruling], d, Continuation::Natural).unwrap();
+        met_all_along(&done, &format!("{d}"));
+        let out = done.body;
+        let want = (PI / 4.0 * (rad(0.0) + rad(10.0)) + d) * slant;
+        let got = total_area(&out);
+        assert!(rel(got, want) < 1e-7, "{d}: {got} {want}");
+        assert_eq!(counts(&out), (1, 6, 6), "{d}");
+        assert_eq!(class(&out), Class::Sheet);
+        // unrolled, a point `rho` from the apex and `theta` round lies at the angle `theta sin a`
+        for p in far_edge(&out, |p| p.y < -0.1, 20) {
+            let ring = (p.x * p.x + p.y * p.y).sqrt();
+            let at = ring / fmath::sin(a) * fmath::sin(-fmath::atan2(p.y, p.x) * fmath::sin(a));
+            assert!((at - d).abs() < 1e-5, "{at} at {p:?}");
+        }
+        // each side runs on square to the ruling, straight when unrolled, to its corner
+        for along in [rad(0.0) / fmath::sin(a), rad(10.0) / fmath::sin(a)] {
+            let (rho, round) = (
+                fmath::hypot(along, d),
+                fmath::atan2(d, along) / fmath::sin(a),
+            );
+            let ring = rho * fmath::sin(a);
+            let z = rho * fmath::cos(a) - rad(0.0) / k;
+            let corner = [ring * fmath::cos(round), -ring * fmath::sin(round), z];
+            assert!(near_vertex(&out, corner, 1e-5), "{d}: {corner:?}");
+        }
+    }
 }
 
 /// The cap of the sphere of radius 4 above latitude 30 degrees (a seam, a pole) grown by 0.8
@@ -574,11 +589,13 @@ fn a_sphere_s_cap_grows_down_its_meridians() {
 }
 
 /// The sphere of radius 4 between longitudes 0 and π/2 and latitudes 0 and π/3, its
-/// meridian at longitude 0 grown by 1: the pin's box extension, the length across measured
-/// at the side's middle (latitude π/6, on the parallel of radius `4 cos π/6`), so the face
-/// turns by `1 / (4 cos π/6)` and its area is `θ·R²·sin(π/3)`. Grown 100: refused.
+/// meridian at longitude 0 grown by 1 (solidcore#33017): every point of the new edge 1 from it
+/// across the sphere, so on the small circle `R sin(1/R)` from the meridian's plane. The strip
+/// added lies between two great circles square to the meridian, π/3 apart:
+/// `(π/3)·R²·sin(1/R)`. A quarter of the way round the sphere (`R π/2`, 6.28) all the new points
+/// meet in one: up to it the edge moves all along, past it no edge does. Grown 100: refused.
 #[test]
-fn a_sphere_s_meridian_turns_by_the_length_across_its_middle() {
+fn a_sphere_s_meridian_moves_the_distance_all_along() {
     let r = 4.0;
     let sphere = Surface::Sphere(Sphere::new(plain(), mm(r), Sense::Forward).unwrap());
     let b = patch(&sphere, [0.0, PI / 2.0], [0.0, PI / 3.0]);
@@ -587,26 +604,44 @@ fn a_sphere_s_meridian_turns_by_the_length_across_its_middle() {
         [r * cl * fmath::cos(lon), r * cl * fmath::sin(lon), r * sl]
     };
     let meridian = edge_through(&b, at(0.0, 0.4));
-    let out = natural(&b, meridian, 1.0);
-    let turn = 1.0 / (r * fmath::cos(PI / 6.0));
-    let want = (PI / 2.0 + turn) * r * r * fmath::sin(PI / 3.0);
-    assert!(
-        rel(total_area(&out), want) < 1e-12,
-        "{} {want}",
-        total_area(&out)
-    );
-    assert_eq!(counts(&out), counts(&b));
-    assert_eq!(class(&out), Class::Sheet);
-    edge_through(&out, at(-turn, 0.4));
+    for d in [1.0, 3.0, 6.0] {
+        let done = run(&b, &[meridian], d, Continuation::Natural).unwrap();
+        met_all_along(&done, &format!("{d}"));
+        let out = done.body;
+        let off = fmath::sin(d / r);
+        let want = r * r * (PI / 2.0 * fmath::sin(PI / 3.0) + PI / 3.0 * off);
+        let got = total_area(&out);
+        assert!(rel(got, want) < 1e-7, "{d}: {got} {want}");
+        assert_eq!(class(&out), Class::Sheet);
+        for p in far_edge(&out, |p| (p.y + r * off).abs() < 0.01, 20) {
+            assert!((p.y + r * off).abs() < 1e-5, "{d}: {p:?}");
+        }
+        // each side runs on along its great circle, square to the meridian, to its corner
+        for lat in [0.0, PI / 3.0] {
+            let [x, _, z] = at(0.0, lat);
+            let c = fmath::cos(d / r);
+            assert!(near_vertex(&out, [x * c, -r * off, z * c], 1e-5), "{d}");
+        }
+    }
+    let past = run(&b, &[meridian], 6.5, Continuation::Natural).unwrap();
+    let folds = |w: &scx_brep::op::Warning| {
+        use scx_brep::op::{NotAllAlong, WarningKind};
+        let why = NotAllAlong::Folds;
+        matches!(w.kind, WarningKind::DistanceAtMiddle { why: y, .. } if y == why)
+    };
+    let said = &past.report.warnings;
+    assert!(said.iter().any(folds), "{said:?}");
     let err = run(&b, &[meridian], 100.0, Continuation::Natural).unwrap_err();
     assert!(matches!(refusal(err), ExtendRefusal::Wraps(_)));
 }
 
 /// Rulings and meridians turned past half a turn, and a meridian just under and just over
 /// one: the plane through the axis and the turned curve cuts the sides in two places each,
-/// and past half a turn the one on the axis's far side is passed on the way. Each area is the turned angle's sector, the length across measured at the edge's
-/// middle: a sphere's `θ·R²·(sin v1 - sin v0)`, a cone's `(θ/2)(r0 + r1)·slant`, a cylinder's
-/// `θ·r·h`, a torus's `θ·r·[R w + r sin w]`.
+/// and past half a turn the one on the axis's far side is passed on the way. The sphere's
+/// meridian (past 6.28) and the torus's are past where every point of them can move the
+/// distance, so they turn by it at their middle; a cylinder's ruling does both. Each area is the
+/// turned angle's sector, the length across measured at the edge's middle: a sphere's
+/// `θ·R²·(sin v1 - sin v0)`, a cylinder's `θ·r·h`, a torus's `θ·r·[R w + r sin w]`.
 #[test]
 fn a_side_turned_past_half_a_turn_ends_on_the_turned_curve() {
     let grown = |b: &Brep, at: [f64; 3], d: f64, want: f64, to: [f64; 3]| {
@@ -629,14 +664,6 @@ fn a_side_turned_past_half_a_turn_ends_on_the_turned_curve() {
         let want = (PI / 2.0 + turn) * r * r * fmath::sin(PI / 3.0);
         grown(&b, [rho, 0.0, z], d, want, round(rho, turn, z));
     }
-    let a = PI / 6.0;
-    let cone = Surface::Cone(Cone::new(plain(), mm(10.0), a, Sense::Forward).unwrap());
-    let b = patch(&cone, [0.0, PI / 2.0], [0.0, 10.0]);
-    let rad = |v: f64| 10.0 + fmath::tan(a) * v;
-    let turn = 60.0 / rad(5.0);
-    let want = (PI / 2.0 + turn) / 2.0 * (rad(0.0) + rad(10.0)) * 10.0 / fmath::cos(a);
-    let (at, to) = ([rad(4.0), 0.0, 4.0], round(rad(4.0), turn, 4.0));
-    grown(&b, at, 60.0, want, to);
     let b = quarter_cylinder();
     let want = 10.0 * (PI / 2.0 + 4.0) * 20.0;
     grown(&b, [10.0, 0.0, 9.0], 40.0, want, round(10.0, 4.0, 9.0));
@@ -743,8 +770,10 @@ fn two_picked_edges_meeting_at_a_pole_or_an_apex_are_refused_there() {
 }
 
 /// Quarter patches of a cone and a sphere that lie across the seam of their parallels'
-/// parameter, on either side of the surface, each ruling or meridian turned in turn: the
-/// parallels, one run with its curve and one against it, grow over the seam by the turn.
+/// parameter, on either side of the surface, each ruling or meridian moved in turn, every point
+/// the distance asked: the sides beside it run on over the seam, one with its curve and one
+/// against it. The strip added is the rectangle `d` by the slant on the cone, which unrolls
+/// flat, and `R² (v1 - v0) sin(d/R)` on the sphere.
 #[test]
 fn a_parallel_across_its_seam_grows_its_own_way_round() {
     let q = PI / 2.0;
@@ -763,22 +792,26 @@ fn a_parallel_across_its_seam_grows_its_own_way_round() {
     for sense in [Sense::Forward, Sense::Reversed] {
         let cone = Surface::Cone(Cone::new(plain(), mm(10.0), a, sense).unwrap());
         let ball = Surface::Sphere(Sphere::new(plain(), mm(4.0), sense).unwrap());
-        let frustum = 0.5 * (rad(0.0) + rad(10.0)) * 10.0 / fmath::cos(a);
+        let slant = 10.0 / fmath::cos(a);
+        let frustum = 0.5 * (rad(0.0) + rad(10.0)) * slant;
         let zone = 16.0 * fmath::sin(PI / 3.0);
-        for (s, top, v, radius, strip) in [
-            (&cone, 10.0, 4.0, rad(5.0), frustum),
-            (&ball, PI / 3.0, 0.4, 4.0 * fmath::cos(PI / 6.0), zone),
+        for (s, top, v, whole) in [
+            (&cone, 10.0, 4.0, frustum),
+            (&ball, PI / 3.0, 0.4, zone),
         ] {
             for lon in [-q / 2.0, 0.0, 3.5 * q] {
                 let b = patch(s, [lon, lon + q], [0.0, top]);
-                for (end, way) in [(lon, -1.0), (lon + q, 1.0)] {
-                    for by in [0.3, 2.0, 4.0] {
-                        let what = format!("{sense:?} {lon} {end} {by}");
-                        let out = natural(&b, edge_through(&b, at(s, end, v)), by * radius);
-                        let (got, want) = (total_area(&out), (q + by) * strip);
-                        assert!(rel(got, want) < 1e-12, "{what}: {got} {want}");
-                        edge_through(&out, at(s, end + way * by, v));
-                        assert_eq!(counts(&out), counts(&b), "{what}");
+                for end in [lon, lon + q] {
+                    for d in [0.3, 2.0, 4.0] {
+                        let what = format!("{sense:?} {lon} {end} {d}");
+                        let out = natural(&b, edge_through(&b, at(s, end, v)), d);
+                        let strip = if top > 9.0 {
+                            d * slant
+                        } else {
+                            16.0 * top * fmath::sin(d / 4.0)
+                        };
+                        let (got, want) = (total_area(&out), q * whole + strip);
+                        assert!(rel(got, want) < 1e-7, "{what}: {got} {want}");
                         assert_eq!(class(&out), Class::Sheet, "{what}");
                     }
                 }
@@ -787,8 +820,9 @@ fn a_parallel_across_its_seam_grows_its_own_way_round() {
     }
 }
 
-/// A steep meridian and a flat cone's ruling turned nearly half a turn point back against
-/// where they ran, and still run from the same end: the areas are the closed forms above.
+/// A steep meridian and a flat cone's ruling moved far round the axis, every point the distance
+/// asked, point back against where they ran, and still run from the same end. The strip added
+/// is `R² (v1 - v0) sin(d/R)` on the sphere, and the rectangle `d` by the slant on the cone.
 #[test]
 fn a_flat_ruling_turned_across_the_axis_keeps_its_way() {
     let r = 4.0;
@@ -797,20 +831,19 @@ fn a_flat_ruling_turned_across_the_axis_keeps_its_way() {
     let b = patch(&sphere, [0.0, PI / 2.0], [v0, v1]);
     let meridian = edge_through(&b, [r * fmath::cos(1.1), 0.0, r * fmath::sin(1.1)]);
     let out = natural(&b, meridian, 4.5);
-    let turned = PI / 2.0 + 4.5 / (r * fmath::cos(0.5 * (v0 + v1)));
-    let want = turned * r * r * (fmath::sin(v1) - fmath::sin(v0));
+    let was = PI / 2.0 * (fmath::sin(v1) - fmath::sin(v0));
+    let want = r * r * (was + (v1 - v0) * fmath::sin(4.5 / r));
     let got = total_area(&out);
-    assert!(rel(got, want) < 1e-12, "{got} {want}");
+    assert!(rel(got, want) < 1e-7, "{got} {want}");
     assert_eq!(class(&out), Class::Sheet);
     let a = 7.0 * PI / 18.0;
     let cone = Surface::Cone(Cone::new(plain(), mm(10.0), a, Sense::Forward).unwrap());
     let b = patch(&cone, [0.0, PI / 2.0], [0.0, 2.0]);
     let rad = |v: f64| 10.0 + fmath::tan(a) * v;
     let out = natural(&b, edge_through(&b, [rad(0.8), 0.0, 0.8]), 38.0);
-    let turned = PI / 2.0 + 38.0 / rad(1.0);
-    let want = turned / 2.0 * (rad(0.0) + rad(2.0)) * 2.0 / fmath::cos(a);
+    let want = (PI / 4.0 * (rad(0.0) + rad(2.0)) + 38.0) * 2.0 / fmath::cos(a);
     let got = total_area(&out);
-    assert!(rel(got, want) < 1e-12, "{got} {want}");
+    assert!(rel(got, want) < 1e-7, "{got} {want}");
     assert_eq!(class(&out), Class::Sheet);
 }
 
@@ -855,30 +888,32 @@ fn a_torus_s_parallels_move_round_its_tube() {
     assert!(matches!(refusal(err), ExtendRefusal::Wraps(_)));
 }
 
-/// The quarter torus above, its meridian at angle 0 grown by 1: the pin's box extension, the
-/// length across measured at the side's middle (tube angle π/8, on the parallel of radius
-/// `ring(π/8)`), so the face turns by `1 / ring(π/8)` round the axis and its area is
-/// `θ·r·[R w + r sin w]` over the tube angles. Grown 100: refused.
+/// The quarter torus above, its meridian at angle 0 grown by 1 (solidcore#33017): every point
+/// of the new edge 1 from it across the torus. The strip added is swept by geodesics square to
+/// the meridian, itself one: with the curvature `K` between 0 and `1 / (r (R + r))` it is
+/// shorter than the flat `1·r·π/4` by at most `K / 6` of it. Every point's chord to the
+/// meridian's plane, its distance from the axis's half-plane, is at most 1. Grown 100: refused.
 #[test]
-fn a_torus_s_meridian_turns_by_the_length_across_its_middle() {
+fn a_torus_s_meridian_moves_the_distance_all_along() {
     let (big, r) = (10.0, 2.0);
     let torus = Surface::Torus(Torus::new(plain(), mm(big), mm(r), Sense::Forward).unwrap());
     let b = patch(&torus, [0.0, PI / 2.0], [0.0, PI / 4.0]);
     let ring = |w: f64| big + r * fmath::cos(w);
     let meridian = edge_through(&b, [ring(0.3), 0.0, r * fmath::sin(0.3)]);
     let out = natural(&b, meridian, 1.0);
-    let turn = 1.0 / ring(PI / 8.0);
     let w1 = PI / 4.0;
-    let want = (PI / 2.0 + turn) * r * (big * w1 + r * fmath::sin(w1));
+    let flat = r * w1;
+    let added = total_area(&out) - PI / 2.0 * r * (big * w1 + r * fmath::sin(w1));
+    let k = 1.0 / (r * (big + r));
     assert!(
-        rel(total_area(&out), want) < 1e-12,
-        "{} {want}",
-        total_area(&out)
+        added < flat && added > flat * (1.0 - k / 6.0),
+        "{added} of {flat}"
     );
-    assert_eq!(counts(&out), (1, 4, 4));
     assert_eq!(class(&out), Class::Sheet);
-    let (c, s) = (fmath::cos(-turn), fmath::sin(-turn));
-    edge_through(&out, [ring(0.3) * c, ring(0.3) * s, r * fmath::sin(0.3)]);
+    // 1 across the torus, its paths bending by at most 1 / 2
+    for p in far_edge(&out, |p| p.y < -0.5, 20) {
+        assert!(-p.y <= 1.0 && -p.y > 0.98, "{p:?}");
+    }
     let err = run(&b, &[meridian], 100.0, Continuation::Natural).unwrap_err();
     assert!(matches!(refusal(err), ExtendRefusal::Wraps(_)));
 }
@@ -1376,6 +1411,12 @@ fn compound_arch() -> Brep {
     loft(&[section(0.0), section(10.0)])
 }
 
+/// A vertex of `b` within `tol` of `p`.
+fn near_vertex(b: &Brep, [x, y, z]: [f64; 3], tol: f64) -> bool {
+    let p = Point3::new(x, y, z);
+    b.vertices().any(|v| v.point().distance(p) < tol)
+}
+
 fn has_vertex(b: &Brep, p: [f64; 3]) -> bool {
     b.vertices().any(|v| {
         let q = v.point();
@@ -1857,10 +1898,310 @@ fn a_one_face_offset_grows_by_its_base() {
     let b = procedural_sheet(&s, bx);
     assert!(rel(total_area(&b), 80.0) < 1e-12, "{}", total_area(&b));
     let side = edge_through(&b, [5.0, 8.0, 2.0]);
-    let out = natural(&b, side, 3.0);
+    let grown = run(&b, &[side], 3.0, Continuation::Natural).unwrap();
+    assert!(grown.report.warnings.is_empty());
+    let out = grown.body;
     assert!(rel(total_area(&out), 110.0) < 1e-9, "{}", total_area(&out));
     edge_through(&out, [5.0, 11.0, 2.0]);
     assert_eq!(class(&out), Class::Sheet);
+}
+
+/// The quarter cylinder of radius 10 and height 8 as a rational NURBS, offset 2: a quarter
+/// cylinder of radius 12 or 8. Its rows are one row moved square to itself, so one step past
+/// its straight side or its round one is one distance all along (row `PF6493`): the straight
+/// side grown 3 adds `3 x 8`, the round one a quarter turn's arc times 3, and nothing is said.
+#[test]
+fn an_offset_quarter_cylinder_grows_the_distance_all_along() {
+    let h = core::f64::consts::FRAC_1_SQRT_2;
+    let pts = [[10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]
+        .iter()
+        .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 8.0]])
+        .collect();
+    let net = scx_nurbs_surface::NurbsSurface::new(
+        scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        scx_nurbs_surface::Net::new(3, 2, pts).unwrap(),
+        Some(scx_nurbs_surface::Net::new(3, 2, vec![1.0, 1.0, h, h, 1.0, 1.0]).unwrap()),
+    )
+    .unwrap();
+    let bx = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let mut budget = Budget::new(50_000_000);
+    let o =
+        scx_surface::Offset::new(net.into(), mm(2.0), bx, 1e-9, &mut budget, &Stop::new()).unwrap();
+    let s: Surface = scx_surface::Procedural::new(o).unwrap().into();
+    let b = procedural_sheet(&s, bx);
+    let r = s.point(Point2::new(0.0, 0.0)).x;
+    assert!((r - 12.0).abs() < 1e-9 || (r - 8.0).abs() < 1e-9, "{r}");
+    let quarter = r * PI / 2.0;
+    assert!(rel(total_area(&b), quarter * 8.0) < 1e-9);
+    for (at, more) in [
+        ([0.0, r, 4.0], 3.0 * 8.0),
+        ([r * h, r * h, 8.0], 3.0 * quarter),
+    ] {
+        let out = run(&b, &[edge_through(&b, at)], 3.0, Continuation::Natural).unwrap();
+        assert!(out.report.warnings.is_empty(), "{at:?}");
+        let area = total_area(&out.body);
+        assert!(rel(area, quarter * 8.0 + more) < 1e-7, "{at:?}: {area}");
+        assert_eq!(counts(&out.body), (1, 4, 4), "{at:?}");
+    }
+}
+
+/// The ruled sheet between the line from (0, 0, 0) to (10, 0, 0) and the one from (0, 8, 0) to
+/// (10, 8, 4), offset 2: its rows across the side at y = 8 differ, so that edge is moved the
+/// distance all along it across the offset surface, in every continuation (row `PF6493`).
+/// Truth: each point of the new edge lies the distance from the old one.
+#[test]
+fn an_uneven_offset_face_grows_the_distance_all_along() {
+    let k = || scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let pts = vec![
+        [0.0, 0.0, 0.0],
+        [0.0, 8.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [10.0, 8.0, 4.0],
+    ];
+    let net = scx_nurbs_surface::NurbsSurface::new(
+        k(),
+        k(),
+        scx_nurbs_surface::Net::new(2, 2, pts).unwrap(),
+        None,
+    )
+    .unwrap();
+    let bx = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let mut budget = Budget::new(50_000_000);
+    let o =
+        scx_surface::Offset::new(net.into(), mm(2.0), bx, 1e-9, &mut budget, &Stop::new()).unwrap();
+    let s: Surface = scx_surface::Procedural::new(o).unwrap().into();
+    let b = procedural_sheet(&s, bx);
+    let at = s.point(Point2::new(0.5, 1.0));
+    let e = edge_through(&b, [at.x, at.y, at.z]);
+    let old = along(&b, e, 4000);
+    for how in HOWS {
+        let what = format!("{how:?}");
+        let out = run(&b, &[e], 3.0, how).unwrap_or_else(|err| panic!("{what}: {err:?}"));
+        met_all_along(&out, &what);
+        // The moved edge keeps its name. It runs from one geodesic's end to the other's, and the
+        // sides, not square to it, are met farther on by a run-on at each end.
+        let moved = along(&out.body, e, 40);
+        is_the_distance(&moved, &old, 3.0, 1.0 + 1e-6, &what);
+        let on: Vec<EdgeId> = (out.body.edges())
+            .filter(|x| x.id() != e)
+            .filter(|x| (x.ends().iter()).all(|&v| out.body.vertex(v).unwrap().point().y > 9.5))
+            .map(scx_brep::Edge::id)
+            .collect();
+        assert_eq!(on.len(), 2, "{what}: {on:?}");
+        // By the derivatives of the offset sheet at the corner u = 0, its side there meets the old
+        // edge a = 9.854 degrees from square, and the sheet's curvature is K = -0.001872: the side
+        // of the right triangle on it is atanh(tanh(3 k) / cos a) / k = 3.04544, k = sqrt(-K)
+        // (3.04492 were it flat). At u = 1, 1.447 degrees and 3.00096.
+        for (from, end, to) in [(moved[0], old[0], 3.04544), (moved[40], old[4000], 3.00096)] {
+            let mut run = (on.iter().map(|&x| along(&out.body, x, 40)))
+                .find(|run| run[0].distance(from).min(run[40].distance(from)) < 1e-6)
+                .unwrap_or_else(|| panic!("{what}: no run-on from {from:?}"));
+            if run[0].distance(from) > 1e-6 {
+                run.reverse();
+            }
+            runs_on_past(&run, &old, end, to, &what);
+        }
+        assert_eq!(class(&out.body), Class::Sheet, "{what}");
+    }
+}
+
+/// A ball's quarter of radius 4 from the equator to latitude 60 degrees as its exact rational
+/// net, row `i`'s weights times `by^i` (the same surface at a projective map of its longitude),
+/// kept a net: the face, and its side at longitude 0.
+fn exact_dome(by: f64) -> (Brep, EdgeId) {
+    let ball = Sphere::new(plain(), mm(4.0), Sense::Forward).unwrap();
+    let lo = ball.from_step(Point2::new(0.0, 0.0));
+    let hi = ball.from_step(Point2::new(PI / 2.0, PI / 3.0));
+    let bx = Extent2d::from_bounds(lo.x, lo.y, hi.x, hi.y).unwrap();
+    let n = ball.to_nurbs(&bx).unwrap();
+    let (rows, cols) = (n.points().nrows(), n.points().ncols());
+    let mut w = n.weights().unwrap().points().to_vec();
+    let mut scale = 1.0;
+    for row in w.chunks_mut(cols) {
+        for w in row {
+            *w *= scale;
+        }
+        scale *= by;
+    }
+    let n = scx_nurbs_surface::NurbsSurface::new(
+        n.knot_vector(scx_nurbs_surface::ParamAxis::U).clone(),
+        n.knot_vector(scx_nurbs_surface::ParamAxis::V).clone(),
+        n.points().clone(),
+        Some(scx_nurbs_surface::Net::new(rows, cols, w).unwrap()),
+    )
+    .unwrap();
+    let dom = n.domain();
+    let s = Surface::Nurbs(n.into());
+    let b = kept_net(|cx| face(&s, &Bound::Box(dom), cx).unwrap().body);
+    let (c, h) = (4.0 * fmath::cos(PI / 6.0), 2.0);
+    let e = edge_through(&b, [c, 0.0, h]);
+    (b, e)
+}
+
+/// `f` in a context that leaves a net a net, an exact ball's too.
+fn kept_net<T>(f: impl FnOnce(&mut scx_brep::op::Cx<'_>) -> T) -> T {
+    let mut set = scx_brep::op::Settings::new();
+    set.disable_geometry_promotion = true;
+    let (doc, mut scr, stop) = (doc(), scx_brep::op::Scratch::new(), Stop::new());
+    f(&mut scx_brep::op::Cx::new(
+        &doc,
+        &set,
+        &mut scr,
+        &stop,
+        &scx_brep::op::NoTrace,
+    ))
+}
+
+/// Row `PF6493`: a ball's side grown the distance all along it on the ball's exact net, up to
+/// where the edge's geodesics meet: they leave the meridian square to it along great circles
+/// that all meet a quarter turn on, `2 pi = 6.2832` away. Truth: the strip gained is
+/// `L R sin(d / R)`, `L = 4 pi / 3` the edge's length, on the quarter's `8 pi sin 60`. The net
+/// is continued no farther than the geodesics run: three times the distance past every side it
+/// has no length for from 3 on.
+#[test]
+fn an_exact_ball_grows_all_along_to_where_its_geodesics_meet() {
+    let (b, e) = exact_dome(1.0);
+    let was = 8.0 * PI * fmath::sin(PI / 3.0);
+    assert!(rel(total_area(&b), was) < 1e-9);
+    for d in [1.0, 3.0, 6.0, 0.9995 * 2.0 * PI] {
+        let out = kept_net(|cx| extend_sheet(&b, &[e], mm(d), Continuation::Natural, cx))
+            .unwrap_or_else(|err| panic!("{d}: {err:?}"));
+        met_all_along(&out, &format!("{d}"));
+        let (got, want) = (
+            total_area(&out.body),
+            was + 16.0 * PI / 3.0 * fmath::sin(d / 4.0),
+        );
+        assert!((got - want).abs() < 1e-5, "{d}: {got} against {want}");
+        assert_eq!(class(&out.body), Class::Sheet, "{d}");
+    }
+    // Past where they meet no edge lies the distance off all along.
+    if let Ok(out) = kept_net(|cx| extend_sheet(&b, &[e], mm(6.3), Continuation::Natural, cx)) {
+        assert!(
+            out.report
+                .warnings
+                .iter()
+                .any(|w| matches!(w.kind, scx_brep::op::WarningKind::DistanceAtMiddle { .. }))
+        );
+    }
+}
+
+/// Row `PF6493`: the same ball with its longitude's parameter mapped so that the net's infinity
+/// lies 43.048 degrees past the side: it grows as the other up to there, and stops there by
+/// name, never at the middle's distance instead. The limit is the parametrisation's: the ball's
+/// plain net goes on to 6.28.
+///
+/// Truth. The equator's arc of weights 1, cos 45, 1 has its point at parameter `t` at the angle
+/// `2 atan(tan 22.5 (2 t - 1))` from its middle, 45 degrees from the side. Row weights times
+/// `0.4^i` put `0.4 t / (1 - 0.6 t)` for `t`, which is `-2 / 3` at `t = -infinity`: 88.048 degrees
+/// back from the middle, `l` = 43.048 past the side. A great circle leaving the meridian square
+/// at latitude `b` is at longitude `l` after `s = R atan(tan l cos b)`: 3.005316 at the base,
+/// 2.720671 at latitude 30 (the middle) and 1.747738 at the top, latitude 60. The edge as a whole
+/// goes as far as its first geodesic to run out: the top's.
+#[test]
+fn a_ball_whose_parameter_runs_out_stops_at_its_own_reach() {
+    let (b, e) = exact_dome(0.4);
+    let was = 8.0 * PI * fmath::sin(PI / 3.0);
+    let grow = |d: f64| kept_net(|cx| extend_sheet(&b, &[e], mm(d), Continuation::Natural, cx));
+    let l = 2.0 * fmath::atan(fmath::tan(PI / 8.0) * (1.0 + 4.0 / 3.0)) - PI / 4.0;
+    let limit_at = |lat: f64| 4.0 * fmath::atan(fmath::tan(l) * fmath::cos(lat));
+    // Each station's own limit, one geodesic at a time.
+    let f = b.faces().next().unwrap();
+    let Surface::Nurbs(n) = f.surface() else {
+        panic!("the net was not kept")
+    };
+    for (lat, want) in [
+        (0.0, 3.005_316),
+        (PI / 6.0, 2.720_671),
+        (PI / 3.0, 1.747_738),
+    ] {
+        assert!((limit_at(lat) - want).abs() < 1e-6, "{lat}");
+        let ray = scx_surface::Ray {
+            from: Point3::new(4.0 * fmath::cos(lat), 0.0, 4.0 * fmath::sin(lat)),
+            along: scx_num::vector3d::Vec3::new(0.0, -1.0, 0.0),
+            length: mm(4.0),
+        };
+        let mut budget = Budget::new(50_000_000);
+        let held = scx_surface::extend_to_hold(
+            f.surface(),
+            n.domain(),
+            n.domain(),
+            &[ray],
+            mm(1e-6),
+            &mut budget,
+            &Stop::new(),
+        );
+        let Err(scx_surface::HoldError::Ends { ray: 0, reach }) = held else {
+            panic!("{lat}: {held:?}")
+        };
+        assert!(
+            (reach.mm() - want).abs() < 1e-4,
+            "{lat}: {reach:?} for {want}"
+        );
+    }
+    let limit = limit_at(PI / 3.0);
+    for d in [1.0, 1.7, 0.999 * limit, 0.9999 * limit] {
+        let out = grow(d).unwrap_or_else(|err| panic!("{d}: {err:?}"));
+        met_all_along(&out, &format!("{d}"));
+        let want = was + 16.0 * PI / 3.0 * fmath::sin(d / 4.0);
+        assert!((total_area(&out.body) - want).abs() < 1e-5, "{d}");
+    }
+    for d in [1.001 * limit, 1.8, 3.0, 6.0] {
+        let Err(LocalError::Refused(LocalRefusal::Extend(ExtendRefusal::SurfaceEnds {
+            edge,
+            reach,
+        }))) = grow(d)
+        else {
+            panic!("{d}: not stopped at its reach")
+        };
+        assert_eq!(edge, e, "{d}");
+        assert!(
+            (reach.mm() - limit).abs() < 1e-4,
+            "{d}: {reach:?} for {limit}"
+        );
+    }
+}
+
+/// Row `PF6493`: the leaning plane patch `(0, 0) (10, 0) (6, 8) (16, 8)` as a net of degree one,
+/// weights 0.3 and 0.5 on the side `u = 1`. Run back past `u = 0`, its bottom line ends where the
+/// parameter does, `10 x 0.3 / 0.7 = 4.2857` out, and its top line 10 out. The side `u = 0`
+/// moved `d` square to itself meets the bottom line `d / 0.8` out, its own geodesics staying well
+/// inside: 3.3 builds (4.125 out) and gains the strip `10 x 3.3`; at 3.6 (4.5 out) the bottom
+/// edge runs out of surface before the moved one does, and is the one named.
+#[test]
+fn a_neighbour_that_runs_out_of_surface_is_named() {
+    let k = || scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let pts = vec![
+        [0.0, 0.0, 0.0],
+        [6.0, 8.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [16.0, 8.0, 0.0],
+    ];
+    let net = scx_nurbs_surface::NurbsSurface::new(
+        k(),
+        k(),
+        scx_nurbs_surface::Net::new(2, 2, pts).unwrap(),
+        Some(scx_nurbs_surface::Net::new(2, 2, vec![1.0, 1.0, 0.3, 0.5]).unwrap()),
+    )
+    .unwrap();
+    let bx = net.domain();
+    let s = Surface::Nurbs(net.into());
+    let b = kept_net(|cx| face(&s, &Bound::Box(bx), cx).unwrap().body);
+    let e = edge_through(&b, [3.0, 4.0, 0.0]);
+    let foot = edge_through(&b, [5.0, 0.0, 0.0]);
+    let grow = |d: f64| kept_net(|cx| extend_sheet(&b, &[e], mm(d), Continuation::Natural, cx));
+    let out = grow(3.3).unwrap();
+    met_all_along(&out, "3.3");
+    let area = total_area(&out.body);
+    assert!(rel(area, 80.0 + 33.0) < 1e-6, "{area}");
+    let Err(LocalError::Refused(LocalRefusal::Extend(ExtendRefusal::NeighbourEnds {
+        edge,
+        neighbour,
+    }))) = grow(3.6)
+    else {
+        panic!("not stopped at the neighbour")
+    };
+    assert_eq!((edge, neighbour), (e, foot));
 }
 
 /// PF1883 / test gap (ledger-surface-4): a one-face blend sheet grows by its definition
@@ -2406,4 +2747,368 @@ fn both_trimmed_tops_of_a_three_face_corner_meet() {
             found.list
         );
     }
+}
+
+/// SolidCraft #32916 (the pin's #33017, `a_lofted_sheet_is_extended_the_distance_all_along_its_edge`)
+/// on the least sheet that shows it: the bilinear patch over 10 x 10 from the line `z = 0` at
+/// `y = 0` to the line `z = x / 2` at `y = 10`, whose rows along y are `sqrt(1 + (x / 20)^2)`
+/// as long as the flat one. Its edge at `y = 10` extended 10: every point of the new edge lies
+/// 10 from the old one across the surface, so its chord to the old edge is at most 10, and
+/// short of it by at most about `(kappa d)^2 / 24`, 1 % (`kappa <= 1 / 20`). Measured at the
+/// side's middle alone, the ends would lie 9.70 and 10.85 away.
+#[test]
+fn a_twisted_sheet_grows_the_distance_all_along_its_edge() {
+    let b = loft(&[
+        vec![side_line([0.0, 0.0, 0.0], [10.0, 0.0, 0.0])],
+        vec![side_line([0.0, 10.0, 0.0], [10.0, 10.0, 5.0])],
+    ]);
+    let e = edge_through(&b, [5.0, 10.0, 2.5]);
+    // the old edge's line: from (0, 10, 0) along (2, 0, 1) / sqrt 5, sqrt 125 long
+    let (l, s5) = (125.0_f64.sqrt(), 5.0_f64.sqrt());
+    for how in [
+        Continuation::Natural,
+        Continuation::Tangent,
+        Continuation::Curvature,
+    ] {
+        let out = run(&b, &[e], 10.0, how)
+            .unwrap_or_else(|err| panic!("{how:?}: {err}"))
+            .body;
+        let mut at = Vec::new();
+        for edge in out.edges() {
+            let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                continue;
+            };
+            for i in 0..=40 {
+                let q = curve.point(interval.min() + interval.length() * f64::from(i) / 40.0);
+                let along = (2.0 * q.x + q.z) / s5;
+                // the far edge only, where its foot is within the old edge
+                if q.y > 15.0
+                    && curve.point(interval.min()).y > 15.0
+                    && curve.point(interval.max()).y > 15.0
+                    && (-1e-9..=l + 1e-9).contains(&along)
+                {
+                    let foot = Point3::new(2.0 * along / s5, 10.0, along / s5);
+                    at.push((q - foot).length());
+                }
+            }
+        }
+        assert!(at.len() > 20, "{how:?}: {}", at.len());
+        let (least, most) = at
+            .iter()
+            .fold((f64::INFINITY, 0.0_f64), |(a, b), &d| (a.min(d), b.max(d)));
+        println!("{how:?}: {least} to {most}");
+        assert!(
+            least >= 9.8 && most <= 10.0 + 1e-5,
+            "{how:?}: the new edge lies {least} to {most} from the old one, not 10"
+        );
+    }
+}
+
+/// Points along the edge `e` of `b`, `n + 1` evenly in its parameter.
+fn along(b: &Brep, e: EdgeId, n: u32) -> Vec<Point3> {
+    let EdgeShape::Curve { curve, interval } = b.edge(e).unwrap().shape() else {
+        panic!("a pole's edge")
+    };
+    (0..=n)
+        .map(|i| curve.point(interval.min() + interval.length() * f64::from(i) / f64::from(n)))
+        .collect()
+}
+
+/// Points along every edge of `b` whose ends both pass `beyond`: a grown sheet's new far edge,
+/// in one piece or several.
+fn far_edge(b: &Brep, beyond: impl Fn(Point3) -> bool, n: u32) -> Vec<Point3> {
+    let far: Vec<Point3> = b
+        .edges()
+        .filter(|e| {
+            e.ends()
+                .iter()
+                .all(|&v| beyond(b.vertex(v).unwrap().point()))
+        })
+        .flat_map(|e| along(b, e.id(), n))
+        .collect();
+    assert!(!far.is_empty(), "no edge past the old one");
+    far
+}
+
+/// Every point of `far` lies `d` across the surface from the edge `old` (a polyline): its chord
+/// to it is no longer than `d` and short of it by at most 2 %. Past an end of the old edge, where
+/// the far edge runs on to meet a side at a slant `a` from square, its chord to that end is at
+/// most `past` times `d` (`1 / cos a` on a flat sheet). At least half of the points face the old edge itself.
+fn is_the_distance(far: &[Point3], old: &[Point3], d: f64, past: f64, what: &str) {
+    let last = old.len() - 2;
+    let mut facing = 0;
+    for &p in far {
+        let (at, end) = old
+            .windows(2)
+            .enumerate()
+            .map(|(i, w)| {
+                let leg = w[1] - w[0];
+                let t = ((p - w[0]).dot(leg) / leg.dot(leg)).clamp(0.0, 1.0);
+                let end = (i == 0 && t == 0.0) || (i == last && t == 1.0);
+                ((p - (w[0] + leg * t)).length(), end)
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .unwrap();
+        let most = if end { past * d } else { d * (1.0 + 1e-6) };
+        assert!(at >= 0.98 * d && at <= most, "{what}: {at} at {p:?}");
+        facing += usize::from(!end);
+    }
+    assert!(2 * facing >= far.len(), "{what}: {facing} of {}", far.len());
+}
+
+/// `run` runs on from the moved edge's end past the end `end` of the edge `old` (a polyline):
+/// no point of the old edge is nearer it than that end, it goes steadily away from it, and it
+/// stops `to` from it (its chord, so short of a length across the surface by its sag).
+fn runs_on_past(run: &[Point3], old: &[Point3], end: Point3, to: f64, what: &str) {
+    for (i, &p) in run.iter().enumerate() {
+        let nearest = old
+            .iter()
+            .map(|q| q.distance(p))
+            .fold(f64::INFINITY, f64::min);
+        assert!(p.distance(end) <= nearest, "{what}: {i} at {p:?}");
+    }
+    for w in run.windows(2) {
+        assert!(w[1].distance(end) > w[0].distance(end), "{what}: {w:?}");
+    }
+    let last = run[run.len() - 1].distance(end);
+    assert!((last - to).abs() < 1e-4, "{what}: {last} for {to}");
+}
+
+/// The edge moved the distance all along it, not at its middle only.
+fn met_all_along(out: &Done<Extended>, what: &str) {
+    let middle = |w: &&scx_brep::op::Warning| {
+        matches!(w.kind, scx_brep::op::WarningKind::DistanceAtMiddle { .. })
+    };
+    let at_middle = out.report.warnings.iter().find(middle);
+    assert!(at_middle.is_none(), "{what}: {at_middle:?}");
+}
+
+const HOWS: [Continuation; 3] = [
+    Continuation::Natural,
+    Continuation::Tangent,
+    Continuation::Curvature,
+];
+
+/// The skin of degree 3 through four cubic sections at y = 0, 40, 80 and 120 on `knots`, of
+/// control points at `x` and the heights `z` of each.
+fn wavy_loft<const N: usize>(knots: [&[f64]; 4], x: [f64; N], z: [[f64; N]; 4]) -> Brep {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let sections: Vec<Vec<scx_make::PatchSide>> = [0.0, 40.0, 80.0, 120.0]
+        .into_iter()
+        .zip(knots)
+        .zip(z)
+        .map(|((y, inner), z)| {
+            let mut k = vec![0.0; 4];
+            k.extend_from_slice(inner);
+            k.extend([1.0; 4]);
+            let pts = x.iter().zip(z).map(|(&x, z)| [x, y, z]).collect();
+            let c = NurbsCurve::new(KnotVector::new(3, k).unwrap(), pts, None).unwrap();
+            vec![scx_make::PatchSide::new(
+                scx_curve::Curve::Nurbs(c.into()),
+                Extent1d::new(0.0, 1.0).unwrap(),
+            )]
+        })
+        .collect();
+    let b = with_cx(|cx| {
+        scx_make::loft::loft_sheet(&sections, 3, [scx_make::loft::Leave::default(); 2], cx)
+    })
+    .unwrap()
+    .body;
+    assert_eq!(b.faces().count(), 1);
+    b
+}
+
+/// The edge of `b` at y = 120.
+fn edge_at_120(b: &Brep) -> EdgeId {
+    b.edges()
+        .find(|e| {
+            e.ends()
+                .iter()
+                .all(|&v| (b.vertex(v).unwrap().point().y - 120.0).abs() < 1e-9)
+        })
+        .unwrap()
+        .id()
+}
+
+/// The pin's `a_lofted_sheet_is_extended_the_distance_all_along_its_edge` (solidcore#33017,
+/// SolidCraft #32916): the issue's loft, 100 by 120 through four wavy sections, its edge at
+/// y = 120 extended 10 and 20 in every continuation. The rows across that edge differ (its
+/// heights run 0, 10, -5, 3), so one step of the surface past it is the distance at the middle
+/// only: the flat row at x = 0 would lie 18.6 away, asked 20.
+#[test]
+fn a_lofted_sheet_grows_the_distance_all_along_its_edge() {
+    let b = wavy_loft(
+        [&[]; 4],
+        [0.0, 30.0, 70.0, 100.0],
+        [
+            [0.0; 4],
+            [0.0, 8.0, -4.0, 2.4],
+            [0.0, -6.0, 3.0, -1.8],
+            [0.0, 10.0, -5.0, 3.0],
+        ],
+    );
+    let e = edge_at_120(&b);
+    let old = along(&b, e, 4000);
+    for d in [10.0, 20.0] {
+        for how in HOWS {
+            let what = format!("{how:?} {d}");
+            let out = run(&b, &[e], d, how).unwrap_or_else(|err| panic!("{what}: {err}"));
+            met_all_along(&out, &what);
+            let out = out.body;
+            assert_eq!(out.faces().count(), 1, "{what}");
+            assert_eq!(class(&out), Class::Sheet, "{what}");
+            is_the_distance(&far_edge(&out, |p| p.y > 121.0, 40), &old, d, 1.01, &what);
+        }
+    }
+}
+
+/// The pin's `a_fit_point_loft_is_extended_the_distance_across_its_knot_lines`
+/// (solidcore#33017): the loft through sections with two simple interior knots each, a little
+/// apart from one another's, so its edge at y = 120 crosses six knot lines where the surface is
+/// only twice differentiable. The edge's offset is made piece by piece between them.
+#[test]
+fn a_loft_with_knot_lines_grows_the_distance_all_along_its_edge() {
+    let b = wavy_loft(
+        [
+            &[0.3, 0.6],
+            &[0.2985, 0.6058],
+            &[0.2989, 0.61],
+            &[0.2993, 0.615],
+        ],
+        [0.0, 15.0, 35.0, 65.0, 85.0, 100.0],
+        [
+            [0.0; 6],
+            [0.0, 4.0, 8.0, -4.0, 1.0, 2.4],
+            [0.0, -3.0, -6.0, 3.0, 1.0, -1.8],
+            [0.0, 5.0, 10.0, -5.0, 0.0, 3.0],
+        ],
+    );
+    let e = edge_at_120(&b);
+    let old = along(&b, e, 4000);
+    for d in [10.0, 20.0] {
+        for how in HOWS {
+            let what = format!("{how:?} {d}");
+            let out = run(&b, &[e], d, how).unwrap_or_else(|err| panic!("{what}: {err}"));
+            met_all_along(&out, &what);
+            let out = out.body;
+            assert_eq!(out.faces().count(), 1, "{what}");
+            is_the_distance(&far_edge(&out, |p| p.y > 121.0, 40), &old, d, 1.01, &what);
+        }
+    }
+}
+
+/// The pin's `a_cone_is_extended_round_its_axis_the_distance_from_its_line` (solidcore#33017):
+/// the quarter circles of radius 10 at z = 0 and 5 at z = 10 skinned, a B-spline face on the
+/// cone of apex (0, 0, 20), and its analytic twin. The straight edge at 90 degrees extended 2:
+/// the cone unrolls flat (a point `rho` from the apex, `theta` round it, at the angle `theta /
+/// sqrt 5`), so every point of the new edge lies 2 from the edge's line there, and the strip
+/// added, its ends square to the edge, is a rectangle: `2 sqrt 125`. Tangent leaves the
+/// B-spline's cone.
+#[test]
+fn a_cone_grows_round_its_axis_the_distance_from_its_ruling() {
+    let s5 = 5.0_f64.sqrt();
+    let splined = loft(&[
+        vec![side_quarter([10.0, 0.0], [10.0, 10.0], [0.0, 10.0], 0.0)],
+        vec![side_quarter([5.0, 0.0], [5.0, 5.0], [0.0, 5.0], 10.0)],
+    ]);
+    let cone = Cone::new(plain(), mm(10.0), -fmath::atan2(1.0, 2.0), Sense::Forward).unwrap();
+    let analytic = patch(&Surface::Cone(cone), [0.0, PI / 2.0], [0.0, 10.0]);
+    // the quarter of the cone's side between slants 10 sqrt 5 and 5 sqrt 5
+    let before = PI / 4.0 * (10.0 + 5.0) * 125.0_f64.sqrt();
+    for (b, name, hows) in [
+        (
+            &splined,
+            "B-spline",
+            &[Continuation::Natural, Continuation::Curvature][..],
+        ),
+        (&analytic, "cone", &HOWS[..]),
+    ] {
+        assert!(rel(total_area(b), before) < 1e-9, "{name}");
+        let e = edge_through(b, [0.0, 7.5, 5.0]);
+        for &how in hows {
+            let what = format!("{name} {how:?}");
+            let out = run(b, &[e], 2.0, how)
+                .unwrap_or_else(|err| panic!("{what}: {err}"))
+                .body;
+            assert_eq!(class(&out), Class::Sheet, "{what}");
+            for p in far_edge(&out, |p| p.x < -0.1, 20) {
+                let rho = (p.x * p.x + p.y * p.y + (20.0 - p.z) * (20.0 - p.z)).sqrt();
+                let theta = fmath::atan2(p.y, p.x) - PI / 2.0;
+                let at = rho * fmath::sin(theta / s5);
+                assert!((at - 2.0).abs() < 1e-5, "{what}: {at} at {p:?}");
+            }
+            let area = total_area(&out);
+            let want = before + 2.0 * 125.0_f64.sqrt();
+            assert!(rel(area, want) < 1e-6, "{what}: {area}, not {want}");
+        }
+    }
+}
+
+/// The pin's `a_side_one_step_extends_all_along_grows_its_surface_as_before` (solidcore#33017):
+/// the parabola `z = x^2 / 40`, x from 0 to 20, skinned between y = 0 and y = 30, has rows moved
+/// square to themselves, so one step of its surface is the distance all along: it stays its
+/// surface's whole box, one face of four edges. Past x = 20 by 5 it ends where its arc from 20
+/// is 5, at x = 23.388225855808, its area 30 times the arc from 0 (838.676144817791).
+#[test]
+fn a_sheet_of_moved_rows_grows_by_its_surface() {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let parabola = |y: f64| {
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let pts = vec![[0.0, y, 0.0], [10.0, y, 0.0], [20.0, y, 10.0]];
+        let c = NurbsCurve::new(knots, pts, None).unwrap();
+        vec![scx_make::PatchSide::new(
+            scx_curve::Curve::Nurbs(c.into()),
+            Extent1d::new(0.0, 1.0).unwrap(),
+        )]
+    };
+    let b = loft(&[parabola(0.0), parabola(30.0)]);
+    for at in [[20.0, 15.0, 10.0], [10.0, 30.0, 2.5]] {
+        let e = edge_through(&b, at);
+        for how in HOWS {
+            let out = run(&b, &[e], 5.0, how).unwrap().body;
+            assert_eq!(counts(&out), (1, 4, 4), "{at:?} {how:?}");
+        }
+    }
+    let out = natural(&b, edge_through(&b, [20.0, 15.0, 10.0]), 5.0);
+    assert!(rel(total_area(&out), 838.676_144_817_791_2) < 1e-6);
+    assert!(has_vertex(
+        &out,
+        [23.388_225_855_808_73, 0.0, 13.675_227_717_058]
+    ));
+}
+
+/// The pin's `an_offset_that_cannot_be_built_keeps_the_middle_extension_and_says_so`
+/// (solidcore#33017): the sheet ruled from a line at z = 0 to the quarter circle of radius 10
+/// about (10, 30) at z = 5, bulging into it, the circle moved 20 on, past its centre. No curve
+/// lies 20 from it all along, so the sheet grows by one step, 20 at its middle, and says so. The
+/// middle row runs straight from (15, 0, 0) to the circle's middle, and 20 on along itself. The
+/// area is the pin's.
+#[test]
+fn an_edge_moved_past_its_centre_across_a_loft_grows_at_its_middle_and_says_so() {
+    use scx_brep::op::WarningKind;
+    let b = loft(&[
+        vec![side_line([10.0, 0.0, 0.0], [20.0, 0.0, 0.0])],
+        vec![side_quarter([10.0, 20.0], [20.0, 20.0], [20.0, 30.0], 5.0)],
+    ]);
+    assert_eq!(b.faces().count(), 1);
+    let s = core::f64::consts::FRAC_1_SQRT_2;
+    let mid = Point3::new(10.0 + 10.0 * s, 30.0 - 10.0 * s, 5.0);
+    let e = edge_through(&b, [mid.x, mid.y, mid.z]);
+    let out = run(&b, &[e], 20.0, Continuation::Natural).unwrap();
+    let said: Vec<_> = out
+        .report
+        .warnings
+        .iter()
+        .filter(|w| matches!(w.kind, WarningKind::DistanceAtMiddle { .. }))
+        .collect();
+    assert!(
+        matches!(said[..], [w] if w.entity == Entity::Edge(e)),
+        "{said:?}"
+    );
+    let row = mid - Point3::new(15.0, 0.0, 0.0);
+    let far = mid + row * (20.0 / row.length());
+    edge_through(&out.body, [far.x, far.y, far.z]);
+    let area = total_area(&out.body);
+    assert!(rel(area, 420.850_867_663_091_8) < 1e-7, "{area}");
+    assert_eq!(class(&out.body), Class::Sheet);
 }

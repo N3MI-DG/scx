@@ -33,20 +33,21 @@
 //!   plane square to the axis where the tube's tangent is steep (`|cos w| ≥ 1/√2`), else the
 //!   coaxial cylinder through it, so the wall always crosses the meridians at 45° or more.
 //!
-//! - a ruling of a cone or a meridian of a torus or sphere: the curve turned about the axis so that
-//!   the length across at the edge's middle, along the parallel there, is `by` (the pin's
-//!   `one_face`, which extends the surface's box by `extended_by_distance`, measured at the
-//!   side's middle); its wall the plane through the axis and the new curve.
+//! - a ruling of a cone or a meridian of a torus or sphere, on a face of a sheet of several: the
+//!   curve turned about the axis so that the length across at the edge's middle, along the
+//!   parallel there, is `by` (the pin's side extension, measured at the side's middle); its wall
+//!   the plane through the axis and the new curve. No curve at one distance from it is of its
+//!   kind, so on a sheet of that one face it moves to its geodesic offset instead ([`curved`]).
 //!
 //! Each but the offset is exact, and each but the last two is the curve at a constant
-//! geodesic distance from the edge (the surface's symmetry carries one to the other); a
-//! cone's ruling and a torus's or sphere's meridian have none, and move as the pin's box
-//! does. A circle
+//! geodesic distance from the edge (the surface's symmetry carries one to the other). A circle
 //! off a cone's or torus's axis has no closed-form curve at a distance and is unsupported,
 //! as are NURBS faces of several faces, holes or picked edges.
 //!
 //! A sheet of **one NURBS face** that is its surface's whole box, one edge picked along a
-//! side of it, grows as the pin's `one_face` / `surface_grown` grows it: the
+//! side of it past which one step of the surface is one distance all along
+//! ([`scx_surface::distance_is_uniform`]: its rows across are one row moved square to itself),
+//! grows as the pin's `one_face` / `surface_grown` grows it: the
 //! surface continued past that side by [`scx_surface::extend_by_distance`] (the length across
 //! the side's middle is `by`, to `1e-9 by`), the picked edge moved to the new side and the
 //! edges along the two sides beside it run on along their iso curves. The box sides are read
@@ -54,9 +55,14 @@
 //! Tangent and Curvature are the pin's mirror constructions, which start at the net's end:
 //! a side inside the net is [`ExtendUnsupported::Continuation`]. As in the pin, more than one
 //! picked edge is not grown. A one-face NURBS sheet trimmed within its surface (holes, not its
-//! surface's whole box, or the edge along no one side of it) grows its trim within the
+//! surface's whole box, or the edge along no one side of it), and one whose rows across the side
+//! differ (a loft's end: solidcore#33017), grows its trim within the
 //! surface instead, the surface continued past the sides of its box the new trim crosses
-//! (the pin's `extend_trim_on_surface`, [`curved`]).
+//! (the pin's `extend_trim_on_surface`, [`curved`]): every point of the new edge is the distance
+//! from the old one. Where that is not built for a whole-box sheet (the offset folds over itself,
+//! leaves the surface, or does not meet the edges beside it), the surface is grown past the side
+//! by one step after all, and [`WarningKind::DistanceAtMiddle`] says that the distance holds at
+//! the side's middle only (the pin's `ExtendNote::MiddleOnly`, its own retry).
 //!
 //! A sheet of **several NURBS faces** grows as the pieces of one surface where it is that
 //! (the pin's `pieces_extended`), and otherwise **face by face** (SolidCraft's kernel
@@ -126,13 +132,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_bodyq::{BodyqError, PastCorner, Tangency, past_corner, tangent_all_along};
-use scx_brep::op::{Cx, Done, Owing, Raise, Report, record_owed, sampled_warnings};
+use scx_brep::op::{
+    Cx, Done, Mm, NotAllAlong, Owing, Raise, Report, Warning, WarningKind, record_owed,
+    sampled_warnings,
+};
 use scx_brep::{
     Brep, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, UseGeom, VertexId, VertexRecord,
 };
 use scx_curve::{Circle, Curve, Curve2, CurveError, Line};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Proofs};
+use scx_num::cert::{Basis, Owed, Proofs};
 use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -152,7 +161,7 @@ use scx_surface::{
     intersect_curve,
 };
 
-use crate::error::{LocalDefect, LocalError, LocalRefusal};
+use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 use crate::loops::{plane_region_loops, uv_loops};
 use crate::motion::TANGENT_ANGLE;
 use crate::remove::remove_faces;
@@ -227,8 +236,31 @@ pub enum ExtendRefusal {
     /// weight would not be positive, or the length across never reaches the distance (the
     /// pin's `TooFar`).
     TooFar(EdgeId),
+    /// The edge's surface, continued as itself, ends before the edge is moved that far all along
+    /// it. `reach`: the edge as a whole can move anything less (the least over its stations, not
+    /// its middle's). The limit is the net's parametrisation's: a conic's parameter reaches its
+    /// infinity where its weights put it, so two nets of one ball may stop at different
+    /// distances.
+    SurfaceEnds {
+        /// The edge.
+        edge: EdgeId,
+        /// What it can move less than.
+        reach: Mm,
+    },
+    /// The surface has room for the moved edge, but ends before the edge beside it, `neighbour`,
+    /// is carried on to meet it. No distance is named: how far the edge could move is set by
+    /// where that neighbour would meet it, which is not known short of it.
+    NeighbourEnds {
+        /// The edge asked to move.
+        edge: EdgeId,
+        /// The edge beside it whose carried run leaves the surface.
+        neighbour: EdgeId,
+    },
     /// The face's grown loops cross or touch.
     Crosses(FaceId),
+    /// The grown face would run a whole turn or more round its surface's axis or its tube, onto
+    /// itself.
+    Laps(FaceId),
     /// The edge's offset along its curved face folds over itself: the distance is past the
     /// edge's radius of curvature on the surface (the pin's "the offset folds over itself").
     Folds(EdgeId),
@@ -394,45 +426,74 @@ pub fn extend_sheet(
     } else {
         None
     };
-    let plan = if let Some(pieces) = pieces {
-        x.pieces(&pieces, &picked, how)?
-    } else if wise || several_nurbs(sheet) {
-        // perf: each grown face taken alone, as SolidCraft's `continued` takes it, a copy of
-        // the sheet less its other faces per grown face.
-        let grow = grown(sheet, &picked, x.work.budget, stop)?;
-        let mut alone: BTreeMap<FaceId, Brep> = BTreeMap::new();
-        for &f in grow.keys() {
-            let others: Vec<FaceId> = sheet
-                .faces()
-                .map(scx_brep::Face::id)
-                .filter(|g| *g != f)
-                .collect();
-            alone.insert(f, remove_faces(sheet, &others, cx)?.done.body);
+    // The edge moved the distance all along, where one step of the surface past it is not one
+    // distance; what stopped that, where it does not build.
+    let (offset, missed) = if curved::steps_unevenly(sheet, &picked, band, how)? {
+        match x.all_along(&picked, proofs, how, cx)? {
+            Ok(made) => (Some(made), None),
+            Err(why) => (None, Some(why)),
         }
-        x.face_by_face(&grow, &alone, proofs, how)?
     } else {
-        x.by_kind(&picked, proofs, how)?
+        (None, None)
+    };
+    let (mut made, changes) = if let Some(made) = offset {
+        made
+    } else {
+        let plan = if let Some(pieces) = pieces {
+            x.pieces(&pieces, &picked, how)?
+        } else if wise || several_nurbs(sheet) {
+            // perf: each grown face taken alone, as SolidCraft's `continued` takes it, a copy of
+            // the sheet less its other faces per grown face.
+            let grow = grown(sheet, &picked, x.work.budget, stop)?;
+            let mut alone: BTreeMap<FaceId, Brep> = BTreeMap::new();
+            for &f in grow.keys() {
+                let others: Vec<FaceId> = sheet
+                    .faces()
+                    .map(scx_brep::Face::id)
+                    .filter(|g| *g != f)
+                    .collect();
+                alone.insert(f, remove_faces(sheet, &others, cx)?.done.body);
+            }
+            x.face_by_face(&grow, &alone, proofs, how)?
+        } else {
+            x.by_kind(&picked, proofs, how)?
+        };
+        let (made, changes, _) = build(sheet, &plan, cx)?;
+        check_loops(&made, &plan.faces)?;
+        let free = core::mem::take(&mut x.free);
+        if !free.is_empty() {
+            // perf: one face taken alone per face and an intersection per pair, only where a side
+            // runs on free past a corner (a case that was refused before).
+            crosses_nothing_now(&made, &free, cx)?;
+        }
+        (made, changes)
     };
     let calls = x.work.calls;
-    let owed = core::mem::take(&mut x.owed);
-    let free = core::mem::take(&mut x.free);
-    let (mut made, changes, _) = build(sheet, &plan, cx)?;
-    check_loops(&made, &plan.faces)?;
-    if !free.is_empty() {
-        // perf: one face taken alone per face and an intersection per pair, only where a side
-        // runs on free past a corner (a case that was refused before).
-        crosses_nothing_now(&made, &free, cx)?;
-    }
-    for o in owed {
+    for o in core::mem::take(&mut x.owed) {
         cx.scratch.owe(o.owed, o.at);
     }
-    // a retry taken (a face grown by a shorter ask, RD4) is recorded and warned of
+    let mut said: Vec<Warning> = Vec::new();
+    if let Some(why) = missed {
+        // the pin's retry: grown again by one step past the side, and said
+        let face = sheet.faces().next().map(|f| Entity::Face(f.id()));
+        cx.scratch.owe(Owed::PinRetry, face);
+        said.extend(picked.iter().map(|&e| Warning {
+            entity: Entity::Edge(e),
+            kind: WarningKind::DistanceAtMiddle {
+                asked: Mm::new(d),
+                why,
+            },
+        }));
+    }
+    // a retry taken (the edge's offset not built, a face grown by a shorter ask, RD4) is
+    // recorded and warned of
     let report = match record_owed(&mut made, cx.scratch, mark) {
-        Some(mut warnings) => {
-            warnings.extend(sampled_warnings(&made));
-            Report::new(warnings, Vec::new(), Vec::new(), calls)
+        Some(warnings) => {
+            said.extend(warnings);
+            said.extend(sampled_warnings(&made));
+            Report::new(said, Vec::new(), Vec::new(), calls)
         }
-        None => Report::empty(calls),
+        None => Report::new(said, Vec::new(), Vec::new(), calls),
     };
     Ok(Done::new(made, changes, report))
 }
@@ -2547,11 +2608,53 @@ impl Grow<'_, '_> {
         self.grown_pieces(pieces, face, e, how)
     }
 
+    /// The one-face sheet with its picked edge moved the distance all along ([`curved`]), where
+    /// one step of its surface past the edge does not do that ([`curved::steps_unevenly`]): the
+    /// grown sheet, or what stopped the edge's offset, where the caller grows the surface by one
+    /// step instead, the distance met at the edge's middle ([`Grow::by_kind`]).
+    ///
+    /// The pin's own retry (ops' `all_along`, solidcore#33017), `Owed::PinRetry` (RD108): a refusal of
+    /// the offset route (it folds, leaves the surface, does not meet the edges beside it, does
+    /// not settle, or its trim is refused once built) is answered by the step, never by a
+    /// refusal of what the step builds. Which of them stops the offset is not read off the
+    /// geometry before it is tried: a fold or a side crossed is known once the geodesics are
+    /// shot. A stop, a spent budget ([`LocalError::spent`]) and a defect are passed on (the pin
+    /// passes on only its cancellations).
+    ///
+    /// perf: a sheet grown at its middle has paid for the geodesics tried first.
+    #[allow(clippy::type_complexity)] // the made sheet, or why not, or a stop
+    fn all_along(
+        &mut self,
+        picked: &BTreeSet<EdgeId>,
+        proofs: Proofs,
+        how: Continuation,
+        cx: &mut Cx<'_>,
+    ) -> Result<Result<(Brep, scx_brep::Changes), NotAllAlong>, LocalError> {
+        let mark = cx.scratch.owed_mark();
+        let sheet = self.work.body;
+        let tried = self.curved_trim(picked, proofs, how).and_then(|plan| {
+            let (made, changes, _) = build(sheet, &plan, cx)?;
+            check_loops(&made, &plan.faces)?;
+            curved::laps(sheet, &made, &plan.faces)?;
+            Ok((made, changes))
+        });
+        match tried {
+            Ok(made) => Ok(Ok(made)),
+            Err(err) => {
+                let why = not_all_along(err)?;
+                // the refused route's notes go with it
+                self.owed.clear();
+                cx.scratch.take_owed(mark);
+                Ok(Err(why))
+            }
+        }
+    }
+
     /// The sheet grown by the route its kind takes, as one face alone is (the pin's ops
-    /// `one_face` and SolidCraft's kernel `one_face`): a face trimmed within its curved surface
-    /// by its trim ([`Grow::curved_trim`]); a NURBS or procedural face by its surface's
-    /// extension, with the plane legs beside it ([`Grow::nurbs`]); analytic faces by their
-    /// walls ([`Grow::plan`]).
+    /// `one_face` at `Measure::AtMiddle` and SolidCraft's kernel `one_face`): a face trimmed
+    /// within its curved surface by its trim ([`Grow::curved_trim`]); a NURBS or procedural face
+    /// by its surface's extension, with the plane legs beside it ([`Grow::nurbs`]); analytic
+    /// faces by their walls ([`Grow::plan`]).
     fn by_kind(
         &mut self,
         picked: &BTreeSet<EdgeId>,
@@ -2922,12 +3025,13 @@ impl Grow<'_, '_> {
         if !pieces.on_side(dom, side) {
             return Err(ExtendUnsupported::NotSide(e).into());
         }
-        // An offset grows by its base (the pin's `offset_extended`): one face, so the length
-        // is measured at the face's own side.
+        // An offset grows by its base (the pin's `offset_extended`), the distance measured
+        // across the offset (the pin measures it on the base): one face, so at the face's own
+        // side.
         let is_offset = matches!(&pieces.surface, Surface::Procedural(p)
             if matches!(p.definition(), Definition::Offset(_)));
         let by = if is_offset {
-            scx_surface::extend_offset_by_distance(
+            scx_surface::extend_offset_across(
                 &pieces.surface,
                 pieces.whole,
                 side,
@@ -2936,6 +3040,14 @@ impl Grow<'_, '_> {
                 self.work.budget,
                 self.work.stop,
             )
+            .map(|across| {
+                self.owed.extend(across.sampled.map(|owed| Owing {
+                    owed,
+                    at: Some(Entity::Face(face)),
+                    basis: Basis::Sampled { owed },
+                }));
+                across.by
+            })
         } else {
             scx_surface::extend_by_distance_at(
                 &pieces.surface,
@@ -3686,6 +3798,38 @@ fn slot(
     Err(ExtendUnsupported::Vertex(v).into())
 }
 
+/// What stopped an edge's offset across its surface ([`Grow::all_along`]), of the offset
+/// route's refusal `err`; `err` itself where no retry may stand in for it (a stop, a spent
+/// budget, a defect, a net that ends short of the distance).
+fn not_all_along(err: LocalError) -> Result<NotAllAlong, LocalError> {
+    use ExtendRefusal as R;
+    use ExtendUnsupported as U;
+    // Where the net ends the distance is not to be had: said, not made at the middle.
+    let ends = matches!(
+        err,
+        LocalError::Refused(LocalRefusal::Extend(
+            R::SurfaceEnds { .. } | R::NeighbourEnds { .. }
+        ))
+    );
+    if err.spent() || ends {
+        return Err(err);
+    }
+    Ok(match err {
+        LocalError::Refused(LocalRefusal::Extend(r)) => match r {
+            R::Folds(_) => NotAllAlong::Folds,
+            R::TooFar(_) => NotAllAlong::PastSurface,
+            R::Wraps(_) | R::Laps(_) => NotAllAlong::Laps,
+            R::NeverMeets(_) | R::Flips(_) | R::Crosses(_) => NotAllAlong::Outline,
+            _ => NotAllAlong::NotBuilt,
+        },
+        LocalError::Unsupported(LocalCause::Extend(
+            U::Offset(_) | U::OffSurface(_) | U::NotExact(_),
+        )) => NotAllAlong::NotExact,
+        LocalError::Refused(_) | LocalError::Unsupported(_) => NotAllAlong::NotBuilt,
+        other => return Err(other),
+    })
+}
+
 /// The draft of the plan, finished.
 fn build(
     body: &Brep,
@@ -3877,9 +4021,11 @@ impl scx_brep::Located for ExtendRefusal {
             | Self::PickAcross(c0)
             | Self::ReEntrant(c0)
             | Self::CrossesAtCorner(c0)
-            | Self::PastEnd(c0) => c0.loci(),
+            | Self::PastEnd(c0)
+            | Self::SurfaceEnds { edge: c0, .. }
+            | Self::NeighbourEnds { neighbour: c0, .. } => c0.loci(),
             Self::WallsDisagree(c0) => c0.loci(),
-            Self::Crosses(c0) | Self::CrossesFace(c0) => c0.loci(),
+            Self::Crosses(c0) | Self::Laps(c0) | Self::CrossesFace(c0) => c0.loci(),
             Self::NoEdges | Self::NotPositive | Self::BelowResolution => Vec::new(),
         }
     }
