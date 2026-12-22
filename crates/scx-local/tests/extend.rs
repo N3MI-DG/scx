@@ -2808,6 +2808,48 @@ fn dome_of(kind: &str) -> (Surface, Extent2d) {
         let d = n.domain();
         return (Surface::Nurbs(Arc::new(n)), d);
     }
+    if kind == "b2-exact-reparametrised" || kind == "e-perturbed" {
+        // b2: each row's weights times 0.4^row, the same surface at a Moebius map of u;
+        // e: the exact net with its inner poles 0.05 further out
+        let n = ball.to_nurbs(&bx).unwrap();
+        let (r, c) = (n.points().nrows(), n.points().ncols());
+        println!(
+            "DOME net {r} by {c}, knots u {:?}",
+            n.knots(scx_nurbs_surface::ParamAxis::U)
+        );
+        let exact = kind != "e-perturbed";
+        let mut w = Vec::new();
+        let mut p = Vec::new();
+        for i in 0..r {
+            for j in 0..c {
+                let k = if exact {
+                    fmath::powi(0.4, i32::try_from(i).unwrap())
+                } else {
+                    1.0
+                };
+                w.push(n.weights().unwrap().points()[i * c + j] * k);
+                let q = n.points().points()[i * c + j];
+                let far = fmath::hypot(fmath::hypot(q[0], q[1]), q[2]);
+                let inner = i > 0 && i + 1 < r && j > 0 && j + 1 < c;
+                let out = if inner && !exact {
+                    1.0 + 0.05 / far
+                } else {
+                    1.0
+                };
+                p.push(q.map(|x| x * out));
+            }
+        }
+        let net = |v| scx_nurbs_surface::Net::new(r, c, v).unwrap();
+        let n = scx_nurbs_surface::NurbsSurface::new(
+            n.knot_vector(scx_nurbs_surface::ParamAxis::U).clone(),
+            n.knot_vector(scx_nurbs_surface::ParamAxis::V).clone(),
+            net(p),
+            Some(scx_nurbs_surface::Net::new(r, c, w).unwrap()),
+        )
+        .unwrap();
+        let d = n.domain();
+        return (Surface::Nurbs(Arc::new(n)), d);
+    }
     let (nu, nv) = (9_u32, 7_u32);
     let us: Vec<f64> = (0..nu).map(|i| f64::from(i) / f64::from(nu - 1)).collect();
     let vs: Vec<f64> = (0..nv).map(|i| f64::from(i) / f64::from(nv - 1)).collect();
@@ -2911,14 +2953,14 @@ fn dome_look(kind: &str, d: f64) {
                     let t = fmath::atan2(-y, x);
                     if t < 0.0 { t + 2.0 * PI } else { t }
                 };
-                let rho = p.x.hypot(p.y);
+                let rho = fmath::hypot(p.x, p.y);
                 println!(
                     "DOME     {name}: ({:.5}, {:.5}, {:.5}) radius {:.5} | square to the old edge {:.5} | round the axis {:.5}",
                     p.x,
                     p.y,
                     p.z,
                     p.distance(Point3::ORIGIN),
-                    4.0 * turn(p.y, p.x.hypot(p.z)),
+                    4.0 * turn(p.y, fmath::hypot(p.x, p.z)),
                     rho * turn(p.y, p.x)
                 );
             }
@@ -2957,128 +2999,209 @@ fn dome_look(kind: &str, d: f64) {
         }
     }
 }
+
+/// Where the edge's offset first folds on the dome continued as itself, and how far each
+/// station's own end lies from the one a whole ball gives.
+fn dome_fold(kind: &str) {
+    let (s, bx) = dome_of(kind);
+    let far = 24.0;
+    let (on, dom) = if let Surface::Sphere(b) = &s {
+        let lo = b.from_step(Point2::new(-1.45 * PI, -0.45 * PI));
+        (
+            s.clone(),
+            Extent2d::from_bounds(
+                lo.x,
+                lo.y,
+                bx.x_max(),
+                b.from_step(Point2::new(0.0, 0.49 * PI)).y,
+            )
+            .unwrap(),
+        )
+    } else {
+        let mut budget = Budget::unlimited();
+        match scx_surface::extend_sides_over_by(
+            &s,
+            bx,
+            Continuation::Natural.into(),
+            [Some(far); 4],
+            &mut budget,
+            &Stop::new(),
+        ) {
+            Ok(x) => (x.surface, x.to),
+            Err(err) => {
+                println!("FOLD {kind}: not continued {err:?}");
+                return;
+            }
+        }
+    };
+    let b = face(&s, &Bound::Box(bx), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let m = s.point(Point2::new(bx.x_min(), 0.5 * (bx.y_min() + bx.y_max())));
+    let e = edge_through(&b, [m.x, m.y, m.z]);
+    let edge = b.edge(e).unwrap();
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return;
+    };
+    let end = |t: f64, d: f64, side| {
+        scx_surface::geodesic_end(
+            &on,
+            &dom,
+            curve,
+            t,
+            mm(d),
+            side,
+            mm(1e-7),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+    };
+    let left = scx_surface::Side::Left;
+    let side = if end(interval.mid(), 0.5, left).is_ok_and(|(p, _)| p.y < 0.0) {
+        left
+    } else {
+        scx_surface::Side::Right
+    };
+    let h = 1e-3 * interval.length();
+    let at = |f: f64| interval.min() + h + f * (interval.length() - 2.0 * h);
+    // the offset's speed over the edge's, against the direction carried to it
+    let speed = |f: f64, d: f64| -> Result<f64, String> {
+        let t = at(f);
+        let (p, _) = end(t - h, d, side).map_err(|x| format!("{x:?}"))?;
+        let (q, _) = end(t + h, d, side).map_err(|x| format!("{x:?}"))?;
+        let (_, along) = end(t, d, side).map_err(|x| format!("{x:?}"))?;
+        Ok((q - p).dot(along) / curve.point(t + h).distance(curve.point(t - h)))
+    };
+    for i in 0..=8 {
+        let f = f64::from(i) / 8.0;
+        let mut was = 0.0;
+        let mut said = false;
+        for k in 1..=80 {
+            let d = 0.1 * f64::from(k);
+            match speed(f, d) {
+                Ok(v) if v > 0.0 => was = d,
+                Ok(_) => {
+                    let (mut lo, mut hi) = (was, d);
+                    for _ in 0..24 {
+                        let c = 0.5 * (lo + hi);
+                        if speed(f, c).is_ok_and(|v| v > 0.0) {
+                            lo = c
+                        } else {
+                            hi = c
+                        }
+                    }
+                    println!(
+                        "FOLD {kind} station {f:.3} z {:.4}: folds at {hi:.6}",
+                        curve.point(at(f)).z
+                    );
+                    said = true;
+                    break;
+                }
+                Err(x) => {
+                    println!(
+                        "FOLD {kind} station {f:.3} z {:.4}: ends past {was:.1}: {}",
+                        curve.point(at(f)).z,
+                        &x[..x.len().min(120)]
+                    );
+                    said = true;
+                    break;
+                }
+            }
+        }
+        if !said {
+            println!("FOLD {kind} station {f:.3}: no fold to 8");
+        }
+        let row: Vec<String> = [1.0, 3.0, 6.0]
+            .iter()
+            .map(|&d| match (speed(f, d), end(at(f), d, side)) {
+                (Ok(v), Ok((p, _))) => format!(
+                    "d {d}: speed {v:.6}, end radius {:.5}, square to the old plane {:.5}",
+                    p.distance(Point3::ORIGIN),
+                    4.0 * fmath::atan2(-p.y, fmath::hypot(p.x, p.z))
+                ),
+                (a, _) => format!("d {d}: {a:?}").chars().take(100).collect(),
+            })
+            .collect();
+        println!("FOLD {kind}   {row:?}");
+    }
+}
+#[test]
+fn zz_fold_01() {
+    dome_fold("a-sphere");
+    panic!("look");
+}
+#[test]
+fn zz_fold_02() {
+    dome_fold("b-exact");
+    panic!("look");
+}
+#[test]
+fn zz_fold_03() {
+    dome_fold("b2-exact-reparametrised");
+    panic!("look");
+}
+#[test]
+fn zz_fold_04() {
+    dome_fold("e-perturbed");
+    panic!("look");
+}
+#[test]
+fn zz_fold_05() {
+    dome_fold("c-even");
+    panic!("look");
+}
+#[test]
+fn zz_fold_06() {
+    dome_fold("d-uneven-along-the-edge");
+    panic!("look");
+}
 #[test]
 fn zz_dome_01() {
-    dome_look("a-sphere", 1.0);
+    dome_look("b2-exact-reparametrised", 1.0);
     panic!("look");
 }
 #[test]
 fn zz_dome_02() {
-    dome_look("a-sphere", 3.0);
+    dome_look("b2-exact-reparametrised", 3.0);
     panic!("look");
 }
 #[test]
 fn zz_dome_03() {
-    dome_look("a-sphere", 6.0);
+    dome_look("b2-exact-reparametrised", 6.0);
     panic!("look");
 }
 #[test]
 fn zz_dome_04() {
-    dome_look("a-sphere", 6.28);
+    dome_look("b2-exact-reparametrised", 2.0 * PI - 0.0032);
     panic!("look");
 }
 #[test]
 fn zz_dome_05() {
-    dome_look("a-sphere", 6.3);
+    dome_look("b2-exact-reparametrised", 6.3);
     panic!("look");
 }
 #[test]
 fn zz_dome_06() {
-    dome_look("b-exact", 1.0);
+    dome_look("e-perturbed", 1.0);
     panic!("look");
 }
 #[test]
 fn zz_dome_07() {
-    dome_look("b-exact", 3.0);
+    dome_look("e-perturbed", 3.0);
     panic!("look");
 }
 #[test]
 fn zz_dome_08() {
-    dome_look("b-exact", 6.0);
+    dome_look("e-perturbed", 6.0);
     panic!("look");
 }
 #[test]
 fn zz_dome_09() {
-    dome_look("b-exact", 6.28);
+    dome_look("e-perturbed", 2.0 * PI - 0.0032);
     panic!("look");
 }
 #[test]
 fn zz_dome_10() {
-    dome_look("b-exact", 6.3);
-    panic!("look");
-}
-#[test]
-fn zz_dome_11() {
-    dome_look("c-even", 1.0);
-    panic!("look");
-}
-#[test]
-fn zz_dome_12() {
-    dome_look("c-even", 3.0);
-    panic!("look");
-}
-#[test]
-fn zz_dome_13() {
-    dome_look("c-even", 6.0);
-    panic!("look");
-}
-#[test]
-fn zz_dome_14() {
-    dome_look("c-even", 6.28);
-    panic!("look");
-}
-#[test]
-fn zz_dome_15() {
-    dome_look("c-even", 6.3);
-    panic!("look");
-}
-#[test]
-fn zz_dome_16() {
-    dome_look("d0-uneven-same-on-every-row", 1.0);
-    panic!("look");
-}
-#[test]
-fn zz_dome_17() {
-    dome_look("d0-uneven-same-on-every-row", 3.0);
-    panic!("look");
-}
-#[test]
-fn zz_dome_18() {
-    dome_look("d0-uneven-same-on-every-row", 6.0);
-    panic!("look");
-}
-#[test]
-fn zz_dome_19() {
-    dome_look("d0-uneven-same-on-every-row", 6.28);
-    panic!("look");
-}
-#[test]
-fn zz_dome_20() {
-    dome_look("d0-uneven-same-on-every-row", 6.3);
-    panic!("look");
-}
-#[test]
-fn zz_dome_21() {
-    dome_look("d-uneven-along-the-edge", 1.0);
-    panic!("look");
-}
-#[test]
-fn zz_dome_22() {
-    dome_look("d-uneven-along-the-edge", 3.0);
-    panic!("look");
-}
-#[test]
-fn zz_dome_23() {
-    dome_look("d-uneven-along-the-edge", 6.0);
-    panic!("look");
-}
-#[test]
-fn zz_dome_24() {
-    dome_look("d-uneven-along-the-edge", 6.28);
-    panic!("look");
-}
-#[test]
-fn zz_dome_25() {
-    dome_look("d-uneven-along-the-edge", 6.3);
+    dome_look("e-perturbed", 6.3);
     panic!("look");
 }
