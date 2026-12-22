@@ -152,6 +152,8 @@ fn capped_to(
     // side, is turned to a corner first, and the side's two edges are one: row PF6154)
     let along: BTreeSet<EdgeId> = made.made.iter().map(scx_blend::MadeFace::edge).collect();
     assert_eq!(along.len(), 4, "{w} x {d}: {along:?} of {edges:?}");
+    // and none in two pieces where the ball's seam runs under it
+    assert_eq!(made.made.len(), 4, "{w} x {d}: {:?}", made.made);
     assert!(
         along.iter().all(|e| edges.contains(e)),
         "{w} x {d}: {along:?} of {edges:?}"
