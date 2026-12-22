@@ -142552,8 +142552,8 @@ triangles before it relies on them. Each answer is one-sided, a yes certain. No 
 ## PF4912 as built (2026-12-22)
 
 - Case: an equal chamfer whose edge ends on a flat face narrower than it, that face turning tangentially into a curved
-  wall (half a ring, radii 6 and 11, with a 3 x 5 tab; the tab's top end edge chamfered 4). Main capped it in the narrow
-  face's plane and left a sliver of the wall.
+  wall (half a ring, radii 6 and 11, with a 3 x 5 tab; the tab's top end edge chamfered 4). Main refused it
+  (`Unrolled`, `Blocked`).
 - Pin: `run_out.rs` `plan_past_narrow_ends`, `narrow_end_into_curve` (#29664, #30526), asked by ops `blend` before the
   blend.
 - Here: `carry_on` with `Route::NarrowEnd`, asked by `insert::blend_uncut` before the blend. `narrow_into_curve` reads the
