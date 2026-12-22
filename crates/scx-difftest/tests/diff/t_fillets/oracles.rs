@@ -563,7 +563,7 @@ const BOSS_HELD_REMOVED: f64 = 5.023_684_545;
 /// Row PF1377: the sloped boss's chamfer. The pin keeps fixed offsets, those of its edge's
 /// middle (194.468 degrees, the faces' normals 82.823974564848 degrees apart there, a probe on
 /// ba1011fe0d, 12-09), and takes [`boss_chamfer_removed`] of them, 7.215678070072; scx holds the
-/// distances at every station ([`BOSS_HELD_REMOVED`]), on a fitted net, within 2e-6 of it.
+/// distances at every station ([`BOSS_HELD_REMOVED`]).
 #[test]
 fn sloped_boss_chamfer_takes_off_its_held_distances_volume() {
     let (key, s0, d) = ("pt-93c8cb20ea20bcd1", 1.5, 1.0);
@@ -579,7 +579,7 @@ fn sloped_boss_chamfer_takes_off_its_held_distances_volume() {
     let (before, after) = blended(key);
     let got = before - after;
     assert!(
-        (got - BOSS_HELD_REMOVED).abs() <= 2e-6 * BOSS_HELD_REMOVED,
+        (got - BOSS_HELD_REMOVED).abs() <= 1e-9 * BOSS_HELD_REMOVED,
         "{key}: removed {got:.12} against {BOSS_HELD_REMOVED:.12}"
     );
 }
