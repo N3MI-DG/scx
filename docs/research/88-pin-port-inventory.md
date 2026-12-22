@@ -143050,3 +143050,26 @@ crossing was not found as no claim on the edge's room. t2 review 1221zzUX, secti
 - Between planes (`clearing`, `room_and_cut`) nothing changes: the least there is the lines' crossing, not clamped.
 - sampled: none new (`CrossingNewton` as before). retries: none (the bisected step is the same solve, inside its bracket).
   slow-downs: for each station, the edge read at its far end and either side of the station, with two short arc lengths.
+
+## PF6529 as built (12-22, area-setback-oblique-1): a setback's round where the ball's path leans off the edge
+
+A set-back corner beside a cylinder was refused where a flat leaning off the cylinder's axis meets it: along that edge (an
+arc of an ellipse) the rolling ball's path is not along the edge. The pin builds it.
+
+- Pin: `calc_set_back_vert` puts the ball's centre in the plane square to the edge at the setback, and `gather_ends` ends the
+  round on that ball's circle of contact, square to the ball's path. scx already placed the ball so and filled from the path;
+  only the refusal (`Ring::end_at`) and the plane of the hole's section read the edge instead.
+- `CurvedEnd::path` is the path's direction, and the hole's section lies square to it; `HoleSection::along` is that direction.
+  The route solved on the faces (`general.rs` `runs_along`) takes the same ends, so quadrics and nets agree.
+  `CrossingMiss::Oblique` now means a path square to the edge, which leads to neither end of it. (It replaces the refusal of
+  every leaning path from PF6266 slice 2.)
+- Checked against the pin before porting (784a872481, the disc of radius 10 less the half-space past a flat through (4, 0, 0),
+  three rounds of 1, setbacks 3, 2 and 1.5): at leans 0.01, 0.1, 1, 2, 5, 10, 20 and 30 degrees its body passes its check, is
+  tangent to 7e-12 degrees along its edges, stays within 1e-14 mm of the disc's faces, and its volume runs smoothly into the
+  upright's. scx's volumes at setback 3 agree with it to 5e-9 mm^3 at each lean, and to 4e-8 upright.
+- A flat leaning the other way is refused by both: the pin at -0.01, -1, -5 and -20 degrees, scx (`NotCertified`) at -5 and
+  -20.
+- Tests: `curved_setback.rs` `a_slanted_flat_s_round_ends_at_its_ball_s_feet` (was `..._ends_oblique_and_is_refused`; the feet
+  from a construction apart from the kernel), `a_slanted_corner_set_back_is_filled_at_every_lean` (five leans against the
+  pin's volumes, the fill tangent, Full clean); `general/tests.rs` `a_path_needs_two_contact_normals`.
+- sampled: none new. retries: none. slow-downs: none.

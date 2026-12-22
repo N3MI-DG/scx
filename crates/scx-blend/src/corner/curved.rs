@@ -34,13 +34,15 @@
 //!
 //! **The section.** At the setback `d` the plane square to the edge through its point there
 //! holds the ball: its centre where both distances are `-s r` in that plane (Newton, the
-//! Jacobian the normals'), its feet `X + s r n_k(X)`. The ball's circle of contact with the
-//! round lies in that plane only where the ball's path runs square to it there, along the
-//! edge: `n_0(X) x n_1(X)` along the edge's tangent, as along a line between a plane and a
-//! cylinder's ruling, or a circle about a cylinder's, cone's or sphere's axis. Elsewhere
-//! the round's end is no arc of this ball, and the corner is left to the planar setbacks. The rails' tangents at
-//! the feet follow from the path: `(I + s r H_k) g`, `g` the path's direction and `H_k` the
-//! Hessian of face `k`'s distance at the centre.
+//! Jacobian the normals'), its feet `X + s r n_k(X)`. The round ends on the ball's circle of
+//! contact, in the plane through the centre square to the ball's path `n_0(X) x n_1(X)`. That
+//! is the plane square to the edge where the path runs along the edge (a line between a plane
+//! and a cylinder's ruling, a circle about a cylinder's, cone's or sphere's axis), and leans
+//! off it elsewhere, as on the ellipse a slanted plane cuts from a cylinder (row `PF6529`): the
+//! setback is where the ball stands, and its circle the round's end (the pin's
+//! `calc_set_back_vert` places the ball so, and `gather_ends` ends the round on its own ball's
+//! section there). The rails' tangents at the feet follow from the path: `(I + s r H_k) g`, `g`
+//! the path's direction and `H_k` the Hessian of face `k`'s distance at the centre.
 //!
 //! **What is refused.** Anything outside these terms keeps the answer it had before, the
 //! planar setbacks' (a face that is not a plane, [`SetbackError::NotPlanar`], or an edge that
@@ -117,9 +119,12 @@ pub(crate) struct CurvedEnd {
     pub radius: f64,
     /// The ball's centre at the setback.
     pub centre: Point3,
-    /// The edge's unit tangent at the setback, away from the vertex: the section plane's
-    /// normal.
+    /// The edge's unit tangent at the setback, away from the vertex: the plane square to it
+    /// holds the ball's centre.
     pub along: Vec3,
+    /// The unit direction of the ball's path at the setback, away from the vertex: the round's
+    /// end section lies in the plane square to it.
+    pub path: Vec3,
     /// The unit tangents of the rails at the feet, away from the vertex, in the order of
     /// `set.faces`.
     pub rails: [Vec3; 2],
@@ -1096,17 +1101,17 @@ impl Ring {
     }
 
     /// Round `k`'s end at the setback `d` (module docs): the ball's centre in the plane square
-    /// to the edge there, the edge's unit tangent, the ball's feet and the rails' tangents,
-    /// and the edge's parameter and point there.
-    /// `None` where the point, the centre or the rails are not found, or the ball's path does
-    /// not run along the edge there to within `tol` over the radius.
+    /// to the edge there, the edge's unit tangent and the ball path's, the ball's feet and the
+    /// rails' tangents, and the edge's parameter and point there. `None` where the point, the
+    /// centre or the rails are not found, or the ball's path runs square to the edge there (it
+    /// then points to neither end).
     #[allow(clippy::type_complexity)]
     fn end_at(
         &self,
         k: usize,
         d: f64,
         tol: f64,
-    ) -> Option<(Vec3, Vec3, [Vec3; 2], [Vec3; 2], (f64, Point3))> {
+    ) -> Option<(Vec3, [Vec3; 2], [Vec3; 2], [Vec3; 2], (f64, Point3))> {
         let round = self.rounds.get(k)?;
         let length = if round.forward { d } else { -d };
         let t = match round
@@ -1159,8 +1164,7 @@ impl Ring {
         let (g0, g1) = (gradient(q0, x)?, gradient(q1, x)?);
         let path = g0.cross(g1).normalized()?.as_vec();
         let path = if path.dot(along) < 0.0 { -path } else { path };
-        // the round's end is this ball's arc only where its path runs along the edge
-        if !(round.radius * path.cross(along).length() <= tol) {
+        if !(path.dot(along) > 0.0) {
             return None;
         }
         let feet = [x + g0 * sr, x + g1 * sr];
@@ -1168,7 +1172,7 @@ impl Ring {
             let turn = hessian_times(q, x, path)?;
             Some((path + turn * sr).normalized()?.as_vec())
         };
-        Some((x, along, feet, [rail(q0)?, rail(q1)?], (t, j.point)))
+        Some((x, [along, path], feet, [rail(q0)?, rail(q1)?], (t, j.point)))
     }
 }
 
@@ -1323,7 +1327,8 @@ pub(crate) fn curved_setbacks(
             )?,
         };
         let k = ends.len();
-        let Some((centre, along, feet, rails, (t, point))) = ring.end_at(k, chosen, tol) else {
+        let Some((centre, [along, path], feet, rails, (t, point))) = ring.end_at(k, chosen, tol)
+        else {
             return Ok(None);
         };
         let [f0, f1] = round.faces;
@@ -1343,6 +1348,7 @@ pub(crate) fn curved_setbacks(
             radius: r,
             centre: ring.at + centre,
             along,
+            path,
             rails,
             room,
             cut: claim.cut(),

@@ -416,7 +416,7 @@ fn an_unresolved_contact_is_refused() {
 
 /// A ball between two walls runs along their edge; one whose contact normals are the same or
 /// opposed has no path to hold to it, one with nearly the same normals none that is known, and
-/// one leaning off the edge is oblique.
+/// one square to the edge runs neither way along it. A path leaning off the edge is one.
 #[test]
 fn a_path_needs_two_contact_normals() {
     let (x, y, z) = (
@@ -435,7 +435,8 @@ fn a_path_needs_two_contact_normals() {
     let close = (x + y * 1e-10).normalized().unwrap().as_vec();
     assert_eq!(runs([x, close], z), Err(CrossingMiss::Unresolved));
     let lean = (z + x * 1e-3).normalized().unwrap().as_vec();
-    assert_eq!(runs([x, y], lean), Err(CrossingMiss::Oblique));
+    assert_eq!(runs([x, y], lean), Ok(()));
+    assert_eq!(runs([x, y], x), Err(CrossingMiss::Oblique));
 }
 
 /// Row `PF6266` (t2 review 1221zzUX): a tie, its faces read in either order. At a cube's corner,

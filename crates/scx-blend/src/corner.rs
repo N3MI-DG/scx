@@ -5572,7 +5572,7 @@ pub enum SetbackError {
     },
     /// At a corner solved on its faces (row `PF6266`), the end of the round along `edge` at
     /// its setback (its ball's feet in the plane square to the edge) was not found, or failed
-    /// a check: [`CrossingMiss::Oblique`] where the ball's path there is not along the edge.
+    /// a check: [`CrossingMiss::Oblique`] where the ball's path there is square to the edge.
     NoSection {
         /// The round's edge.
         edge: EdgeId,
@@ -5602,8 +5602,7 @@ pub enum CrossingMiss {
     NearerFoot,
     /// A ball's centre has no station on its round's edge.
     NoStation,
-    /// The ball's path at a round's end is not along its edge: its contact circle is not in
-    /// the plane square to the edge there (an oblique end), which the section does not take.
+    /// The ball's path at a round's end is square to its edge: it leads to neither end of it.
     Oblique,
     /// The contact normals at a round's end are the same or opposed, so the ball's path has
     /// no direction there.
@@ -5629,7 +5628,7 @@ impl CrossingMiss {
             Self::OffDomain => "a foot lies off its surface",
             Self::NearerFoot => "a face comes nearer a ball than its radius",
             Self::NoStation => "a ball has no station on its edge",
-            Self::Oblique => "the ball's path is not along the edge",
+            Self::Oblique => "the ball's path is square to the edge",
             Self::NoPath => "the ball's path has no direction",
             Self::OffFace => "a contact lies off its face",
             Self::OffEdge => "a rail passes the end of the sharp edge",
