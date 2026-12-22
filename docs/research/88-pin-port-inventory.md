@@ -143816,3 +143816,20 @@ Retries: none.
   contract).
 - sampled: none. retries: none (the kind is chosen by what the test decides). slow-downs: two enclosed points an ellipse arc whose end
   moves, not measured. solidcore bugs: none.
+
+## PF6737 as built (2026-12-22): two panels that rest at a shared corner are not swept along their joint
+
+The whole check of the hull of two circles ended in 17 s in place and not in 30 minutes scaled by 25.4 or turned.
+
+- **Cause** (`scx-check`, `cross/band.rs`): neighbouring panels share a rim and a ruling, and both charts stand still at the
+  corner where the rim rests. Every count proved the bands beside both edges but for the piece at that corner. A band with a
+  failing end was kept only for a procedural face or a net's collapsed side, so both were thrown away and the pair was asked
+  whole. The intersector's edge solves then swept the joint box by box at the resolution, work that grows with the joint's length
+  over the resolution. It ended early only where a box at the corner was refused, which rounding decides.
+- **Now:** at a corner whose control point both nets hold twice (`corner::rests_at`, exact, so the same wherever the body
+  lies) the finest band is kept, as at a collapsed side, and its short run is left to the asks.
+- **A stop:** one pair of faces spends at most `PAIR_WORK` (2^24) units, whatever the check's budget. Past it the pair is
+  `Why::Exhausted`, its faces named, and the other pairs are checked.
+- Pin: none to compare; its check asks no pair of faces.
+- Test: `faces_cross_resting_corner.rs`, two mirrored ruled panels given by their control points.
+- sampled: none. retries: none. slow-downs: none found.

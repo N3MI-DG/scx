@@ -559,6 +559,8 @@
 //!
 //! **Budget** (74 R6): each pair in order gets an equal share of what is left; each piece
 //! scored costs one unit and the foot and edge searches inside it charge their own.
+//! No pair's share is over [`PAIR_WORK`], however large the check's budget (row `PF6737`): a pair
+//! that would go on past it is [`Why::Exhausted`], its two faces named, and the rest are checked.
 
 use core::cell::OnceCell;
 use core::cmp::Ordering;
@@ -637,6 +639,12 @@ fn asked_box(f: Face<'_>) -> Option<Extent2d> {
     }
     Some(bx)
 }
+
+/// The most work units one pair of faces may spend, whatever the check's budget (whose default
+/// is no limit): a pair that spends them is left undecided ([`Why::Exhausted`]) with its faces
+/// named, so a check always ends (row `PF6737`). A stop for a search that does not converge,
+/// some minutes of work, not a tolerance: it only leaves a pair undecided.
+const PAIR_WORK: u64 = 1 << 24;
 
 /// The most pieces one pair's search holds: past it the pair is undecided
 /// ([`Why::Exhausted`]), as if its share had run out. A curve that runs along another
@@ -758,7 +766,7 @@ pub(crate) fn run_pairs_lifted(
         let (Some(fa), Some(fb)) = (body.face(a), body.face(b)) else {
             continue;
         };
-        let share = budget.remaining() / (n - i) as u64;
+        let share = (budget.remaining() / (n - i) as u64).min(PAIR_WORK);
         let mut sub = Budget::new(share);
         let result = pair(
             body,
