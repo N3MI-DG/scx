@@ -142,6 +142,10 @@ pub(super) fn takes_curved_trim(
 /// asked a distance `d` one step of that extension does not make all along the edge
 /// ([`uneven`]), chosen up front from the geometry: it takes this route first, so that every
 /// point of the new edge is the distance from the old one ([`Grow::all_along`]).
+///
+/// # Errors
+///
+/// [`ExtendRefusal::SeveralUneven`] for several edges picked on one face, one of them so.
 pub(super) fn steps_unevenly(
     sheet: &scx_brep::Brep,
     picked: &BTreeSet<EdgeId>,
@@ -149,10 +153,18 @@ pub(super) fn steps_unevenly(
     d: f64,
     how: Continuation,
 ) -> Result<bool, LocalError> {
-    match one_of_each(sheet, picked) {
-        Some((f, e)) if !trims_within(f, e, band) => uneven(f, e, band, d, how),
-        _ => Ok(false),
+    if let Some((f, e)) = one_of_each(sheet, picked) {
+        return Ok(!trims_within(f, e, band) && uneven(f, e, band, d, how)?);
     }
+    let mut faces = sheet.faces();
+    if let (Some(f), None) = (faces.next(), faces.next()) {
+        for &e in picked {
+            if uneven(f, e, band, d, how)? {
+                return Err(ExtendRefusal::SeveralUneven(f.id()).into());
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Whether growing face `f`'s surface past its edge `e` by one step would not make `d` one distance

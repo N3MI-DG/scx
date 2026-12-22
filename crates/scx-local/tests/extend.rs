@@ -568,6 +568,58 @@ fn a_cone_s_ruling_moves_the_distance_all_along() {
     }
 }
 
+/// The quarter cone above, both its rulings picked, grown by 2 (D102). One step of the surface
+/// turns each ruling round the axis, so asked at the middle each moves in proportion to the
+/// distance `rho` from the apex: 2 at the middle (`rho` 25.774), 1.552 at the foot (20) and 2.448
+/// at the top (31.547). Asked all along, that is no answer: refused by name. The parallels, which
+/// move evenly, are grown together as ever; one ruling with one parallel is refused too.
+#[test]
+fn a_cone_s_two_rulings_are_not_moved_all_along_together() {
+    let a = PI / 6.0;
+    let k = fmath::tan(a);
+    let cone = Surface::Cone(Cone::new(plain(), mm(10.0), a, Sense::Forward).unwrap());
+    let b = patch(&cone, [0.0, PI / 2.0], [0.0, 10.0]);
+    let rad = |v: f64| 10.0 + k * v;
+    let one = edge_through(&b, [rad(5.0), 0.0, 5.0]);
+    let two = edge_through(&b, [0.0, rad(5.0), 5.0]);
+    let foot = edge_through(
+        &b,
+        [
+            10.0 * fmath::cos(PI / 4.0),
+            10.0 * fmath::sin(PI / 4.0),
+            0.0,
+        ],
+    );
+    let r = rad(10.0) * fmath::cos(PI / 4.0);
+    let top = edge_through(&b, [r, r, 10.0]);
+    let grow = |edges: &[EdgeId], measure| {
+        with_cx(|cx| extend_sheet(&b, edges, mm(2.0), Continuation::Natural, measure, cx))
+    };
+    let out = grow(&[one, two], Measure::AtMiddle).unwrap().body;
+    let turned = |x: f64, y: f64| -fmath::atan2(y, x);
+    let mut ends = [f64::INFINITY, 0.0_f64];
+    for p in far_edge(&out, |p| p.y < -0.1, 20) {
+        let along = fmath::hypot(p.x, p.y) * turned(p.x, p.y);
+        ends = [ends[0].min(along), ends[1].max(along)];
+    }
+    let step = 2.0 / rad(5.0);
+    for (got, want) in ends.into_iter().zip([step * rad(0.0), step * rad(10.0)]) {
+        assert!((got - want).abs() < 5e-3, "{ends:?} for {want}");
+    }
+    assert!(
+        (ends[0] - 1.552).abs() < 5e-3 && (ends[1] - 2.448).abs() < 5e-3,
+        "{ends:?}"
+    );
+    let face = b.faces().next().unwrap().id();
+    for edges in [[one, two], [one, top]] {
+        let err = grow(&edges, Measure::AllAlong).unwrap_err();
+        assert_eq!(refusal(err), ExtendRefusal::SeveralUneven(face));
+    }
+    for measure in [Measure::AllAlong, Measure::AtMiddle] {
+        grow(&[foot, top], measure).unwrap();
+    }
+}
+
 /// The cap of the sphere of radius 4 above latitude 30 degrees (a seam, a pole) grown by 0.8
 /// down its meridians: latitude `π/6 - 0.2`, area `2πR²(1 - sin lat)`. Grown past the far
 /// pole: refused.

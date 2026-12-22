@@ -246,6 +246,10 @@ pub enum ExtendRefusal {
         /// How far the surface was measured to go.
         reach: Mm,
     },
+    /// Several edges of one face are picked, and one step of the surface past one of them does
+    /// not move it the distance all along ([`Measure::AllAlong`]): pick one at a time (row
+    /// `PF6909` builds those that share no corner). The face.
+    SeveralUneven(FaceId),
     /// The surface has room for the moved edge, but ends before the edge beside it, `neighbour`,
     /// is carried on to meet it. No distance is named: how far the edge could move is set by
     /// where that neighbour would meet it, which is not known short of it.
@@ -379,8 +383,9 @@ pub enum Measure {
 
 /// `sheet` grown by `by` past each of `edges` (module docs), the neighbours carried along.
 /// `how` is honoured exactly: on an analytic surface every continuation is the surface.
-/// `measure` says where along an edge `by` is met; one is never answered with the other. On a
-/// sheet of several faces each face grows by its own step, whichever is asked.
+/// `measure` says where along an edge `by` is met; one is never answered with the other, so
+/// several edges of a one-face sheet, one of them uneven, are refused all along
+/// ([`ExtendRefusal::SeveralUneven`]). On a sheet of several faces each face grows by its own step, whichever is asked.
 ///
 /// The work in the report is the curve-surface intersections made.
 ///
@@ -3964,7 +3969,10 @@ impl scx_brep::Located for ExtendRefusal {
             | Self::SurfaceEnds { edge: c0, .. }
             | Self::NeighbourEnds { neighbour: c0, .. } => c0.loci(),
             Self::WallsDisagree(c0) => c0.loci(),
-            Self::Crosses(c0) | Self::Laps(c0) | Self::CrossesFace(c0) => c0.loci(),
+            Self::Crosses(c0)
+            | Self::Laps(c0)
+            | Self::CrossesFace(c0)
+            | Self::SeveralUneven(c0) => c0.loci(),
             Self::NoEdges | Self::NotPositive | Self::BelowResolution => Vec::new(),
         }
     }
