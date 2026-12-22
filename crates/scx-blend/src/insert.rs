@@ -23187,11 +23187,24 @@ impl Insert<'_> {
         within: f64,
         budget: &mut Budget,
     ) -> Result<Option<(Curve2, f64)>, InsertError> {
-        let Some(net) = surface_net(surface) else {
-            return Ok(None);
-        };
+        match surface_net(surface) {
+            Some(net) => self.fitted_on(curve, &net, over, within, budget),
+            None => Ok(None),
+        }
+    }
+
+    /// The pcurve of `curve` over `over` fitted on the net `net` within `within`, with the
+    /// bound of its gap; `None` where none is.
+    fn fitted_on(
+        &self,
+        curve: &Curve,
+        net: &Surface,
+        over: Extent1d,
+        within: f64,
+        budget: &mut Budget,
+    ) -> Result<Option<(Curve2, f64)>, InsertError> {
         let aim = PcurveAim::within(within);
-        match spline_pcurve(curve, &net, over, aim, self.res, budget, self.stop) {
+        match spline_pcurve(curve, net, over, aim, self.res, budget, self.stop) {
             Ok(fit) => {
                 let bound = fit.bound;
                 Ok(Some((PcurveFit::Fitted(fit).curve(), bound)))
@@ -23408,6 +23421,8 @@ impl Insert<'_> {
                 None
             };
             let mut by_face: Vec<(FaceId, Vec<OnFace>)> = Vec::with_capacity(2);
+            // each use fitted on a NURBS face, with how far it is at most from its edge
+            let mut fitted: Vec<(FaceId, EdgeId, f64)> = Vec::new();
             // a spring's edges run in the loop's order, half on each half of the spring (a
             // crease's two sides, row PF5177, two edges each): the half from its first end on
             // its first face, the half that starts at the other end on the other
@@ -23450,6 +23465,17 @@ impl Insert<'_> {
                     .clone();
                 let pc = match pcurve_of(&curve, &surface, interval, self.res) {
                     Ok(pc) => pc,
+                    // a set-back corner's edge on a NURBS face (row PF6266)
+                    Err(PcurveError::NoClosedForm { .. })
+                        if matches!(surface, Surface::Nurbs(_)) =>
+                    {
+                        let approx = self.res.approx().mm();
+                        let (pc, off) = self
+                            .fitted_on(&curve, &surface, interval, approx, budget)?
+                            .ok_or_else(|| bad.clone())?;
+                        fitted.push((face, h, off));
+                        pc
+                    }
                     // a Gⁿ round's (row PT12): fitted on its net within the tolerance
                     Err(PcurveError::NoClosedForm { .. }) => {
                         self.on_net_within(
@@ -23490,6 +23516,9 @@ impl Insert<'_> {
                     self.close_gap_with(face, &pieces)?;
                     touched.push(face);
                 }
+            }
+            for (face, h, off) in fitted {
+                self.stands_off(face, h, off)?;
             }
         }
         // its faces, on the sides of the face across where the normals agree

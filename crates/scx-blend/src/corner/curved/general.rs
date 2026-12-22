@@ -652,6 +652,16 @@ impl Net<'_> {
             vertex: self.vertex,
         };
         let mut least = vec![0.0_f64; parts.rounds.len()];
+        // how far the edges miss the vertex, twice (coordinates are the vertex's): two edges a
+        // join merged at one vertex, though they pass each other, cross ahead by up to that
+        let stray = parts.rounds.iter().fold(0.0_f64, |m, r| {
+            let side = if r.forward {
+                Approach::Above
+            } else {
+                Approach::Below
+            };
+            m.max(2.0 * r.curve.jet::<1>(r.start(), side).point.to_vec().length())
+        });
         // the ball's contact with the round's other face where its least is taken
         let mut contact: Vec<Option<(FaceId, &Side, Vec3)>> = vec![None; parts.rounds.len()];
         for (i, side) in sides.iter().enumerate() {
@@ -737,7 +747,8 @@ impl Net<'_> {
             // a crossing behind the vertex along a round's edge claims nothing of it (as
             // `clearing`'s least is at least zero): a face whose rounds' crossings both lie
             // behind adds nothing, and its feet (on the faces continued past the vertex) are
-            // not read; one within the station's own accuracy of the vertex claims nothing either
+            // not read; one within the station's own accuracy of the vertex, or what the edges miss it
+            // by, claims nothing either
             let ahead = |r: &super::Round, c: Vec3| {
                 let side = if r.forward {
                     Approach::Above
@@ -748,7 +759,7 @@ impl Net<'_> {
                 let [d] = j.d;
                 let d = if r.forward { d } else { -d };
                 let along = (c - j.point.to_vec()).dot(d);
-                r.radius > 0.0 && along > 1e-3 * tol * d.length()
+                r.radius > 0.0 && along > (1e-3 * tol + stray) * d.length()
             };
             let counts = [ahead(ra, ca), ahead(rb, cb)];
             if counts == [false; 2] {
