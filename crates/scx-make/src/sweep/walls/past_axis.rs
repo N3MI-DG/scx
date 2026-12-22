@@ -13,7 +13,8 @@
 //! use on the turned wall record how far apart they are.
 //!
 //! A line square to the axis sweeps one plane along the legs and round the bend: one face
-//! ([`Build::flat`]), which needs no corner on the axis at all.
+//! ([`Build::flat`]), which needs no corner on the axis at all. Where the profile passes the axis by
+//! no more than the resolution, it is three faces, as on a bend the profile only touches.
 
 use super::{
     Accuracy, AngleAxis, AngleLine2, Arc, Arc2, Arcs, BTreeMap, Basis, Build, Curve, Curve2,
@@ -68,7 +69,8 @@ pub(super) struct Mitre {
     axis: Vec<Point3>,
     /// By outer item: whether it lies past the axis whole.
     pub(super) far: Vec<bool>,
-    /// By loop and item: whether it is a line square to the axis, one plane with its legs'.
+    /// By loop and item: whether it is a line square to the axis, one plane with its legs',
+    /// where the profile passes the axis by over the resolution.
     pub(super) flat: Vec<Vec<bool>>,
     pub(super) cut: BTreeMap<usize, CutItem>,
 }
@@ -243,13 +245,23 @@ impl Bent {
             .iter()
             .map(|&(s, _, run)| (!run).then_some(s))
             .collect();
+        // past the axis by no more than the resolution, the faces are those of a bend on it
+        let one = items
+            .iter()
+            .zip(meets)
+            .any(|((s, ..), &on)| on && self.past(s.start()).0 > self.zone)
+            || items.iter().any(|&(s, circle, _)| {
+                circle.is_some()
+                    && super::reach(core::slice::from_ref(&s), self.toward, self.zone)
+                        > self.radius + self.zone
+            });
         let mut out = Mitre {
             place,
             axis: Vec::new(),
             far: vec![false; n],
             flat: core::iter::once(&whole[..])
                 .chain(holes.iter().map(Vec::as_slice))
-                .map(|l| l.iter().map(|s| self.square(s.as_ref())).collect())
+                .map(|l| l.iter().map(|s| one && self.square(s.as_ref())).collect())
                 .collect(),
             cut: BTreeMap::new(),
         };
@@ -257,7 +269,8 @@ impl Bent {
         for (i, &(s, circle, run)) in items.iter().enumerate() {
             let next = (i + 1) % n.max(1);
             let line = matches!(s, Segment::Line { .. }) && !run;
-            if out.is_flat(0, i) {
+            // a line square to the axis stays in its plane, wherever its far end is met
+            if line && self.square(Some(&s)) {
                 continue;
             }
             // a free curve lies on one side ([`super::super::mitred::mitres`])
@@ -730,6 +743,8 @@ impl Build<'_, '_> {
         if pieces.len() < 2 {
             return Ok(None);
         }
+        // all the way round, also where the path starts inside a leg: no edge across it there
+        let round = round || (self.plan.closed && pieces.len() == n);
         if let Some(&f) = self.past.flats.get(&(first, l, i)) {
             return Ok(Some(Wall::Face(f)));
         }
