@@ -133,7 +133,7 @@ use std::sync::Arc;
 
 use scx_bodyq::{BodyqError, PastCorner, Tangency, past_corner, tangent_all_along};
 use scx_brep::op::{
-    Cx, Done, NotAllAlong, Owing, Raise, Report, Warning, WarningKind, record_owed,
+    Cx, Done, Mm, NotAllAlong, Owing, Raise, Report, Warning, WarningKind, record_owed,
     sampled_warnings,
 };
 use scx_brep::{
@@ -150,7 +150,7 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::math::Affine;
-use scx_num::units::{Length, Mm, Resolution};
+use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;

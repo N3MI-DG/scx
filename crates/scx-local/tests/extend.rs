@@ -1793,7 +1793,7 @@ fn a_one_face_offset_grows_by_its_base() {
     assert!(rel(total_area(&b), 80.0) < 1e-12, "{}", total_area(&b));
     let side = edge_through(&b, [5.0, 8.0, 2.0]);
     let grown = run(&b, &[side], 3.0, Continuation::Natural).unwrap();
-    assert!(grown.report.warnings().is_empty());
+    assert!(grown.report.warnings.is_empty());
     let out = grown.body;
     assert!(rel(total_area(&out), 110.0) < 1e-9, "{}", total_area(&out));
     edge_through(&out, [5.0, 11.0, 2.0]);
@@ -1833,7 +1833,7 @@ fn an_offset_quarter_cylinder_grows_the_distance_all_along() {
         ([r * h, r * h, 8.0], 3.0 * quarter),
     ] {
         let out = run(&b, &[edge_through(&b, at)], 3.0, Continuation::Natural).unwrap();
-        assert!(out.report.warnings().is_empty(), "{at:?}");
+        assert!(out.report.warnings.is_empty(), "{at:?}");
         let area = total_area(&out.body);
         assert!(rel(area, quarter * 8.0 + more) < 1e-7, "{at:?}: {area}");
         assert_eq!(counts(&out.body), (1, 4, 4), "{at:?}");
@@ -2706,7 +2706,7 @@ fn an_edge_moved_past_its_centre_across_a_loft_grows_at_its_middle_and_says_so()
     let out = run(&b, &[e], 20.0, Continuation::Natural).unwrap();
     let said: Vec<_> = out
         .report
-        .warnings()
+        .warnings
         .iter()
         .filter(|w| matches!(w.kind, WarningKind::DistanceAtMiddle { .. }))
         .collect();

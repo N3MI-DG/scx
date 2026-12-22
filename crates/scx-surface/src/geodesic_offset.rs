@@ -1050,7 +1050,7 @@ impl Shoot<'_> {
     // perf: one break query per parameter per station.
     fn on_break(&self, uv: Point2) -> Result<Point2, GeodesicOffsetError> {
         let d = self.derivs(uv, (0.0, 0.0))?;
-        let put = |axis: ParamAxis, x: f64, speed: f64| {
+        let put = |axis: ParamAxis, x: f64, speed: f64| -> Result<f64, GeodesicOffsetError> {
             let near = self.settle / speed;
             if !near.is_finite() {
                 return Ok(x);

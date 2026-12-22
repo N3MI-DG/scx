@@ -1494,7 +1494,7 @@ fn a_moved_edge_with_the_splines_knots_follows_the_bump_between_them() {
     for i in 0..=40_000 {
         let p = curve.point(interval.evaluate(f64::from(i) / 40_000.0));
         // the sheet's parameters are x and y
-        let under = s.point(scx_num::vector2d::Point2::new(p.x, p.y));
+        let under = s.point(Point2::new(p.x, p.y));
         worst = worst.max((p.z - under.z).abs());
         top = top.max(under.z);
     }

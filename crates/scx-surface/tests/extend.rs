@@ -840,7 +840,7 @@ fn parabola_offset(x: f64, z: f64, d: f64) -> Point3 {
 fn an_offset_extended_by_a_distance_is_the_offset_of_its_base_extended() {
     let d = 0.2;
     let dom = boxed(0.0, 0.0, 1.0, 1.0);
-    let made = scx_surface::Offset::new(
+    let made = Offset::new(
         parabola(),
         Length::from_mm(d),
         dom,
@@ -849,7 +849,7 @@ fn an_offset_extended_by_a_distance_is_the_offset_of_its_base_extended() {
         &Stop::new(),
     )
     .unwrap();
-    let off = Surface::Procedural(Arc::new(scx_surface::Procedural::new(made).unwrap()));
+    let off = Surface::Procedural(Arc::new(Procedural::new(made).unwrap()));
     let grow = |s: &Surface, dom: Extent2d, side| {
         extend_offset_by_distance(
             s,
@@ -1034,7 +1034,6 @@ fn round(r: f64, a: f64, z: f64) -> (Surface, Extent2d) {
 /// [`round`] with the section `section`: the chord's face is the plane through the feet.
 fn round_of(r: f64, a: f64, z: f64, section: scx_surface::blend::Section) -> (Surface, Extent2d) {
     use scx_curve::{Curve, Curve2, Line, Line2};
-    use scx_num::extent1d::Extent1d;
     use scx_num::vector2d::Vec2;
     use scx_surface::blend::{Blend, NetFit, Side, Size, Support};
     use scx_surface::{BlendSurface, Procedural};
@@ -1467,17 +1466,17 @@ fn sides_extended_in_turn_refuse_an_analytic_kind() {
 #[test]
 fn a_revolved_line_grows_to_its_apex_at_most() {
     let rev = |origin: Point3| {
-        let r = scx_surface::Revolution::from_generator(
+        let r = Revolution::from_generator(
             &scx_surface::Generator::Line {
                 origin,
                 direction: Vec3::new(0.5, 0.0, 1.0),
             },
-            scx_num::extent1d::Extent1d::new(0.0, 2.0).unwrap(),
+            Extent1d::new(0.0, 2.0).unwrap(),
             Point3::new(0.0, 0.0, 0.0),
             Vec3::new(0.0, 0.0, 1.0).normalized().unwrap(),
         )
         .unwrap();
-        Surface::Procedural(Arc::new(scx_surface::Procedural::new(r).unwrap()))
+        Surface::Procedural(Arc::new(Procedural::new(r).unwrap()))
     };
     let fb = Extent2d::from_bounds(0.0, 0.0, 0.25, 2.0).unwrap();
     // radius 2 at v = 0, the apex at v = -4
@@ -1659,12 +1658,11 @@ fn natural_sides_round_an_edge_rows_circle_stop_at_a_quarter_of_the_turn_left() 
 #[test]
 fn procedural_surfaces_extend_on_every_side_in_turn() {
     use core::f64::consts::FRAC_PI_2;
-    use scx_num::extent1d::Extent1d;
     use scx_surface::{Extrusion, Procedural, Revolution};
-    let line = scx_curve::Line::new(Point3::new(5.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0)).unwrap();
+    let line = Line::new(Point3::new(5.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0)).unwrap();
     let rev: Surface = Procedural::new(
         Revolution::new(
-            &scx_curve::Curve::Line(line),
+            &Curve::Line(line),
             Extent1d::new(0.0, 10.0).unwrap(),
             Point3::ORIGIN,
             Vec3::new(0.0, 0.0, 1.0),
@@ -1711,7 +1709,7 @@ fn procedural_surfaces_extend_on_every_side_in_turn() {
     let c = scx_curve::Circle::new(Frame::WORLD, mm(5.0), Sense::Forward).unwrap();
     let ext: Surface = Procedural::new(
         Extrusion::new(
-            &scx_curve::Curve::Circle(c),
+            &Curve::Circle(c),
             Extent1d::new(0.0, FRAC_PI_2).unwrap(),
             Vec3::new(0.0, 0.0, 10.0),
             Extent1d::new(0.0, 1.0).unwrap(),
@@ -1745,11 +1743,10 @@ fn procedural_surfaces_extend_on_every_side_in_turn() {
 /// `u` and the generator's whole range in `v`.
 fn revolved_arc(circle: scx_curve::Circle) -> (Surface, Extent2d) {
     use core::f64::consts::FRAC_PI_2;
-    use scx_num::extent1d::Extent1d;
     use scx_surface::{Procedural, Revolution};
     let rev: Surface = Procedural::new(
         Revolution::new(
-            &scx_curve::Curve::Circle(circle),
+            &Curve::Circle(circle),
             Extent1d::new(0.0, FRAC_PI_2).unwrap(),
             Point3::ORIGIN,
             Vec3::new(0.0, 0.0, 1.0),
@@ -1882,7 +1879,7 @@ fn a_revolved_circle_off_the_axis_plane_keeps_its_sides_round_the_axis() {
 /// The offset by `d` of `base` over `face`, procedural (its points exact; the coarse aim is
 /// only its fit's).
 fn offset_of(base: Surface, face: Extent2d, d: f64) -> Surface {
-    let made = scx_surface::Offset::new(
+    let made = Offset::new(
         base,
         Length::from_mm(d),
         face,
@@ -1891,7 +1888,7 @@ fn offset_of(base: Surface, face: Extent2d, d: f64) -> Surface {
         &Stop::new(),
     )
     .unwrap();
-    Surface::Procedural(Arc::new(scx_surface::Procedural::new(made).unwrap()))
+    Surface::Procedural(Arc::new(Procedural::new(made).unwrap()))
 }
 
 /// The pin's `revolution_turned_on` under its offsets (ledger-surface-7): the offset by 0.5 of
@@ -1949,10 +1946,7 @@ fn an_offset_of_a_revolved_circle_arc_turns_on_round_its_axis_as_its_base() {
         assert!((radius * turned - d).abs() <= 1e-9 * d, "{turned}");
     }
     // Nine tenths of the turn made: a quarter of the open tenth, pi / 20, is less than 2 / 10.
-    let wide = Extent2d::from_intervals(
-        scx_num::extent1d::Extent1d::new(0.0, 0.9).unwrap(),
-        face.y_interval(),
-    );
+    let wide = Extent2d::from_intervals(Extent1d::new(0.0, 0.9).unwrap(), face.y_interval());
     let off = offset_of(base, wide, 0.5);
     let e = extend_sides_over(
         &off,
@@ -2325,14 +2319,14 @@ fn a_round_over_part_of_its_section_is_its_net_restricted_and_extends_back() {
     let src = blend_face(&s);
     let (v0, v1) = (dom.y_min(), dom.y_max());
     let cut = v0 + 0.3 * (v1 - v0);
-    let part = scx_num::extent1d::Extent1d::new(cut, v1).unwrap();
+    let part = Extent1d::new(cut, v1).unwrap();
     let on = src.over_v(part).unwrap();
     assert_eq!(on.net().domain().y_interval(), part);
     assert_eq!(on.net().domain().x_interval(), dom.x_interval());
     // the bound grown by the insertions' rounding only (t2 1221zzPY)
     assert!(on.bound() >= src.bound() && on.bound() <= src.bound() + 1e-12);
     assert!(on.across().is_some());
-    let face = Surface::Procedural(Arc::new(scx_surface::Procedural::new(on).unwrap()));
+    let face = Surface::Procedural(Arc::new(Procedural::new(on).unwrap()));
     assert_eq!(face.domain().v, scx_num::domain::ParamDomain::Bounded(part));
     for i in 0..=4 {
         for j in 0..=4 {
@@ -2364,7 +2358,7 @@ fn a_round_over_part_of_its_section_is_its_net_restricted_and_extends_back() {
     let p = grown.point(Point2::new(dom.x_max() + 1.0, 0.5 * (cut + v1)));
     assert!((hypot(p.y - r, p.z - r) - r).abs() < 1e-6, "{p:?}");
     // a part off the section is refused
-    let off = scx_num::extent1d::Extent1d::new(v1 + 0.1, v1 + 0.2).unwrap();
+    let off = Extent1d::new(v1 + 0.1, v1 + 0.2).unwrap();
     assert!(src.over_v(off).is_err());
 }
 
@@ -2381,12 +2375,12 @@ fn a_blend_face_cut_an_ulp_inside_its_end_ends_there_and_an_ulp_strip_is_refused
     let lo = v0 - 0.25 * (v1 - v0);
     let grown = Extent2d::from_bounds(dom.x_min(), lo, dom.x_max(), v1).unwrap();
     let wide = extend(&s, grown).unwrap().surface;
-    let part = scx_num::extent1d::Extent1d::new(lo, v1.next_down()).unwrap();
+    let part = Extent1d::new(lo, v1.next_down()).unwrap();
     let on = blend_face(&wide).over_v(part).unwrap();
     assert_eq!(on.net().domain().y_interval(), part);
     assert!(on.across().is_some());
     let mid = v0 + 0.3 * (v1 - v0);
-    let strip = scx_num::extent1d::Extent1d::new(mid, mid.next_up()).unwrap();
+    let strip = Extent1d::new(mid, mid.next_up()).unwrap();
     let err = src.over_v(strip).unwrap_err();
     assert!(matches!(err, SurfaceError::NotExtendable { .. }), "{err:?}");
 }
