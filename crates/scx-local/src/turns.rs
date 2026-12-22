@@ -74,9 +74,9 @@ mod tests {
     use core::f64::consts::{FRAC_PI_2, TAU};
 
     use scx_curve::Ellipse;
-    use scx_num::frame::Frame;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
     use scx_num::vector3d::{Point3, Vec3};
-    use scx_num::{Length, Sense};
 
     use super::*;
 
@@ -167,7 +167,7 @@ mod tests {
         for per in PERIODS {
             for size in [1.0, 1.0e3, 1.0e6, 1.0e9, 1.0e12, 1.0e18, 1.0e300] {
                 for t in [size, -size, size / 3.0, -size / 7.0] {
-                    for at in [0.0, 0.1, -2.0, 50.0] {
+                    for at in [0.0_f64, 0.1, -2.0, 50.0] {
                         let what = format!("{t} from {at} by {per}");
                         let near = 8.0 * f64::EPSILON * (at.abs() + per);
                         let phase = |on: f64| {
