@@ -208,6 +208,8 @@ pub(super) fn sides_cross(
             if apart([a_points, b_points], j - i != 2, frame, zone) {
                 continue;
             }
+            // perf: a pair not shown apart costs a proved search, and 1e7 instructions a wall where
+            // the sides touch or cross, against 1.6e5 for the whole loft unasked
             let met = a
                 .curve
                 .meetings(a.over, &b.curve, b.over, zone, asked.budget, asked.stop)

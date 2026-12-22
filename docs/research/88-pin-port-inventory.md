@@ -143446,4 +143446,8 @@ arc of an ellipse) the rolling ball's path is not along the edge. The pin builds
 - Not looked for: one side that crosses itself and comes near no other.
 - Pin route: `skin_flat_walls::flat_spline_plane_within` takes the side of the skin's normal at the middle of its domain, a
   sample; the area's sign is proved, and is what the loop's direction needs. `replaced`, as the ledger says.
+- Cost of the whole `loft_sheet`, instructions, before and after: no curved side 110k and 105k; a wall not flat 177k and 178k; a cubic
+  whose hull stands apart from the line 156k and 185k, one whose hull touches it 156k and 326k; weights 0.5 190k and 720k, 1e3 0.15M and
+  9.2M, 1e6 0.18M and 17M, a degree 12 side of weights 1 and 1e3 by turns 0.42M and 112M; sides that touch 0.12M and 10.7M, that
+  cross (refused, was built) 0.15M to 0.24M and 8M to 10M.
 - sampled: `Owed::FlatWallFold` (pending). retries: none.

@@ -826,6 +826,7 @@ impl Wall {
         let read = |rest| twice_area(sides, self.straight, &curves, middle, normal, rest);
         // Roughly first: the parts of a rational side cost by how far they are taken, and the
         // sign is mostly plain.
+        // perf: a side of weights far apart costs 1e7 instructions (1 to 1e3) and up
         let area = match read(ROUGH) {
             Some(a) if a.lo <= least && a.hi >= -least && !quad => read(f64::EPSILON),
             rough => rough,
