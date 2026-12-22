@@ -143391,7 +143391,7 @@ arc of an ellipse) the rolling ball's path is not along the edge. The pin builds
 - sampled: none new. retries: none. slow-downs: none.
 
 
-## PF6542 as built (12-22, area-face-distance-1): two faces side by side are measured from their axes
+## PF6542 as built (12-22, area-face-distance-1 and -2): two faces side by side are measured from their axes
 
 - Under Sample `scx_bodyq::faces_nearest` read a rod touching a plate as 0.0062 mm away, a ball on a plate 0.0087, a
   ring 0.0025, a shaft in its bore 0.00028: alternating projections between two features a gap `g` apart and curved to
@@ -143400,18 +143400,36 @@ arc of an ellipse) the rolling ball's path is not along the edge. The pin builds
   `cores_of`, `closed_form`, `crossing`; `cad-geom` `facing.rs`: `Core`, `same_way_round`) into
   `scx-bodyq/src/contact/sampled/facing.rs`, inside the same Sample arm (`Owed::SeededNearest`).
 - Where scx differs from the pin:
-  - The pin searches from the cores only when the rounds ran out. scx reads the two features' kinds and takes the
+  - The pin searches from the cores only when the rounds ran out. scx reads the two features' stored kinds and takes the
     facing pairs beside the settled one always; the nearest on both faces wins. Nothing is tried because something else
-    missed. The rounds stay because they are what finds two faces that cross.
+    missed. The rounds stay because they are what finds two faces that cross. The settled pair is recorded before
+    anything is spent on facing, so a budget that ends there still answers with it, and a settled contact ends the search.
   - Closed forms where a pair has one: against a plane, a cylinder's, sphere's, torus's or circle's least height; two
     cylinders, the common perpendicular of their axes and the height the search started at. Others search from a core,
     at most 32 rounds, as the pin does.
-  - A NURBS face takes part, as the plane, sphere, cylinder or torus it is recognised as. The pin leaves out every
-    spline. A fitted edge stays out in both: its nearest point is the deepest place of the fit (the coped tube).
+  - A NURBS face takes part as a face with no core, searched from the other feature's axis, centre or plane where that
+    is stored. The pin leaves out every spline. It is not recognised as the cylinder or ball it may be (review 1222dI:
+    that is promotion, PF6194, and the query's caller cannot refuse it). A fitted edge stays out in both: its nearest
+    point is the deepest place of the fit (the coped tube).
 - Prove was right on the same bodies before this change and is untouched: its bracket holds 0, 1e-5 and 1e-2 for each
   class. The widest was a ball beside a rod, up to 3.9e-8 over.
-- Tests: scx-make `sc_repin_c25_distance` (the pin's `distance_tests`, with far from the origin, a hair's overlap and
-  the coped tube; the NURBS forms of one body, the other and both; the certified bracket).
+- NURBS forms of one body, the other and both, gaps 0, 1e-5 and 1e-2, against the rounds alone on the same input (the
+  main arm; the two gave the same figures on the classes probed on main): none of the 54 reads further than main. 39 are
+  right to 1e-9 of the size, main none of them. The 15 below read what main reads, too far (row PF6726, a joint search
+  over both faces); mm at the three gaps, main in brackets.
+
+  | Pair | Written as NURBS | Reads (main) at 0 / 1e-5 / 1e-2 |
+  | --- | --- | --- |
+  | ball on plate | both | 0.00873 (0.00873) / 0.00874 (0.00874) / 0.0147 (0.0147) |
+  | ball beside rod | both | 0.00794 (0.00794) / 0.00794 (0.00794) / 0.014 (0.014) |
+  | ring on plate | both | 0.0025 (0.0025) / 0.0025 (0.0025) / 0.0102 (0.0102) |
+  | shaft in bore | both | 0.000119 (0.000119) / 0.000129 (0.000129) / 0.0101 (0.0101) |
+  | shaft in bore | second | 0.000285 (0.000285) / 0.000295 (0.000295) / 0.0103 (0.0103) |
+
+- Tests: scx-make `sc_repin_c25_distance` (the pin's `distance_tests` at its three sizes, with far from the origin, a
+  hair's overlap, and the coped tube to the bit of the rounds' own answer; the NURBS forms of one body, the other and
+  both against the rounds alone; a budget that ends in facing; the certified bracket). The rounds alone are
+  `faces_nearest_by_rounds`, hidden, for tests.
 - Whether a point is inside its face is asked only of a pair nearer than the best, as the pin does (main asked every
   round).
 - Op alone, instructions, Sample, gaps 0 / 1e-5 / 1e-2 (main, now, the pin with its own meshes' seeds): rod by rod 460M
@@ -143419,6 +143437,9 @@ arc of an ellipse) the rolling ball's path is not along the edge. The pin builds
   / 224M; shaft in bore 462M / 441M / 437M, 1.3M / 7.6M / 7.5M, 173M / 296M / 304M; ball on plate 4.4M / 4.4M / 4.6M,
   0.8M / 1.0M / 1.1M, 13M / 14M / 13M; ball by rod 5.2M, 0.9M / 1.2M / 1.2M, 12M / 15M / 12M; ring on plate 441M / 442M
   / 439M, 0.7M / 2.3M / 2.3M, 33M.
-- slow-downs: NURBS forms of round bodies, for recognising them: ring on plate 44M to 172M-201M, ball on plate 27M to
-  35M-45M, ball by rod 33M to 55M-60M, shaft in bore 23M-38M to 25M-43M. Rods by rods and on plates got cheaper.
+- NURBS forms of both, same units, main then now: ball on plate 27M, now 25M; ball by rod 32M-33M now; ring on plate
+  40M-41M now; shaft in bore 24M / 23M / 39M, now 22M / 22M / 38M; rod by rod 212M-221M / 215M / 214M, now 64M / 128M /
+  126M; rod on plate 369M / 360M / 364M, now 32M / 126M / 124M. Main's and these are from different hosts.
+- slow-downs: up to 128 more units and 32 rounds from a core for each pair of features with one (by work: a ring beside
+  a stored plate as NURBS, 6 079 to 6 362; a NURBS shaft in a stored bore, 21 724 to 34 054, the most, for nothing).
 - sampled: `facing` in the SeededNearest arm, prove+sample. retries: none.

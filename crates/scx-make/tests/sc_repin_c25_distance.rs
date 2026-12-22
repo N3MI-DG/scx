@@ -416,9 +416,13 @@ fn classes(gap: f64) -> Vec<(&'static str, Brep, Brep, f64)> {
     ]
 }
 
-/// The same bodies with the faces of one, the other or both written as NURBS surfaces.
+/// The same bodies with the faces of one, the other or both written as NURBS surfaces. No kind
+/// is recognised, so a pair is right where the other feature's stored axis, centre or plane, or
+/// a circular rim's centre, leads to it. The rest (row PF6726) has only the projection rounds,
+/// which read too far: up to 0.0088 for a ball touching a plate. They read what the rounds do,
+/// and never less than the truth.
 #[test]
-fn bodies_written_as_nurbs_are_as_far_apart() {
+fn bodies_written_as_nurbs_are_never_read_further_than_by_the_rounds() {
     let mut failed = Vec::new();
     for gap in [0.0, 1e-5, 1e-2] {
         for (what, a, b, size) in classes(gap) {
@@ -427,20 +431,27 @@ fn bodies_written_as_nurbs_are_as_far_apart() {
                 let chord = 2e-3 * size;
                 let pairs = seeds(x, y, chord);
                 let read = |whole| {
-                    let (g, _, work) = sampled((x, y), &pairs, chord, whole, 1 << 28);
-                    (between(&g).unwrap(), work)
+                    let (g, ..) = sampled((x, y), &pairs, chord, whole, 1 << 28);
+                    between(&g).unwrap()
                 };
-                let ((d, work), (rounds, work_rounds)) = (read(true), read(false));
-                println!("TWIN|{what}|{gap}|{which}|{d:e}|{rounds:e}|{work}|{work_rounds}");
-                if d > rounds {
+                let (d, rounds) = (read(true), read(false));
+                // A shaft's own axis is not where its bore's leads: the nearest wall of the
+                // shaft to the bore's axis is the far one.
+                let open = match which {
+                    "both" => !what.starts_with("rod "),
+                    "second" => what == "shaft in bore",
+                    _ => false,
+                };
+                let slack = 1e-9 * size;
+                let right = (d - gap).abs() <= slack;
+                if d > rounds || d < gap - slack || !(right || open) {
                     failed.push(format!(
-                        "{what} {gap}, {which}: {d}, by the rounds {rounds}"
+                        "{what} {gap}, the {which} as NURBS: {d}, by the rounds {rounds}"
                     ));
                 }
             }
         }
     }
-    failed.push("print".into());
     none(&failed);
 }
 
