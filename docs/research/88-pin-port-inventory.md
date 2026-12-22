@@ -143417,3 +143417,27 @@ arc of an ellipse) the rolling ball's path is not along the edge. The pin builds
   A slab that is refused its move owes `PinRetry` and leaves the moved faces to answer, as its other steps do.
 - retries: the pin's fall-through (`PinRetry`). sampled: none. slow-downs: an equal chamfer reads the kinds of the faces
   beside its edges' ends (`// perf:` at the site).
+
+## PF6623 as built (2026-12-22, area-sheet-tee-1): sheets that meet along one edge are one body
+
+- **Case.** SolidCraft's T of three sheets (100 x 40 either side of `y = 0` at `z = 2`, 100 x 22 standing on `y = 0`) was
+  stitched to 3 shells and 12 edges: each rim had two possible partners, so all three were `Left::Ambiguous`. Three edges
+  then lay on each other and the full check named them.
+- **Now** (`scx_stitch` `edges.rs`, `Build::crowds`): three or more pieces, every pair proved within coincidence, every face
+  a sheet's in one region, and the faces' radial order proved, are one edge of all the faces. 1 shell, 10 edges, 8
+  vertices; `3k + 1` edges and `2k + 2` vertices for `k` sheets. This is what stitching the pair first and the third
+  after it already gave (PF2215's radial join).
+- **Decided before anything is joined.** `Draft::radial_order_across` reads the order from the separate edges, each at the
+  foot of one point; `radial_order` is its case of one edge. Sheets lying on each other tie, a chain whose ends are apart is
+  no group, and a solid's edge is not taken: these stay `Left::Ambiguous`.
+- **The pin** joins the last two sheets given and leaves the third's edge on theirs (docs/12
+  `three-sheets-on-one-edge-joins-two`). Not ported: the answer depends on the order, and two edges in one place fail
+  scx's full check (`EdgesWithinCoincidence`).
+- **Facing.** The faces joined in pairs are turned one way before the groups are joined. Faces that meet only at an edge of
+  three or more keep the way each faces: no parity is read there.
+- **Callers.** `Want::Solid` still refuses such an edge as `SolidFault::Open`, which `offset_sheets` reads;
+  `Want::Closed` leaves the sheets open, as before. A STEP file's edge of three sheets still gets copies (PF3094).
+- **Tests.** `scx-stitch` `tee.rs`: the T, turned and tilted, three at angles, a cross, each in every order and on planes,
+  NURBS and both; two steps against one; a short upright sheet; the two cases left open.
+- sampled: none new (the pair tests' own `Owed::JoinMatch` marks go on the edge). retries: none. slow-downs: a foot and a
+  normal for each sheet of a group; nothing where no edge has two partners. Not measured.
