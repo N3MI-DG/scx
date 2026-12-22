@@ -24,7 +24,8 @@
 //! or procedural face is the body's own surface, so unlike the pin it takes part, as a face
 //! with no core: it is searched from the other feature's core or plane. Its kind is not
 //! recognised here (row PF6194: a query promotes nothing its caller has not asked for), so two
-//! such faces, or two cones, have no facing pair and only the projections' answer.
+//! such faces, or two cones, have no facing pair and only the projections'
+//! answer (row PF6726).
 //!
 //! Every pair is of points projected onto both features, so none can read nearer than the
 //! features are. Where a facing pair lies the other way round from the settled one, the

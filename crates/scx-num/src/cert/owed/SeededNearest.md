@@ -15,8 +15,9 @@ at a pair only locally nearest. At or near a contact the projections also conver
 about the gap over the radius a round and slower than any fixed ratio where the features touch, so
 where no facing pair exists (two free-form faces, two cones, some of a free-form face with a
 stored one) the 400 rounds end short of the nearest pair and `d` reads too far: a `d` above 0 does
-not show that the bodies are clear of each other. The bracket is `[0, d]`: the witness's points
-are boundary points, so `d` bounds the gap above; nothing is proved below it.
+not show that the bodies are clear of each other (row PF6726, a joint search over both faces). The
+bracket is `[0, d]`: the witness's points are boundary points, so `d` bounds the gap above;
+nothing is proved below it.
 Arms prove+sample: `scx_bodyq::faces_contact`'s certified best-first search is the Prove arm
 and runs under `Proofs::Prove` and `Proofs::Defer`. A decision site (class `decision`): the
 caller reads the distance as the bodies' least distance (SolidCraft's clearance and stand-off
