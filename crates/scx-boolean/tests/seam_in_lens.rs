@@ -20,10 +20,11 @@ use scx_brep::{Brep, Document, Origin};
 use scx_check::{Contacts, Findings, Scope, Undecided, Why};
 use scx_curve::{Circle, Curve};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::units::Length;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Plane, Surface};
 use scx_testkit::bodies::made;
@@ -405,6 +406,25 @@ fn parted(r: Rod) -> Brep {
     split_faces(&whole, &[wall], &tools, &mut cx).unwrap().body
 }
 
+/// The rod `body` with its corner nearest `x`, the side of its wall away from the lens, recorded to
+/// 1e-4, ten times the resolution.
+fn loose_far_corner(body: Brep, x: f64) -> Brep {
+    let off = |v: &scx_brep::Vertex<'_>| (v.point().x - x).abs();
+    let far = body
+        .vertices()
+        .min_by(|p, q| off(p).total_cmp(&off(q)))
+        .unwrap();
+    assert!(off(&far) < 1.0, "a corner on the far side");
+    let far = far.id();
+    let mut draft = body.into_draft();
+    draft.vertex_mut(far).unwrap().accuracy = Some(std::sync::Arc::new(Recorded {
+        acc: Accuracy::new(Length::from_mm(1e-4)).unwrap(),
+        basis: Basis::Measured,
+    }));
+    let doc = Document::default();
+    draft.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
 /// Every operation on the two rods in both orders, each failure on a line.
 fn sweep(rods: impl IntoIterator<Item = (Rod, Rod)>) {
     let mut bad = Vec::new();
@@ -752,6 +772,10 @@ fn only_partings_that_face_each_other_in_the_lens_go_and_the_history_says_so() {
 /// below the short rod where its ends cut it (both in the lens). The short rod's own goes. The same
 /// with the short rod beside the long one's middle and away from it. Every line left of the long rod's
 /// lies between the two faces of its wall it lay between, by the history, in both orders.
+///
+/// The last rod is 5e-5 shorter than the long one, five times the resolution: that much of the long
+/// one's parting still runs on past it. How accurate a corner on the far side of either rod is, 1e-4,
+/// says nothing of that.
 #[test]
 fn a_parting_that_runs_on_past_the_other_wall_stays() {
     let doc = Document::default();
@@ -773,19 +797,37 @@ fn a_parting_that_runs_on_past_the_other_wall_stays() {
         out
     };
     for (outside, t) in [(true, 1.9e-3), (false, 1e-3)] {
-        for (z, h) in [(-10.0, 20.0), (10.0, 19.0), (-30.0, 40.0)] {
+        for (z, h, far) in [
+            (-10.0, 20.0, [false; 2]),
+            (10.0, 19.0, [false; 2]),
+            (-30.0, 40.0, [false; 2]),
+            (-30.0, 59.999_95, [false; 2]),
+            (-30.0, 59.999_95, [true, false]),
+            (-30.0, 59.999_95, [false, true]),
+        ] {
             for whole in [false, true] {
+                // a whole rod's corners are its seam's, none of them far
+                if whole && far[1] {
+                    continue;
+                }
                 let (p, q) = rods(1.2e-5, [5.0; 2], [t, -t], [-30.0, z], [60.0, h]);
-                let long = parted(p);
-                let short = if whole { q.body(doc) } else { parted(q) };
+                let mut long = parted(p);
+                let mut short = if whole { q.body(doc) } else { parted(q) };
+                if far[0] {
+                    long = loose_far_corner(long, p.x - p.r);
+                }
+                if far[1] {
+                    short = loose_far_corner(short, q.x + q.r);
+                }
                 let lens = shared_area(p, q) * h;
                 let ([lo, hi], [low, high]) = ([z, z + h], [-30.0, 30.0]);
                 let ends = [[low, lo], [hi, high]];
                 let past: Vec<_> = ends.into_iter().filter(|e| e[0] < e[1]).collect();
                 for op in [BooleanOp::Union, BooleanOp::Intersect, BooleanOp::Subtract] {
                     for first in [true, false] {
-                        let tag =
-                            format!("outside {outside} z {z} whole {whole} {op:?} first {first}");
+                        let tag = format!(
+                            "outside {outside} z {z} {h} far {far:?} whole {whole} {op:?} first {first}"
+                        );
                         let (a, b) = ((&long, p.volume()), (&short, q.volume()));
                         let two = if first { [a, b] } else { [b, a] };
                         if let Some(why) = off_by_in(1, two, lens, op) {

@@ -147170,7 +147170,8 @@ PF2894) and refused the common part (`ThinnerThanResolution`), often in one orde
 - **What may go** is a narrow exception to keeping an operand's edges (PF1686): a straight edge between two faces of the
   result that come from two faces of one wall (one cylinder, one sense, the same cells either side), at the heights both walls
   share, within the reach of such an edge or the seam of the other wall. A wall's own seam, real boundaries and partings elsewhere stay.
-  The whole of the edge must be at those heights, both its ends no more than the reach past them. In the lens the shorter rod's flat ends cut the
+  The whole of the edge must be at those heights, both its ends no more than the resolution past them (the rounding of copies
+  added; a record's accuracy, which may be of a vertex elsewhere on the wall, does not widen it). In the lens the shorter rod's flat ends cut the
   longer one's parting there; just outside it nothing does (two partings 1.9e-3 rad round, sunk 1.2e-5, stand 6e-6 apart), and the
   longer one's parting, which runs on past the shorter rod, stays whole.
   The merged face stands for both operand faces: the first operand's face in its merge record's lineage (`absorbed` or `taken`; the
@@ -147179,6 +147180,7 @@ PF2894) and refused the common part (`ThinnerThanResolution`), often in one orde
 - **At the resolution.** A lens proved thinner is a touch, walls parted or not; one at it, or whose bound straddles it, is kept (D103).
 
 **Probed** beside main b29ea9d33c, each operation against its closed form and the contract check; none that main has right is lost.
+The counts are those of area-seam-lens-7f, before the last two changes to what may go (both narrow it); the groups were not run again.
 | group | operations | main right | PF6645 | with slice 2 |
 |---|---|---|---|---|
 | plain rods, walls parted | 3,024 | 2,854 | 2,854 | 3,024 |

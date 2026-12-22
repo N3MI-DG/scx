@@ -80,8 +80,10 @@ struct Crossed {
     axis: (Point3, Vec3),
     /// The heights both walls share, along `axis`.
     over: [f64; 2],
-    /// The largest reach any contact of the two is read at ([`Walls::reach`]).
-    reach: f64,
+    /// How far past `over` a line's end is still at the other wall's rim: the operation's resolution
+    /// and the rounding of copies, no record's accuracy. A record anywhere on either wall widens
+    /// [`Walls::reach`], which finds what may meet; it says nothing of where this line ends.
+    at_rim: f64,
 }
 
 /// Pairs of walls, each wall by its faces: `a`'s, then `b`'s. A wall parted into many faces is
@@ -224,7 +226,7 @@ impl OwnCrossings {
                 lines,
                 axis: (frame.origin(), frame.z().as_vec()),
                 over: met.over,
-                reach: met.reach,
+                at_rim: ops.coincidence(None, None),
             };
             out.crossed.insert(i, crossed);
             for (side, e, f) in beyond.rims {
@@ -269,12 +271,12 @@ impl OwnCrossings {
 
     /// Whether the whole of the line between `ends`, along a wall of the pair `i` of
     /// [`Self::parting`], runs at the heights both walls share: no end is past them by more than the
-    /// reach, within which an end is at the other wall's rim.
+    /// resolution, within which an end is at the other wall's rim.
     pub(crate) fn beside(&self, i: usize, ends: [Point3; 2]) -> bool {
         self.crossed.get(&i).is_some_and(|c| {
             ends.iter().all(|&p| {
                 let h = (p - c.axis.0).dot(c.axis.1);
-                c.over[0] - c.reach <= h && h <= c.over[1] + c.reach
+                c.over[0] - c.at_rim <= h && h <= c.over[1] + c.at_rim
             })
         })
     }
