@@ -96,7 +96,8 @@ impl core::error::Error for Branches {}
 /// # Errors
 ///
 /// [`Branches`] where two curves go on from one point of the walk, a curve already walked
-/// counted: a closed chain with a tail leaving where it closes branches there.
+/// counted, going round either way: a closed chain with a tail leaving it branches there,
+/// whichever of its curves is picked and whichever way they run.
 pub fn tangent_chain_order(
     curves: &[CurveEnds],
     i: usize,
@@ -106,16 +107,18 @@ pub fn tangent_chain_order(
     if i >= curves.len() {
         return Ok(None);
     }
-    let mut taken = vec![false; curves.len()];
-    // Marks a curve taken; false for one that was.
-    let mut take = |k: usize| {
-        taken
-            .get_mut(k)
-            .is_some_and(|t| !core::mem::replace(t, true))
-    };
-    take(i);
-    // The walk on from the far end of `last`. Each step takes a curve, so it ends.
-    let mut walk = |mut last: Step| -> Result<Vec<Step>, Branches> {
+    // The walk on from the far end of `first`, to where nothing goes on or it comes round to a
+    // curve it has walked. Each step takes a curve, so it ends.
+    let walk = |first: Step| -> Result<Vec<Step>, Branches> {
+        let mut taken = vec![false; curves.len()];
+        // Marks a curve taken; false for one that was.
+        let mut take = |k: usize| {
+            taken
+                .get_mut(k)
+                .is_some_and(|t| !core::mem::replace(t, true))
+        };
+        take(first.index);
+        let mut last = first;
         let mut out = Vec::new();
         while let Some(c) = curves.get(last.index) {
             let [_, at] = last.walked([c.start, c.end]);
@@ -148,8 +151,17 @@ pub fn tangent_chain_order(
         }
         Ok(out)
     };
+    // Each way whole, whatever the other took: a tail leaving a closed chain goes on from it one
+    // way round only, and may lie on the way the first walk did not go.
     let ahead = walk(Step::along(i))?;
-    let behind = walk(Step::against(i))?;
+    let mut behind = walk(Step::against(i))?;
+    // Where the chain is closed both walks go round it: it is listed once, ahead.
+    if let Some(met) = behind
+        .iter()
+        .position(|b| ahead.iter().any(|a| a.index == b.index))
+    {
+        behind.truncate(met);
+    }
     if ahead.is_empty() && behind.is_empty() {
         return Ok(None);
     }
@@ -192,7 +204,7 @@ pub fn stretch_count(ends: &[[Point3; 2]], reach: f64) -> usize {
     (0..ends.len()).filter(|&i| root(&up, i) == i).count()
 }
 
-/// Whether two ends meet within `reach`.
+/// Whether two ends meet within `reach`: the squares compared as they round.
 fn meet(p: Point3, q: Point3, reach: f64) -> bool {
     p.distance_squared(q) <= reach * reach
 }
@@ -274,6 +286,9 @@ pub enum NotOnePath {
     Branch(usize),
     /// They stand apart.
     Gap,
+    /// Pieces no longer than the reach fit in more than one way as well, or there are more than
+    /// [`MAX_SHORT`] of them.
+    Ambiguous,
 }
 
 impl core::fmt::Display for NotOnePath {
@@ -283,6 +298,7 @@ impl core::fmt::Display for NotOnePath {
             Self::Unmeasured(i) => write!(f, "piece {i} has no finite ends and length"),
             Self::Branch(i) => write!(f, "more than two ends meet at an end of piece {i}"),
             Self::Gap => f.write_str("the pieces stand apart"),
+            Self::Ambiguous => f.write_str("short pieces fit in the path in more than one way"),
         }
     }
 }
@@ -310,14 +326,129 @@ pub struct Chain {
 /// a corner reaches the next piece by no more than rounding.
 const LEAST_SHARE: f64 = 1e-3;
 
+/// The most pieces no longer than the reach that [`Chain::of`] fits into a path: every way they
+/// go in is tried.
+pub const MAX_SHORT: usize = 6;
+
+/// The best way found to fit pieces into one path.
+struct Best {
+    path: VecDeque<Step>,
+    /// Its gaps summed, an open path's ends counted as the reach apart.
+    gap: f64,
+    /// Another way fits as closely.
+    tied: bool,
+}
+
+/// Every way pieces fit into one path through the first.
+struct Fit<'a> {
+    pieces: &'a [Piece],
+    reach: f64,
+    any_short: bool,
+    best: Option<Best>,
+}
+
+impl Fit<'_> {
+    fn walked(&self, step: Step) -> Option<[Point3; 2]> {
+        self.pieces.get(step.index).map(|p| step.walked(p.ends))
+    }
+
+    /// How far `gap` may be from the best and be as close: the rounding of the sum.
+    fn slack(&self, gap: f64) -> f64 {
+        let n = u32::try_from(self.pieces.len()).map_or(f64::INFINITY, f64::from);
+        8.0 * f64::EPSILON * n * gap
+    }
+
+    /// Goes on from `path`, whose gaps come to `gap`, with every piece `left` that meets its end
+    /// (`onward`) or, once nothing more is put there, its start.
+    fn grow(&mut self, path: &mut VecDeque<Step>, left: &mut Vec<usize>, gap: f64, onward: bool) {
+        if self
+            .best
+            .as_ref()
+            .is_some_and(|b| gap > b.gap + self.slack(b.gap))
+        {
+            return;
+        }
+        let first = path.front().and_then(|&s| self.walked(s));
+        let last = path.back().and_then(|&s| self.walked(s));
+        let Some(([start, _], [_, end])) = first.zip(last) else {
+            return;
+        };
+        if left.is_empty() {
+            self.settle(path, gap, [start, end]);
+            return;
+        }
+        let mut went_on = false;
+        for at in 0..left.len() {
+            let Some(&index) = left.get(at) else { continue };
+            for step in [Step::along(index), Step::against(index)] {
+                let Some([from, to]) = self.walked(step) else {
+                    continue;
+                };
+                let (p, q) = if onward { (end, from) } else { (to, start) };
+                if !meet(p, q, self.reach) {
+                    continue;
+                }
+                went_on = true;
+                left.remove(at);
+                let gap = gap + p.distance(q);
+                if onward {
+                    path.push_back(step);
+                    self.grow(path, left, gap, onward);
+                    path.pop_back();
+                } else {
+                    path.push_front(step);
+                    self.grow(path, left, gap, onward);
+                    path.pop_front();
+                }
+                left.insert(at, index);
+            }
+        }
+        // The path's end stays as it is, and it goes back from its start. With no short piece at
+        // most one goes on from an end, so where one does there is no other way.
+        if onward && (self.any_short || !went_on) {
+            self.grow(path, left, gap, false);
+        }
+    }
+
+    /// Keeps `path`, which holds every piece, where it fits more closely than the best.
+    fn settle(&mut self, path: &VecDeque<Step>, gap: f64, [start, end]: [Point3; 2]) {
+        let closed = path.len() > 1 && meet(start, end, self.reach);
+        // A closed path is found from each of its pieces: it starts with the first.
+        if closed && path.front().is_some_and(|s| s.index != 0) {
+            return;
+        }
+        let gap = gap
+            + if closed {
+                start.distance(end)
+            } else {
+                self.reach
+            };
+        let slack = self.slack(gap);
+        match &mut self.best {
+            Some(best) if (gap - best.gap).abs() <= slack => best.tied = true,
+            Some(best) if gap > best.gap => {}
+            best => {
+                *best = Some(Best {
+                    path: path.clone(),
+                    gap,
+                    tied: false,
+                });
+            }
+        }
+    }
+}
+
 impl Chain {
     /// The path `pieces` make, each meeting the next end to end within `reach`, walked through
-    /// the first the way it runs.
+    /// the first the way it runs. The answer is the same path in whatever order they are listed.
+    ///
+    /// A piece no longer than `reach` is a point at that reach: its ends count towards no branch,
+    /// and either may meet the piece before it and the one after. Of the ways every piece fits,
+    /// the path is the one whose ends meet most closely, the gaps between them summed.
     ///
     /// # Errors
     ///
-    /// [`NotOnePath`]. A piece no longer than `reach` is a point at that reach, and its ends
-    /// count towards no branch.
+    /// [`NotOnePath`].
     pub fn of(pieces: &[Piece], reach: f64) -> Result<Self, NotOnePath> {
         if pieces.is_empty() {
             return Err(NotOnePath::Empty);
@@ -337,41 +468,31 @@ impl Chain {
         if let Some(i) = pieces.iter().position(forks) {
             return Err(NotOnePath::Branch(i));
         }
-        let walked = |s: Step| pieces.get(s.index).map(|p| s.walked(p.ends));
-        let mut left: Vec<usize> = (1..pieces.len()).collect();
-        let mut path = VecDeque::from([Step::along(0)]);
-        let ends = loop {
-            // The path's start and end as it stands.
-            let ends = path.front().zip(path.back());
-            let ends = ends.and_then(|(&a, &b)| Some([walked(a)?[0], walked(b)?[1]]));
-            let Some([start, end]) = ends else {
-                return Err(NotOnePath::Empty);
-            };
-            // The piece left that meets `at`: of several, all but one points at this reach, the
-            // shortest, so that none is passed over.
-            let free = |at: Point3| {
-                left.iter()
-                    .filter_map(|&j| Some((j, pieces.get(j)?)))
-                    .filter(|(_, p)| p.ends.iter().any(|&e| meet(e, at, reach)))
-                    .min_by(|a, b| a.1.length.total_cmp(&b.1.length))
-            };
-            // On from the path's end, then back from its start (a closed path has come round).
-            let taken = if let Some((index, p)) = free(end) {
-                let reversed = !meet(p.ends[0], end, reach);
-                path.push_back(Step { index, reversed });
-                index
-            } else if let Some((index, p)) = free(start) {
-                let reversed = !meet(p.ends[1], start, reach);
-                path.push_front(Step { index, reversed });
-                index
-            } else {
-                break [start, end];
-            };
-            left.retain(|&j| j != taken);
-        };
-        if !left.is_empty() {
-            return Err(NotOnePath::Gap);
+        let short = pieces.iter().filter(|p| !long(p)).count();
+        if short > MAX_SHORT {
+            return Err(NotOnePath::Ambiguous);
         }
+        let mut fit = Fit {
+            pieces,
+            reach,
+            any_short: short > 0,
+            best: None,
+        };
+        let mut left: Vec<usize> = (1..pieces.len()).collect();
+        fit.grow(&mut VecDeque::from([Step::along(0)]), &mut left, 0.0, true);
+        let Some(Best { path, tied, .. }) = fit.best else {
+            return Err(NotOnePath::Gap);
+        };
+        if tied {
+            return Err(NotOnePath::Ambiguous);
+        }
+        let walked = |s: &Step| pieces.get(s.index).map(|p| s.walked(p.ends));
+        let first = path.front().and_then(walked);
+        let last = path.back().and_then(walked);
+        let Some(([start, _], [_, end])) = first.zip(last) else {
+            return Err(NotOnePath::Empty);
+        };
+        let ends = [start, end];
         let link = |step: Step| {
             let length = pieces.get(step.index)?.length;
             Some(Link { step, length })

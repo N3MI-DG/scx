@@ -142169,9 +142169,15 @@ SolidCraft's `cad_geom::{chain, run}` at 54472e42f5 (both as at the pin 784a8724
 - **Differs, scx right** (docs/12 `pin-chain-misses-a-branch`, `pin-run-piece-of-no-length`): a tangent chain that comes
   round to a curve it has walked where another also goes on is `Branches`; joints with more than two ends at one point
   are no path in any order; a piece of no length is none of a run, not all of it.
-- `Chain::of` counts no end of a joint no longer than the reach towards a branch, and takes such a joint before a longer
-  one that meets the same end, so a short joint is never passed over. An end that is not finite is refused.
-- Same bits otherwise: a probe ran the pin's two files beside these on random runs, joints and curves (200,000,
+- **Going round.** `tangent_chain_order` walks both ways whole, each with its own marks, and lists a closed chain once: a tail
+  leaves a circle one way round only, so the walk that goes round against it passes the fork by.
+- **Short joints.** A joint no longer than the reach is a point there: its ends count towards no branch, and either may meet
+  either neighbour. `Chain::of` tries every way up to six of them go in and takes the one whose gaps sum least; two as close, or
+  more than six, are `Ambiguous`. The pin takes the first listed that is near, so its answer depends on the order. Ends are
+  compared as rounded squares, like the pin's. An end that is not finite is refused.
+- `JointRun::part` asks first whether the piece has a length along the run: on a run shorter than twice the tolerance every
+  place is within it of both ends.
+- Same bits otherwise: a probe ran the pin's two files beside these (before the three rules above, which none of its cases meet) on random runs, joints and curves (200,000,
   200,000 and 2,000,000), every answer equal to the bit but the branches above.
 - Not ported: `even_steps` (one expression).
 - Ledger: the 24 `cad_geom::{chain, run}::*` keys.

@@ -61,13 +61,16 @@ impl JointRun {
         }
         let [s, e] = piece.map(|p| ((p - start).dot(along) / len2).clamp(0.0, 1.0));
         let [s, e] = if s <= e { [s, e] } else { [e, s] };
+        // First: on a run shorter than twice `tol` every place is within it of both ends.
+        let has_length = s < e;
+        if !has_length {
+            return RunPart::Nothing;
+        }
         let slack = tol / len2.sqrt();
         if s <= slack && e >= 1.0 - slack {
             RunPart::Whole
-        } else if s < e {
-            RunPart::Between([s, e])
         } else {
-            RunPart::Nothing
+            RunPart::Between([s, e])
         }
     }
 
