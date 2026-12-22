@@ -545,7 +545,8 @@ fn a_spent_budget_past_the_rim_is_said_so() {
     for k in 0..48 {
         match run(Some(whole * k / 48)) {
             Ok(_) => {}
-            Err(InsertError::Exhausted(_)) => spent += 1,
+            // in the plan, a trace or the round itself, each under its own name
+            Err(e) if e.kind() == scx_num::error::ErrorKind::Exhausted => spent += 1,
             Err(e) => panic!("{k}/48 of {whole}: {e:?}"),
         }
     }
@@ -574,4 +575,27 @@ fn a_part_far_from_the_origin_is_rounded_the_same() {
     full_clean(&got);
     let v = volume(&got) - volume(&b);
     assert!((v - 22.969_412_883).abs() < 5e-5, "adds {v}");
+}
+
+/// Every face a NURBS one, on its own shape, the operation promoting geometry: the volumes of
+/// the body as made, under both options. (The case lab's twins run with promotion disabled,
+/// where the flat sides are not read as planes and the round is refused.)
+#[test]
+fn a_part_all_of_nurbs_faces_is_rounded_the_same() {
+    let b = body();
+    let edges = upper(&b, true);
+    let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+    let base = volume(&twin);
+    for (how, r, added) in [
+        (EdgeOverflow::KeepEdges, 1.1, 11.730_144_982),
+        (EdgeOverflow::KeepEdges, 1.5, 22.969_412_883),
+        (EdgeOverflow::RollPast, 1.1, 11.742_317_757),
+        (EdgeOverflow::RollPast, 1.5, 24.179_879_456),
+    ] {
+        let got = round_with(&twin, edges.clone(), r, how, Proofs::Sample)
+            .unwrap_or_else(|e| panic!("{how:?} {r}: {e:?}"));
+        full_clean(&got);
+        let v = volume(&got) - base;
+        assert!((v - added).abs() < 1e-4, "{how:?} {r}: adds {v}");
+    }
 }
