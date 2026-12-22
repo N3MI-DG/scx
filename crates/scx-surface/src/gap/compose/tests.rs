@@ -588,7 +588,8 @@ fn a_pcurve_along_a_padded_nets_side_is_held_by_its_poles() {
     assert_eq!(left, 0);
     assert!((1.1e-5..1.2e-5).contains(&b.upper()), "{b:?}");
     assert_eq!(kept_in(&n, &pcurve, false), [None, None]);
-    // one pole the least step past the side: its values are not proved on the box
+    // one pole past the side: on it by a parameter's rounding there, else its values are not
+    // proved on the box
     let Curve2::Nurbs(c) = &pcurve else {
         unreachable!()
     };
@@ -600,7 +601,9 @@ fn a_pcurve_along_a_padded_nets_side_is_held_by_its_poles() {
     };
     assert!(moved(side).iter().all(Option::is_some));
     assert!(moved(side.next_up()).iter().all(Option::is_some));
-    assert_eq!(moved(side.next_down())[1], None);
+    assert!(moved(side.next_down()).iter().all(Option::is_some));
+    let rounding = 8.0 * f64::EPSILON * side.abs().max(1.0);
+    assert_eq!(moved(side - 2.0 * rounding)[1], None);
 }
 
 // ---------------------------------------------------------------------------------------

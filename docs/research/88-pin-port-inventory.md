@@ -147703,3 +147703,80 @@ alone, and a round end meets the notch's walls tangent.
 - Not mended here: a Boolean still reads such a face through its net (`read_as`), so a block over the bump alone leaves the
   sheet whole, under Prove too (PF7071).
 - sampled: none added. retries: none. slow-downs: the table, up to 16%.
+## PF6493 as built (12-22): a sheet's edge extended the distance all along it
+
+- Case: `scx_local::extend_sheet` on a one-face sheet, one edge picked. The surface used to grow one parameter step past
+  the side, sized so that the distance held at the side's middle; elsewhere it differed with no word of it.
+- Pin (#33017, `solidcore_ops::extend::all_along`): where one step is not one distance (`Surface::distance_is_uniform`),
+  the edge moves to its geodesic offset across the surface, continued as asked, the neighbours carried on along their
+  geodesics to meet it; where that is refused, one step as before, with `ExtendNote::MiddleOnly`.
+- scx: `scx_surface::distance_is_uniform` picks the route up front; `Grow::all_along` runs `curved_trim` on the whole-box
+  face. Its refusal is the pin's own retry (`Owed::PinRetry`, RD108), answered by the step and said:
+  `WarningKind::DistanceAtMiddle { asked, why }`. A stop, a spent budget and a defect are passed on.
+- Differs from the pin, each on purpose:
+  - An offset face grown by a step is measured across the offset itself (`extend_offset_across`); the pin measures its base, so
+    3 past the straight side of a radius 10 cylinder offset by 2 ran 3.6. The length is enclosed from the base's partials
+    to order 4 (Taylor's remainder per panel) within 1e-7 of the distance; where a base has none (a blend's), it is the
+    quadrature under `Owed::OffsetLength` (76). Shells keep `extend_offset_by_distance`.
+  - The sides a trim crosses are read on the continued surface. The pin reads them on the face's own, where a point out
+    past a corner has its foot at the corner: an uneven offset's neighbour, carried 3, ends 0.012 past the second side
+    and was missed, so the trim was refused as past the continuation.
+  - A geodesic keeps its direction in space over a joint that is only tangent (docs/12
+    `geodesic-offset-over-tangent-joint`).
+  - A net is continued as itself only as far as the edge's geodesics run (`scx_surface::extend_to_hold`), found by shooting
+    them: 17 along the edge and one for each neighbour. The pin continues it three times the distance past every side
+    (`GROWTH`), a length it has to search for on the net. That length is not what the geodesics need: a ball's exact quarter
+    net has none of 9 for geodesics of 3, though it holds them up to where they meet at 2 pi. Each side a geodesic leaves
+    by is moved on, one beside the edge as well as the one past it. Cost at bulge 20 (the search was all of it): before
+    18.6e9 instructions against the pin's 1.5e9; after 1.66e9. Dearer than before, Sample: bulge 5 by 20% (2.61e9, the pin 31.3e9), a cone
+    by 10%, a sphere 9%, a torus 4%, each under a fifth of the pin's. Lofts and a twisted sheet are 3% to 62% cheaper.
+    Each step of such a geodesic is judged against its two halves: near a parameter's infinity, steps judged by their
+    rates alone read 6% too much length. Room is left beside a geodesic's start as well as past its end: one that started
+    on a side and bent in was held on the side for its first step by a rounding, and its end did not settle.
+- A geodesic's steps are equal, as the pin's, until the parameter lines bend by more than 4 over the distance, and shorter from there
+  by the bend at each step's start (`BENDS` in `geodesic_offset`): near where a parameter runs out equal steps need ever more of them,
+  and at 0.999 of the way 4096 did not settle. All the steps still halve together. A geodesic whose lines bend less takes the
+  steps it did, to the bit.
+  Near the end of the way steps by the rate itself would need about `1 / gap` of them: on a flat strip at 0.999 of it 921 steps
+  settle to 1e-7 by the bend and 63,994 by the rate; equal steps do not settle. A count that runs to its cap
+  (`MAX_CUTS`) before the end is refused as `NotSettled`; the pin takes all that is left in one step there.
+- The pcurve of a curve that runs so near the limit is a spike (the uv runs to -418 at 0.999 on the ball below). Fitted from one
+  span it swings past the uv where the net's weights vanish, and the search halved about that point to the rounding
+  (`Missed`). The search now starts from spans over which the net's weight changes by no more than a factor 16
+  (`CurveFn::weight`, `WEIGHT_RATIO` in scx-nurbs `fit/within.rs`), chosen from the curve before any fit and by the halvings the search
+  itself makes. A ball of plain quarter arcs changes its weight by at most 1.38, so a pole starts from one span as before (a measure by the
+  parameter lines' speed cut spans there, and three trims beside a pole came out `Sharp`); a net without weights is not asked.
+- Where the net itself ends short of the distance, the edge stops there and says so (D102):
+  `ExtendRefusal::SurfaceEnds { edge, reach }`, never the step at the middle instead. `reach` is the least over the edge's
+  stations, measured, and no promise that every shorter distance builds: 0.999 of it is tested to build; from 0.9997 on it is refused as `TooFar`, with no distance named (PF6935: the box is sized by `geodesic_way`, whose end may lie 1e3 tolerances off, and the settled geodesics of the offset leave it by 1e-7 to 2e-5 mm). It is named only by a look at the sides
+  after which a further move took no geodesic on. Where the moves run out first (`MOVES`), or the next box is past the
+  numbers there are while a geodesic still leaves, the search has no answer (`HoldError::Unsettled`) and no distance is
+  named. Where the moved edge has
+  room and an edge beside it runs out before it is carried on to meet it, `ExtendRefusal::NeighbourEnds` names that edge
+  and no distance.
+  **The limit belongs to the parametrisation, not to the shape:** a conic's parameter reaches its infinity where its
+  weights put it, so two nets of one ball may stop at different distances. The quarter ball's plain net goes on to 6.28;
+  with row `i`'s weights times `0.4^i` its infinity lies 43.048 degrees past the side, and the edge stops at 1.7477 (its top
+  end; 2.7207 at latitude 30, 3.0053 at the base). Going past it needs an end piece on another parameter: PF6717 (X).
+- Every Runge-Kutta step tried is one unit of the operation's budget, those of a count that did not settle and of a cut
+  that is thrown away included; so is each halving of the pcurve fit's starting spans. The foot's search was all a
+  geodesic paid before.
+- A revolution's generator is taken for a meridian over the stretch it is run on by, against the parallel it leaves:
+  what it turns round the axis there, at most `V + Y d / X` (`V` the way its control points go off the half-plane through its
+  point on the parallel, `Y` the farthest, `X` the least distance out, `d` the distance), is within the `1e-9 d` the
+  distance is solved to. The pin's slack is 1e-10 of `1 + size`, the size read from the origin, for the whole generator:
+  far out, or at a small parallel, it takes a ruling skew to the axis for a meridian. All of it is read in intervals: the
+  control points from the axis point (`Revolution::generator_in`), in a frame square to the axis by construction, only turned
+  towards the rim, and the stretch's as their blossoms (`scx_nurbs::piece_bounds::enclosed_piece`). That the stretch is as long
+  as the distance is shown by its chords, no longer than it, not by its control polygon. Unsure is no: the geodesics then find the same
+  edge.
+  A net with weights states its points twice, each the other rounded: a point is read from the stored `w P`, a derivative from
+  `P`. Both are enclosed, and nothing is divided by a weight before the stretch's own points are.
+- A slip in our port, fixed: a Runge-Kutta stage landing exactly on a knot was read on the piece ahead (the pin's `f <= reach` counts it).
+  A geodesic over a joint was then first order in the step, and could settle 2.3e-4 short over 5.
+- A padded net's certificate holds a pcurve whose poles are a rounding past the side (`kept_in`): a fit along u = 1 had a
+  pole at 1 + 2^-52, and its gap was left with no finite bound.
+- Truth: sphere of radius 4, quarter patch to latitude 60 degrees: `21.7656 + (4 pi / 3) 4 sin(d / 4)`, so 25.910885, 29.798444 and
+  33.186559 at 1, 2 and 3. The pin gives the first two and stays at the middle for the third.
+- Limit, the pin's too: on an analytic face the working box ends at `3 d` or a full turn, so a long extension stays at the
+  middle (sphere from 4, cone from 15) though the surface goes on.
