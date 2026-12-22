@@ -141626,3 +141626,74 @@ or new external dependency; determinism by plain f64 and `fmath`.
     again), one more certified nearest point and a trim read per foot. Not measured; main refuses these corners.
   - splits: `along` (closed forms, clamped) and `station` (solved on the faces, refused) answer differently past an
     edge's end.
+
+## PF6274 as built (12-21, area-sphere-box-45-1): the seam's short link inside the setback rolls as at the turn
+
+- Case: Brett's design a hair off 45 degrees (case-lab `sphere_box`, point `edges_all_seam_short_link`, turn
+  45 - 1e-3 rad, every edge of the 6 mm box rounded 1). The sphere's seam crosses a side's junction edge 6e-3 from the
+  corner, inside the upright round's setback (1), leaving a short link there. `corner::saddle::rolled` (PF6218) read
+  that link's own far end (the seam's vertex) as the pair edge's span, found no room, and left the plan on the one
+  pass, which refused under both proofs (BL16, the overflow chain of more than one edge).
+- Pin (3be001b3ab, Sample): refuses `TooLarge` on the analytic faces; builds 4302.304984652603 (28 faces, the notch
+  of docs/12 `pin-sphere-box-mixed-corner-not-rolled`) on their NURBS images. Truth 4302.054064896564: the solid does
+  not depend on the turn (the seam is the sphere's parameterisation).
+- scx: `rolled` reads each pair edge on through the vertices where it meets only seams (one other edge there, asked
+  as a ball round of the pair's radius, between the same two faces): the pair's run, its span to the run's far end,
+  and the room summed over every corner whose run shares an edge with it. `SaddleCorner::runs` carries the runs;
+  `insert::saddle_first` takes the second pass's pair pieces from what the first pass left of the whole run, and a
+  link the first pass took whole while its run keeps a piece is rounded with the run and the arc, not carried as an
+  edge taken whole (no `TakenByRound`, no carried single round). The pin's own saddle corners (`saddle::saddle`)
+  keep one-edge runs. Not a pin port (the pin's route refuses here): beyond the pin, as PF6218.
+- Result: 4302.054064896549 (Prove), 4302.054065108951 (Sample), 27 faces, Full-clean, at 45 - 1e-3 and 45 + 1e-3
+  rad; the same faces as at 45, one more edge and vertex (the seam's foot parts a rail off the turn).
+- Tests: `sphere_box_every_edge.rs` `a_short_seam_link_inside_the_setback_rolls_as_at_the_turn` (replaces
+  `a_short_seam_link_inside_the_setback_answers_alike`, which recorded the refusal): both offsets, both proofs,
+  within 1e-9 of the truth and the physical ceiling, faces and edges less vertices as at the turn. Lab point
+  `edges_all_seam_short_link` (expect ahead) and its twin (known, PF6099: promotion disabled, the one pass refuses
+  `blend_unrolled`).
+- Open: the NURBS twin with promotion on refuses `RibNeedsGeneral` in the rolled passes at 45 +- 1e-3 (it builds at
+  45); row asked.
+- sampled: none new. retries: none. slow-downs: one walk per pair edge over its far vertices' edges (topology only).
+
+## PF6274 review fixes (12-21, area-sphere-box-45-2; t2 1221zzRX)
+
+- Face attribution: `insert::saddle_first` kept one index for two jobs. The arc is rounded in the second-pass ask
+  holding the run's first surviving piece (`build`), but its faces are named by the pair edge `c.pair[0]`, so by the
+  caller's ask holding that edge (`asked`, read from `asks` before asks the first pass emptied are dropped). With
+  each edge its own ask, the run's piece is another edge's ask: faces named edge 23 under ask 0 (edge 24 only) in
+  reverse pick order, and edge 23 under ask 10 forward at 45 + 1e-3. Now each made face names an edge of its own
+  ask and a plan chain holding it.
+- Run continuity: `corner::saddle::pair_run` replaces the same-face-pair walk. A step is
+  `chain::seam_continuation` (a seam's vertex, or a bare vertex a turned seam left, the next edge between the same
+  two faces running on without a turn), into an edge of the same plan chain, asked as a ball's circular round of the
+  pair radius. The old walk crossed a bare vertex at a genuine turn (a plane across a C0 knot of a spline floor).
+- Tests: `sphere_box_every_edge.rs` `per_edge_asks_with_a_seam_link_in_the_setback_name_their_own_edges` (per-edge
+  asks, forward and reversed, the 6 mm box at 45 +- 1e-3 and PF6331's 13 x 10 box at 45 rounded 3, both proofs:
+  Full-clean, within 1e-9 of the truth, 27/58/32, each made face's edge in its ask and plan chain, no pick-not-honoured warning); the one-ask test now asserts 27/57/31 at the
+  turn and 27/58/32 off it; `corner::saddle` unit test `a_pair_run_stops_at_a_turn_between_the_same_two_faces` (a
+  slab's front bent at a C0 knot, the top's front edge two edges of the same two faces: the run stops at a 16.7
+  degree turn and runs on with none).
+- Lab: the twin point `edges_all_seam_short_link_nurbs` note rewritten for the NURBS run (it was the analytic note,
+  clipped).
+- sampled: none. retries: none. slow-downs: one run-on tangent test per walked step (only at vertices where a pair
+  edge is parted).
+
+## PF6331 as built (12-21, area-sphere-box-wd-1): an oblong box's seam inside the setback
+
+- Case: Brett's case-lab report a5f7a74a ("This should pass"), `sphere_box` a 13 x 10 box, rise 5, sink 2, turned 45
+  degrees, every edge rounded 3 (`edges all`), Sample. Not square, so at 45 degrees the sphere's seam misses the
+  corner and crosses a side's junction edge 1.5 from it, inside the upright round's setback (3): the short seam link
+  of PF6274, wider. Main (before PF6274) refused `blend_corner_solve` (a defect, node 3); the pin refuses
+  `BlendFailed`.
+- Cause and fix: PF6274's (`corner::saddle::rolled` reading each pair edge on through seam-only vertices). No code
+  change: the PF6274 tip builds it under both proofs. This slice adds the point and the test on that tip.
+- Truth 4875.831431947879: the closing of the sphere and the opened box, the junction band's parametric integral
+  (the 10 mm box's derivation, docs/12 `pin-sphere-box-mixed-corner-not-rolled`, with half-widths 6.5 and 5;
+  Gauss-Legendre 24, 48, 64 points agree to 1e-12; the same script gives the 10 mm box's 4675.087043517724).
+  scx: Sample 4875.831434440 (+2.5e-6), Prove 4875.831434192 (+2.2e-6), 27 faces, 58 edges, 32 vertices,
+  Full-clean.
+- Tests: `scx-blend/tests/sphere_box_every_edge.rs`
+  `an_oblong_box_s_seam_inside_the_setback_rolls_to_the_truth` (Prove and Sample, within 1e-9 of the truth, the
+  counts); the test box gains its depth `d`. Lab point `edges_all_seam_in_setback_wd` (`expect truth`, allowance
+  5e-6).
+- sampled: none new. retries: none. slow-downs: none (no code change).
