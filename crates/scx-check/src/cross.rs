@@ -122,6 +122,12 @@
 //! by its edge distance, which is not tried, row `PF3423`), nor
 //! its lower end past it, so it holds the pair open at the allowance.
 //!
+//! **A witness on both faces** (row `PF6943`). A piece's middle is a finding only as a point of
+//! both faces: were its bound `c` true, it would lie within `c` of each surface. One found
+//! farther than `allowed + 3c` from either proves nothing, however deep it lies inside both
+//! trims. Its piece is not cut on; it holds the pair open ([`Why::Enclosure`]) unless another
+//! piece proves a crossing.
+//!
 //! **Depth.** The intersection's points are scored by `f(p) = min(sd_a(p), sd_b(p))`, `sd`
 //! the signed distance in space from `p` to the face's boundary edges (positive inside the
 //! face, by [`Face::contains_uv`] at `p`'s foot): a curve that runs into both faces past
@@ -4659,6 +4665,9 @@ struct Piece {
     /// each face ([`Pair::beside`]), where both were read: no point of the piece lies further
     /// than this from either face's boundary ([`Pair::futile`]).
     edges: Option<f64>,
+    /// Whether the middle scores as a crossing but is no point of both faces (module doc, "A
+    /// witness on both faces"): never cut, it holds the pair open.
+    unproved: bool,
 }
 
 impl PartialEq for Piece {
@@ -5849,6 +5858,7 @@ impl Pair<'_> {
         let mut lower = v.lo - claim;
         let far = box_far(p, &bx);
         let mut upper = v.hi + far + slack;
+        let mut unproved = false;
         // The foot's depth is 1-Lipschitz on its own (`foot_depth`), and the score is at
         // most it.
         if let Some(f) = foot {
@@ -5892,6 +5902,15 @@ impl Pair<'_> {
                     .any(|(at, r)| ((p - at).length() + c) * (1.0 + 4.0 * f64::EPSILON) <= r)
             {
                 lower = f64::NEG_INFINITY;
+            }
+            // The witness itself (module doc, "A witness on both faces", row PF6943): `slack`
+            // is twice its larger distance from the two surfaces.
+            if lower > self.allowed
+                && matches!(it.target, Target::Both)
+                && 0.5 * slack > round_up_by(self.allowed + claim)
+            {
+                lower = f64::NEG_INFINITY;
+                unproved = true;
             }
             // Inside a ball where the faces are proved to meet only near the corner, every
             // true crossing point scores at most the inner disc's bound (`corner`).
@@ -5980,6 +5999,7 @@ impl Pair<'_> {
                 s0,
                 s1,
                 edges,
+                unproved,
             },
         ))
     }
@@ -6358,9 +6378,12 @@ impl Pair<'_> {
             {
                 return Ok(Outcome::Open {
                     depth: bracket(lo, top),
-                    why: self
-                        .tangent_corner(items, a)
-                        .map_or(Why::AtAllowance, |vertex| Why::TangentCorner { vertex }),
+                    why: if a.unproved {
+                        Why::Enclosure
+                    } else {
+                        self.tangent_corner(items, a)
+                            .map_or(Why::AtAllowance, |vertex| Why::TangentCorner { vertex })
+                    },
                 });
             }
             // A piece held at a tangent corner the geometry there does not separate: the
@@ -6395,7 +6418,7 @@ impl Pair<'_> {
             // past its edges' distance is not cut (row PF2747): its cuts all straddle the
             // allowance, and a tangent contact along a boss's top (`pf2747_a`) cut them with
             // an edge distance each for more than 20 minutes; set aside, the check takes 11 s.
-            if self.futile(items, &pc, budget, stop) {
+            if pc.unproved || self.futile(items, &pc, budget, stop) {
                 if aside.as_ref().is_none_or(|a| pc.upper > a.upper) {
                     aside = Some(pc);
                 }
@@ -7656,6 +7679,81 @@ mod tests {
         // PF3423; three times `c` before), past the allowance either way.
         let without = upper(&pair(Vec::new()), s0);
         assert!(without >= c, "{without:e}");
+    }
+
+    /// Row PF6943: a branch claimed to `1e-9` but running through the cylinder's inside, off
+    /// both faces: each point's feet lie deep inside the side and the cap, so it scores as a
+    /// crossing, but it is no point of either. The pair is left open, neither found nor clean.
+    #[test]
+    fn a_deep_point_off_the_faces_is_no_witness() {
+        let draft = generate(Kind::Cylinder, 0, 1).map(|g| g.draft);
+        let done = draft.ok().and_then(|d| d.finish(&Document::default()).ok());
+        let Some((body, _)) = done else {
+            panic!("a cylinder is made")
+        };
+        let face = |plane: bool| {
+            body.faces()
+                .find(|f| matches!(f.surface(), Surface::Plane(_)) == plane)
+        };
+        let (Some(side), Some(cap)) = (face(false), face(true)) else {
+            panic!("a cylinder has a side and a cap")
+        };
+        let corners = corners(&body, side, cap);
+        let (Some(&corner), Some(ba), Some(bb)) = (corners.first(), bounds(side), bounds(cap))
+        else {
+            panic!("the side and the cap share the seam's vertex")
+        };
+        // Half way out from the cylinder's middle, a quarter turn from the seam, and half way
+        // up to the cap.
+        let Some(bx) = body.bounding_box() else {
+            panic!("a cylinder has a box")
+        };
+        let middle = bx.min() + (bx.max() - bx.min()) * 0.5;
+        let out = corner.at - middle;
+        let at = |s: f64| {
+            let p = middle + Vec3::new(-out.y * s, out.x * s, 0.5 * out.z);
+            [p.x, p.y, p.z]
+        };
+        let made = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0])
+            .and_then(|k| NurbsCurve::new(k, vec![at(0.4), at(0.6)], None));
+        let Ok(made) = made else { panic!("a line") };
+        let curve = Curve::Nurbs(made.into());
+        let allowed = 1e-5;
+        let item = Item {
+            claim: claim_of(Length::from_mm(1e-9)),
+            ..Item::on(&curve, 0.0, 1.0)
+        };
+        let pair = Pair {
+            body: &body,
+            faces: [side, cap],
+            bounds: [ba, bb],
+            caps: [side, cap].map(span_of),
+            width: NEAR * allowed * 0.25,
+            allowed,
+            settles: settles(allowed, item.claim),
+            offset: 0.0,
+            kept: Vec::new(),
+            corners,
+            runs: Vec::new(),
+            trims: Vec::new(),
+            claim: item.claim,
+            locals: OnceCell::from(Vec::new()),
+            flat: [None, None],
+        };
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mid = pair.score(curve.point(0.5), Target::Both, &mut budget, &stop);
+        let Ok(mid) = mid else {
+            panic!("the middle is scored")
+        };
+        assert!(mid.v.lo > allowed, "deep inside both: {:?}", mid.v);
+        let got = pair.search(std::slice::from_ref(&item), allowed, &mut budget, &stop);
+        assert!(matches!(
+            got,
+            Ok(Outcome::Open {
+                why: Why::Enclosure,
+                ..
+            })
+        ));
     }
 
     /// Row PF2491: a traced crossing whose spans beside its node are loose (`c`, ten
