@@ -5638,3 +5638,11 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 784a872481, fixes on, `kernel-solidcore` `fair_faces`): `Ok`. The hole's edges are the same records at tolerance 1.4e-5, and the surface at their pcurves is up to 0.520 mm from them (0.471 with the edges kept). On the same sheet with no hole the edges stay exactly on it.
 - scx: a sheet with no hole gives the pin's energies; a face with a hole is refused by name (`NetUnsupported::Holes`, `Trimmed` for a trimmed border). A sheet of several whole faces round a hole fairs. `crates/scx-surfacing/tests/fair.rs` `a_face_with_a_hole_inside_its_net_is_refused`, `a_curved_ring_keeps_its_edges_and_with_tangent_its_normals_there`.
 - Row: none (scx refuses; fairing such a face with its trims held is beyond the pin). Seen: pin 784a872481.
+### `pin-saddle-room-from-cosines`
+
+**solidcore reads how far a leaning upright round reaches along the floor edges from the cosines of their angles, so at thin angles it can take an edge that is too short for one long enough.**
+- Input (scx-blend `corner::saddle` test `a_thin_leaning_corner_s_reach_leaves_a_short_edge_no_room`): the odd edge along z, one pair edge at sine 1.01e-4 to it, the other square to it, their walls 2.4e-4 rad apart, R 0.001. Every angle test (over 1e-4) passes.
+- Truth (closed form): `R cot(alpha / 2) / s` = 82,508.25 along the first pair edge.
+- solidcore (pin 784a872481, `mixed_saddle_plan`, `mixed_saddle.rs` 571-586): 79,539.90, 3.6 per cent short (its formula evaluated in doubles, no body built): `sqrt(1 - lean^2)` and the arc cosine keep half the digits. An 81,000 edge passes both room tests, each corner's and the sum along the edge.
+- scx (PF4949): the sines are lengths of cross products and of their half sum and difference; 82,508.25, taken at the most its rounding leaves it.
+- Row: none (scx right). Seen: pin 784a872481.

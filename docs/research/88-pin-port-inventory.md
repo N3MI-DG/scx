@@ -141998,3 +141998,21 @@ half; its solid half was covered by the block) and
 - Left (PF6571): lines, and two pieces of one curve, take `joined_accuracy` whatever the records; pieces of equal
   records on displaced circles, and lines within the coincidence, join with no allowance for their gap.
 - sampled: none new. retries: none. slow-downs: none.
+## PF4949 as built (2026-12-22): rim and pocket round family
+
+The pin tests of #28689, #31095, #31628, #31102 and #30923 run on scx.
+
+- **#31628** (drafted pocket: floor round r, then one upright edge R > r, also row PF5106).
+  `corner::saddle::candidate` took only an odd edge square to the pair's shared plane, so a
+  leaning upright was set back and filled (4.627 mm3 added, the rolling ball adds 4.1268). It
+  now takes one that leans where the three bend one way and R > r, as the pin's
+  `mixed_saddle_plan`; the round reaches `R cot(alpha / 2) / sin` along each pair edge
+  (`leaning_setbacks`, `alpha` the walls' angle square to the odd edge). The second pass rolls r
+  round the ellipse arc the first leaves on the floor, by the route any edge takes. A leaning
+  odd edge with R <= r, or of the other bend, keeps the setback, as the pin's.
+  The sines come from cross products, not cosines, and the reach is taken at the most its rounding
+  leaves it: at thin angles the pin's reading falls short (bug:pin-saddle-room-from-cosines).
+- **#28689** (rim of a pocket whose walls stand on the outer rounds' tangent lines) built before
+  this row. The arc's run starts on the outer round (`trace::neighbour`) and rolls onto the cap
+  (`trace::roll_on`). `pocket_rim_on_outer_rounds.rs` holds it to the ball's opening.
+- **#31102**, **#31095** built before this row (`sc_d3_rounds.rs`, `pin_move_pm1_8c.rs`).

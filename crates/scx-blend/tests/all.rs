@@ -243,6 +243,7 @@ mod plan;
 mod plate_round_into_wall;
 mod pocket_corner;
 mod pocket_floor_corner_nets;
+mod pocket_rim_on_outer_rounds;
 mod pocket_rims;
 mod pole_chamfer;
 mod pole_rim;
