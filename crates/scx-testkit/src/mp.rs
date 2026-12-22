@@ -509,13 +509,18 @@ fn ln_iv(x: f64, p: u64) -> Iv {
 
 /// `(ln m, e)` with `x = m 2^e`, `m` in `[sqrt(1/2), sqrt(2))`.
 fn ln_parts(x: f64, p: u64) -> (Iv, i64) {
-    let d = Dy::of_f64(x);
-    let mut e = d.mag();
+    ln_iv_parts(&Iv::f64(x), p)
+}
+
+/// [`ln_parts`] of an interval above zero, `m` its lower end's (either side of `sqrt(2)`
+/// serves).
+fn ln_iv_parts(x: &Iv, p: u64) -> (Iv, i64) {
+    let mut e = x.lo.mag();
     // m in [1, 2); above sqrt(2) = 1.41421356..., take the binade above
-    if x / crate::dd::pow2(e as i32) > core::f64::consts::SQRT_2 {
+    if x.lo.scale(-e).to_f64() > core::f64::consts::SQRT_2 {
         e += 1;
     }
-    let m = Iv::point(d.scale(-e));
+    let m = x.scale(-e);
     let w = p + 16;
     let one = Iv::int(1);
     let num = m.sub(&one, w);
@@ -525,17 +530,31 @@ fn ln_parts(x: f64, p: u64) -> (Iv, i64) {
     let Some(z) = num.div(&m.add(&one, w), w) else {
         return (Iv::int(0), e);
     };
-    // ln m = 2 atanh z, |z| <= 0.172: terms fall by z^2 < 1/32
-    let z2 = z.mul(&z, w);
+    (twice_atanh(&z, w), e)
+}
+
+/// `2 atanh z` for `|z| <= 0.2`: the terms fall by `z^2 < 1/24`.
+fn twice_atanh(z: &Iv, w: u64) -> Iv {
+    let z2 = z.mul(z, w);
     let zm = z.mag_hi().mag();
-    let mut k = 0u64;
     let mut pw = z.clone();
     let s = series(z.clone(), w, zm, 2, |_, n| {
         pw = pw.mul(&z2, w);
-        k = n;
-        pw.div_u(2 * k + 1, w)
+        pw.div_u(2 * n + 1, w)
     });
-    (s.scale(1), e)
+    s.scale(1)
+}
+
+/// `ln(1 + t)` for an interval `t` above -1: near zero by `2 atanh(t / (t + 2))`, which loses
+/// nothing to the 1.
+fn ln_1p_iv(t: &Iv, p: u64) -> Option<Iv> {
+    let w = p + 32;
+    if t.mag_hi().mag() < -2 {
+        return Some(twice_atanh(&t.div(&t.add(&Iv::int(2), w), w)?, w));
+    }
+    // enough bits for the 1 beside a large t and for a t next to -1
+    let (s, e) = ln_iv_parts(&t.add(&Iv::int(1), w + 1100), w);
+    Some(s.add(&ln2(w + 64).mul(&Iv::int(e), w), w))
 }
 
 /// `(sin r, cos r)` for `|r| <= 0.8` by their Taylor series (alternating, falling terms).
@@ -832,6 +851,91 @@ pub fn tanh(x: f64) -> Option<f64> {
     let r = correctly_rounded(|p| {
         let (s, c) = sinh_cosh_iv(x.abs(), p + 8)?;
         s.div(&c, p)
+    })?;
+    Some(r.copysign(x))
+}
+
+/// `e^x - 1`, correctly rounded; `None` for `x` not finite or zero.
+pub fn exp_m1(x: f64) -> Option<f64> {
+    if !finite(&[x]) || x == 0.0 {
+        return None;
+    }
+    if x < -200.0 {
+        // within 2^-288 of -1
+        return Some(-1.0);
+    }
+    let v = Iv::f64(x);
+    correctly_rounded(|p| {
+        let w = p + 16;
+        if x.abs() < 0.5 {
+            // terms fall by |x| / (n + 1) <= 1/4
+            return Some(series(v.clone(), w, v.mag_hi().mag(), 2, |t, n| {
+                t.mul(&v, w).div_u(n + 1, w)
+            }));
+        }
+        Some(exp_iv(&v, w).sub(&Iv::int(1), w))
+    })
+}
+
+/// `ln(1 + x)`, correctly rounded; `None` for `x` not finite, zero or not above -1.
+pub fn ln_1p(x: f64) -> Option<f64> {
+    if !finite(&[x]) || x == 0.0 || x <= -1.0 {
+        return None;
+    }
+    correctly_rounded(|p| ln_1p_iv(&Iv::f64(x), p))
+}
+
+/// `ln x / ln base`, correctly rounded; `None` where either logarithm is zero, infinite or
+/// NaN.
+pub fn log(x: f64, base: f64) -> Option<f64> {
+    let ordinary = |v: f64| v.is_finite() && v > 0.0 && v != 1.0;
+    if !(ordinary(x) && ordinary(base)) {
+        return None;
+    }
+    correctly_rounded(|p| ln_iv(x, p + 8).div(&ln_iv(base, p + 8), p))
+}
+
+/// `asinh x`, correctly rounded; `None` for `x` not finite or zero.
+pub fn asinh(x: f64) -> Option<f64> {
+    if !finite(&[x]) || x == 0.0 {
+        return None;
+    }
+    let r = correctly_rounded(|p| {
+        // t = a + (sqrt(1 + a^2) - 1), the bracket as a^2 / (1 + sqrt(1 + a^2))
+        let w = p + 32;
+        let a = Iv::f64(x.abs());
+        let a2 = a.mul(&a, w);
+        let one = Iv::int(1);
+        let root = a2.add(&one, w).sqrt(w)?;
+        ln_1p_iv(&a.add(&a2.div(&root.add(&one, w), w)?, w), p)
+    })?;
+    Some(r.copysign(x))
+}
+
+/// `acosh x`, correctly rounded; `None` for `x` not finite or not above 1.
+pub fn acosh(x: f64) -> Option<f64> {
+    if !finite(&[x]) || x <= 1.0 {
+        return None;
+    }
+    correctly_rounded(|p| {
+        // t = d + sqrt(d (d + 2)), d = x - 1 (exact at 1100 bits)
+        let w = p + 32;
+        let d = Iv::f64(x).sub(&Iv::int(1), 1200);
+        let root = d.mul(&d.add(&Iv::int(2), w), w).sqrt(w)?;
+        ln_1p_iv(&d.add(&root, w), p)
+    })
+}
+
+/// `atanh x`, correctly rounded; `None` for `x` zero or not inside `(-1, 1)`.
+pub fn atanh(x: f64) -> Option<f64> {
+    if !(x != 0.0 && x.abs() < 1.0) {
+        return None;
+    }
+    let r = correctly_rounded(|p| {
+        // ln(1 + 2a / (1 - a)) / 2, 1 - a exact at 1200 bits
+        let a = Iv::f64(x.abs());
+        let t = a.scale(1).div(&Iv::int(1).sub(&a, 1200), p + 32)?;
+        Some(ln_1p_iv(&t, p)?.scale(-1))
     })?;
     Some(r.copysign(x))
 }

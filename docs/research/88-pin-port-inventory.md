@@ -141861,3 +141861,16 @@ or new external dependency; determinism by plain f64 and `fmath`.
   after: whole 25.0k and 23.1k, within one patch 4.7k and 4.5k). An interval quotient per coordinate was tried and
   dropped: 61.0k and 8.4k. A patch that was refused spends the same bisections as before and is then boxed.
   A box per patch from its own control points was tried and dropped: 57.2k against 26.8k on the same net (test profile).
+## PF5073 as built (12-22), first part: cad-geom slice S7, the six functions `fmath` lacked (research 107)
+
+- `scx_num::fmath::{exp_m1, ln_1p, log, asinh, acosh, atanh}`, correctly rounded like the rest of
+  `fmath` (research 70 §4.2a). The pin forwards to `libm`, so the last bit can differ (D42).
+- `log(x, base)` is rounded once; the pin divides two rounded logarithms (docs/12
+  `log-of-a-whole-power`).
+- Ledger: `cad_geom::det::*`, the `DetMath` methods included. They have no scx counterpart: a chain
+  calls the function.
+- tests: scx-num `fmath.rs` (against `scx_testkit::mp`, special values, whole powers), `fmath_worst.rs`
+  (CORE-MATH's worst cases for the five that have a file), `fmath_pin.rs`. The pin's two `powi` tests pin
+  `__powidf2`'s bits; `fmath::powi` rounds once instead, so they do not port.
+- sampled: none. retries: none (Ziv's accurate phase is `fmath`'s own design). slow-downs: none, no
+  kernel call changed.

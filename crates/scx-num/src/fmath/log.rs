@@ -1,5 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! `ln`, `log2` and `log10`, and the double-double logarithm `powf` builds on.
+//! `ln`, `log2`, `log10`, `log` to any base and `ln(1 + x)`, and the double-double logarithms
+//! `powf` and the inverse hyperbolic functions build on.
 //!
 //! Reduction: `x = 2^e m`, with `m` in `[1, 2)` folded to `m/2` above `1 + 53/128` so
 //! that `m` lies in `[0.70, 1.42)`. The top 7 bits of the mantissa pick `c` near `1/m`
@@ -39,6 +40,13 @@ fn split(x: f64) -> (f64, (f64, f64)) {
     // r = m c - 1 exactly: m c lies within 1/128 of 1, so p - 1 is exact (Sterbenz).
     let (p, pe) = two_prod(m, c);
     let (rh, rl) = fast_two_sum(p - 1.0, pe);
+    (f64::from(e), near_one((nlc_hi, nlc_lo), rh, rl))
+}
+
+/// `start + ln(1 + rh + rl)` for `|rh| < 2^-7`, with [`split`]'s error (its `c = 1` when
+/// `start` is zero).
+#[inline]
+fn near_one((nlc_hi, nlc_lo): (f64, f64), rh: f64, rl: f64) -> (f64, f64) {
     // log1p(r) = r - r^2/2 + r^3 (1/3 - r/4 + ... + r^8/11), the polynomial by Estrin's
     // scheme (a shorter dependency chain than Horner's).
     let (s, se) = two_prod(rh, rh);
@@ -52,8 +60,7 @@ fn split(x: f64) -> (f64, (f64, f64)) {
     let tail = s * rh * poly;
     let (a, ae) = two_sum(nlc_hi, rh);
     let (b, be) = two_sum(a, -0.5 * s);
-    let lm = fast_two_sum(b, ae + be + nlc_lo + rl - 0.5 * s_lo + tail);
-    (f64::from(e), lm)
+    fast_two_sum(b, ae + be + nlc_lo + rl - 0.5 * s_lo + tail)
 }
 
 /// The special values every logarithm shares: `Some` for NaN, negative, zero or infinite
@@ -153,4 +160,62 @@ pub(super) fn log10(x: f64) -> f64 {
     let (s, se) = two_sum(e * LOG10_2_HI42, h);
     let (s, se) = fast_two_sum(s, se + l + e * LOG10_2_LO42);
     round_log(s, se, e, LOG10_ABS, || accurate::log10(x))
+}
+
+/// Twice the relative error of [`ln_1p_dd`] (`2^-66.4`), rounded up.
+pub(super) const LN_1P_ERR: f64 = 2.710505431213761e-20; // 2^-65
+
+/// `ln(1 + th + tl)` as a double-double, for a double-double above -1 with `2^-54 <= |th|`
+/// (and `tl = 0` below zero). Relative error below `2^-66.4`.
+///
+/// Below `2^-7`, [`split`]'s series on `t` itself. Above, `1 + t = s + d` exactly but for
+/// `tl`, and `ln s + d/s`: `|d/s| <= 2^-52`, so its square is below `2^-105`, against a
+/// logarithm of at least `2^-7.01`, where [`ln_dd`]'s error is below `2^-66.4` of it.
+pub(super) fn ln_1p_dd(th: f64, tl: f64) -> (f64, f64) {
+    if th.abs() < 0.0078125 {
+        return near_one((0.0, 0.0), th, tl);
+    }
+    let (s, e) = two_sum(1.0, th);
+    let (h, l) = ln_dd(s);
+    fast_two_sum(h, l + (e + tl) / s)
+}
+
+/// `ln(2 a)` as a double-double for a finite positive `a` (`2 a` may overflow). Error as
+/// [`ln_dd`]'s.
+pub(super) fn ln_twice_dd(a: f64) -> (f64, f64) {
+    let (e, lm) = split(a);
+    ln_join(e + 1.0, lm)
+}
+
+/// `ln(1 + x)`.
+pub(super) fn ln_1p(x: f64) -> f64 {
+    // Below 2^-54, x - x^2/2 rounds to x.
+    if x.abs() < 5.551115123125783e-17 {
+        return x;
+    }
+    if x.is_nan() || x < -1.0 {
+        return f64::NAN;
+    }
+    if x == -1.0 {
+        return f64::NEG_INFINITY;
+    }
+    if x == f64::INFINITY {
+        return x;
+    }
+    let (h, l) = ln_1p_dd(x, 0.0);
+    dd::round_or(h, l, LN_1P_ERR, || accurate::ln_1p(x))
+}
+
+/// `ln(x) / ln(base)`, rounded once.
+pub(super) fn log(x: f64, base: f64) -> f64 {
+    /// Twice the quotient's relative error: `2^-66.4` for each logarithm, `2^-65.4` for both.
+    const ERR: f64 = 5.421010862427522e-20; // 2^-64
+    let ordinary = |v: f64| special(v).is_none() && v != 1.0;
+    if !(ordinary(x) && ordinary(base)) {
+        // A logarithm that is zero, infinite or NaN: IEEE 754's quotient.
+        let q = ln(x) / ln(base);
+        return if q.is_nan() { f64::NAN } else { q };
+    }
+    let (h, l) = dd::div(ln_dd(x), ln_dd(base));
+    dd::round_or(h, l, ERR, || accurate::log(x, base))
 }
