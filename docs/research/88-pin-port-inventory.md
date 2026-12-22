@@ -147445,6 +147445,8 @@ The counts are those of area-seam-lens-7f, before the last two changes to what m
   witness, since a curve may come back to it, and each through the other's end is no order. Without one the faces are refused
   (`ExtendRefusal::Parts`), as is a face that adds a geodesic piece of its own instead of lengthening the seam: that the two
   continue one curve is not shown there.
+  A NURBS face carries the seam on its own iso curve, in that curve's parameter: the old corner is then its foot there, and the curve up
+  to it must be as long as the old seam to the tolerance (`length_bracket`), else `ExtendRefusal::Parts`.
 - The longer face is checked against the others once built (`crosses_nothing_now`), as a side running on free is. A meeting
   edge of two sewn faces counts as sewn where it is proved within the zone of a shared edge all along (`each_other::along_one_of`), a curved one
   too; the pin takes every curved one for a crossing, which refused a step on a curved crease. `extend_each_other` reads it the same. The
