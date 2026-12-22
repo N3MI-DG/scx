@@ -860,3 +860,54 @@ fn a_blend_ends_on_a_leaning_foot_that_gets_no_column() {
         }
     }
 }
+
+/// Rows `PF6714` and `PF6516`: as above with A's front leaning, `m` back for each 1 up, so A gets the
+/// column of a leaning wall. Its box too leaves B standing: the blend ends on B. Stopped on A it
+/// takes the chamfer's section less, over A's 10, the part of it past A's plane carried down,
+/// `t^2 / (2 (1 - m))` with `t = d - 1.5`.
+#[test]
+fn a_blend_beside_a_leaning_wall_ends_on_the_wall_its_edge_ends_on() {
+    let base = union(
+        &block([0.0; 3], [40.0, 30.0, 10.0]),
+        &block([20.0, 0.0, 10.0], [20.0, 10.0, 4.0]),
+    );
+    let f = frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let mut wrong = Vec::new();
+    for m in [0.25, -0.25] {
+        for back in [10.0, 30.0] {
+            let side = polygon(&[
+                [1.5, 10.0],
+                [back, 10.0],
+                [back, 14.0],
+                [1.5 + 4.0 * m, 14.0],
+            ]);
+            let b = union(&base, &extrude_in(&f, side, vec![], 5.0, 15.0));
+            let e = edge_at(&b, [16.0, 0.0, 10.0]);
+            for d in [2.0_f64, 3.0] {
+                let t = d - 1.5;
+                let whole = 10.0 * d * d;
+                for (how, got, want) in [
+                    ("under", chamfer_cut_under(&b, &[e], d), whole),
+                    (
+                        "stop",
+                        chamfer(&b, &[e], d),
+                        whole - 5.0 * t * t / (1.0 - m),
+                    ),
+                ] {
+                    let what = format!("{how} {d}, leaning {m}, A to {back}");
+                    match got {
+                        Err(why) => wrong.push(format!("{what}: {why:?}")),
+                        Ok(got) => {
+                            sound(&what, &got);
+                            let takes = vol(&b) - vol(&got);
+                            if (takes - want).abs() >= 1e-7 {
+                                wrong.push(format!("{what}: {takes} against {want}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
