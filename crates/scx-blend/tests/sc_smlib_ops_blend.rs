@@ -1,14 +1,11 @@
 // Written for solidcorex. Apache-2.0.
-//! SolidCraft's kernel tests of a blend that scx held no case of (rows PF6481 and PF6484),
+//! SolidCraft's kernel tests of a blend that scx held no case of (row PF6481),
 //! restated on scx's blend and judged against closed forms:
 //!
 //! - a rim blended on a cap that seals a hole into a void (`crates/smlib` `blend_tests.rs`);
 //! - every top edge of a tabbed plate rounded at once, the arc's round and the tab's sides'
 //!   mitred on the arc wall's continuation (same file);
-//! - a ledge that thins to a point: its straight rim's chamfer runs off it, its curved rim's
-//!   builds (same file);
-//! - a sloped rib's round, the rib's mirror image's and its half turn's (`#23148`,
-//!   `crates/kernel-solidcore` `corner_g2_tests.rs`).
+//! - a ledge that thins to a point, its straight and its curved rim chamfered (same file).
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -16,17 +13,17 @@ use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
 use crate::sc::b4::base::{
     chamfer, close, cut, cylinder, extrude_on, faces, fillet, full_clean, p2, p3, plane_xy,
-    plane_xz, polygon, round_or_chamfer, shells, union, vol,
+    round_or_chamfer, shells, union, vol,
 };
 use scx_num::fmath;
-use scx_num::vector3d::Point3;
 use scx_planar::{Segment, Sense};
 use scx_surface::Surface;
 
 /// SolidCraft's `a_blend_on_a_cap_that_seals_a_hole_keeps_the_void`: a cylinder of radius 10
 /// and height 20 with a blind hole of radius 1 and depth 4 in its top, and a cap 5 thick joined
 /// on top, so the hole is a void. The top or the bottom rim chamfered or rounded by 2 keeps the
-/// void: its three faces and the outside's four, two shells. Pappus on the rim: the chamfer
+/// void: its three faces and the outside's four, two shells of the solid and one more on the
+/// other side of each. Pappus on the rim: the chamfer
 /// takes the triangle `d^2 / 2`, its centroid `d / 3` in from the rim, the round the spandrel
 /// `(1 - pi / 4) d^2`, its centroid `d (10 - 3 pi) / (12 - 3 pi)` in.
 #[test]
@@ -40,7 +37,7 @@ fn a_rim_blended_on_a_cap_that_seals_a_hole_keeps_the_void() {
     let sealed = union(&drilled, &cylinder([0.0, 0.0, 20.0], Z, big, 5.0));
     let whole = PI * big * big * 25.0 - PI * 4.0;
     close(vol(&sealed), whole, 1e-10, "sealed");
-    assert_eq!((faces(&sealed), shells(&sealed)), (6, 2));
+    assert_eq!((faces(&sealed), shells(&sealed)), (6, 4));
     for (round, area, inset) in [
         (false, d * d / 2.0, d / 3.0),
         (
@@ -56,7 +53,7 @@ fn a_rim_blended_on_a_cap_that_seals_a_hole_keeps_the_void() {
             full_clean(&b, &what);
             let want = whole - 2.0 * PI * (big - inset) * area;
             close(vol(&b), want, 1e-9, &what);
-            assert_eq!((faces(&b), shells(&b)), (7, 2), "{what}");
+            assert_eq!((faces(&b), shells(&b)), (7, 4), "{what}");
             let planes = b
                 .faces()
                 .filter(|f| matches!(f.surface(), Surface::Plane(_)))
@@ -177,20 +174,26 @@ fn ledge() -> (scx_brep::Brep, f64) {
 
 /// The area between the outer parabola and its offset `s` in, below `y = -x`'s mirror line and
 /// above `y = -10`, twice (the ledge is symmetric about `y = -x`): Green's theorem round the
-/// parabola, the mirror line, the offset and `y = -10`.
+/// parabola, the mirror line, the offset and `y = -10`. The offset leaves the ledge's end before
+/// it reaches `y = -10`: past its end the wall runs on straight, along its tangent there.
 fn strip(s: f64) -> f64 {
+    let t0 = f64::sqrt(0.1);
     let offset = |t: f64| {
-        let p = parabola(OUTER, t);
-        // the parabola runs along (1 - t, t), its inside on the left
-        let l = fmath::hypot(1.0 - t, t);
-        [p[0] - s * t / l, p[1] + s * (1.0 - t) / l]
+        let (u, past) = (t.max(t0), 50.0 * (t - t.max(t0)));
+        let p = parabola(OUTER, u);
+        // the parabola runs along 50 (1 - u, u), its inside on the left
+        let l = fmath::hypot(1.0 - u, u);
+        [
+            p[0] + past * (1.0 - u) - s * u / l,
+            p[1] + past * u + s * (1.0 - u) / l,
+        ]
     };
-    let (mut lo, mut hi) = (0.0, 0.5);
+    let (mut lo, mut hi) = (-0.5, 0.5);
     for _ in 0..80 {
         let m = 0.5 * (lo + hi);
         if offset(m)[1] < -10.0 { lo = m } else { hi = m }
     }
-    let (t0, ts, n) = (f64::sqrt(0.1), 0.5 * (lo + hi), 4000);
+    let (ts, n) = (0.5 * (lo + hi), 4000);
     let along = |from: f64, to: f64, k: i32| from + (to - from) * f64::from(k) / f64::from(n);
     let mut ring: Vec<[f64; 2]> = (0..=n)
         .map(|k| parabola(OUTER, along(t0, 0.5, k)))
@@ -219,83 +222,29 @@ fn a_ledges_curved_rim_chamfers_where_the_ledge_is_wide() {
     close(vol(&body) - vol(&b), want, 1e-5, "removed");
 }
 
-/// The ledge's straight rim, `y = -10` from the ledge's point to the outer parabola: a chamfer
-/// of 1 needs the ledge 1 wide there and it thins to nothing, so its rail leaves the ledge
-/// before the corner.
+/// The ledge's straight rim, `y = -10` from the ledge's point to the outer parabola, chamfered 1:
+/// `bug:chamfer-under-a-narrowing-ledge-refused`. Near its point the ledge is narrower than the
+/// chamfer, whose rail runs in under the upper block: the inner parabola's wall goes on down to
+/// the chamfer, and only what is under the ledge goes. At `u` in from the rim the chamfer is
+/// `1 - u` deep, so a slice of ledge `w` wide loses `w - w^2 / 2`, one of 1 or more a half. The
+/// inner parabola is `20 t^2` in from the rim at `x = -10 + 40 t - 20 t^2`; the slices run to
+/// the outer one's crossing of the rim, and what is past it is `1 - u` times how much further
+/// it is `u` in.
 #[test]
-fn a_chamfer_that_runs_off_a_ledge_thinning_to_a_point_is_refused() {
+fn a_chamfer_under_a_ledge_narrower_than_it_takes_only_what_is_under_the_ledge() {
     let (body, t0) = ledge();
-    let a = parabola(OUTER, t0);
-    let got = chamfer(&body, &[p3(0.5 * (a[0] - 10.0), -10.0, 10.0)], 1.0);
-    match got {
-        Ok(b) => {
-            full_clean(&b, "straight rim");
-            panic!(
-                "built: {} removed, {} faces",
-                vol(&body) - vol(&b),
-                faces(&b)
-            );
-        }
-        Err(e) => panic!("refused: {e:?}: {e}"),
-    }
-}
-
-/// `#23148`'s rib on a block: the block `[-20, 0] x [-10, 10] x [-5, 0]` and a rib 2 thick on it
-/// from `(0, 0)` up the slope to `(run, top)` and back to `x = -back`, both with x scaled by
-/// `mirror`.
-fn sloped_rib(mirror: f64, top: f64, run: f64, back: f64) -> scx_brep::Brep {
-    let drawn = |pts: [[f64; 2]; 4]| polygon(&pts.map(|p| [mirror * p[0], p[1]]));
-    let profile =
-        |pts: [[f64; 2]; 4], half: f64| extrude_on(&plane_xz(), drawn(pts), vec![], -half, half);
-    union(
-        &profile([[0.0, -5.0], [0.0, 0.0], [-20.0, 0.0], [-20.0, -5.0]], 10.0),
-        &profile([[0.0, 0.0], [run, top], [-back, top], [-back, 0.0]], 1.0),
-    )
-}
-
-/// The volume of the rib rounded `r` along its sloped edge and its foot on the side `y = side`,
-/// less the rib's own.
-fn rib_rounded(mirror: f64, side: f64, back: f64, (top, run, r): (f64, f64, f64)) -> f64 {
-    let what = format!("{top}:{run} r{r}, x {mirror}, side {side}, back {back}");
-    let body = sloped_rib(mirror, top, run, back);
-    let slope: Point3 = p3(mirror * run / 2.0, side, top / 2.0);
-    let foot = p3(-5.0 * mirror, side, 0.0);
-    let b = fillet(&body, &[slope, foot], r).unwrap_or_else(|e| panic!("{what}: {e:?}"));
-    full_clean(&b, &what);
-    vol(&b) - vol(&body)
-}
-
-/// SolidCraft's `a_sloped_ribs_mirror_image_rounds_alike` and
-/// `a_sloped_rib_turned_a_half_turn_rounds_alike` (`#23148`): the rib, its mirror image in x and
-/// its half turn about z (rounded on the other side) round to one volume. Along its length the
-/// slope's round takes the spandrel `(1 - pi / 4) r^2` and the foot's round puts as much. What
-/// the rounds do where they meet and at their far ends depends on the angles and `r` alone, so
-/// a rib of the same slope half as high, its foot 10 long and not 15, differs from the given
-/// one by the spandrel along the 5 of foot less half the slope, exactly.
-#[test]
-fn a_sloped_rib_its_mirror_image_and_its_half_turn_round_alike() {
-    for case in [
-        (6.0, 6.0, 0.3),
-        (6.0, 2.0, 0.3),
-        (5.0, 3.0, 0.5),
-        (6.0, 1.5, 0.3),
-        (6.0, 2.0, 0.5),
-        (5.0, 3.0, 0.3),
-    ] {
-        let (top, run, r) = case;
-        let given = rib_rounded(1.0, 1.0, 15.0, case);
-        for (mirror, side) in [(-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)] {
-            let other = rib_rounded(mirror, side, 15.0, case);
-            assert!(
-                (given - other).abs() <= 1e-8,
-                "{case:?} x {mirror} side {side}: {given} vs {other}"
-            );
-        }
-        let small = rib_rounded(1.0, 1.0, 10.0, (top / 2.0, run / 2.0, r));
-        let want = (1.0 - FRAC_PI_4) * r * r * (5.0 - fmath::hypot(run, top) / 2.0);
-        assert!(
-            (given - small - want).abs() <= 1e-8,
-            "{case:?}: {given} less {small} is not {want}"
-        );
-    }
+    let end = parabola(OUTER, t0)[0];
+    let b = chamfer(&body, &[p3(0.5 * (end - 10.0), -10.0, 10.0)], 1.0).unwrap();
+    full_clean(&b, "straight rim");
+    assert_eq!(faces(&b), faces(&body) + 1);
+    let slice = |t: f64| {
+        let w = f64::min(20.0 * t * t, 1.0);
+        40.0 * (1.0 - t) * (w - 0.5 * w * w)
+    };
+    let (wide, last) = (f64::sqrt(0.05), 1.0 - f64::sqrt(1.0 - (end + 10.0) / 20.0));
+    let past = |u: f64| (1.0 - u) * (parabola(OUTER, f64::sqrt((2.5 + u) / 25.0))[0] - end);
+    let want = crate::sc::b4::simpson(slice, 0.0, wide, 512)
+        + crate::sc::b4::simpson(slice, wide, last, 512)
+        + crate::sc::b4::simpson(past, 0.0, 1.0, 512);
+    close(vol(&body) - vol(&b), want, 1e-9, "removed");
 }

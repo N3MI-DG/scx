@@ -14,6 +14,7 @@
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
 use scx_brep::Brep;
+use scx_local::{LocalError, LocalRefusal, ReplaceRefusal};
 use scx_num::fmath;
 use scx_num::vector3d::UnitVec3;
 use scx_offset::{Join, OffsetError, draft_faces, offset_faces};
@@ -243,7 +244,9 @@ fn the_top_beside_a_round_along_a_spline_outline_moves_with_its_round() {
 
 /// SolidCraft's `a_draft_past_the_neighbours_meeting_is_refused_as_an_edge_that_vanishes`
 /// (#13989): the tip cut off a triangular prism 2 short of where its sides meet, drafted 2
-/// degrees out about a plane 100 below, so the face moves `100 tan 2 = 3.49` out at its foot.
+/// degrees about a plane 100 below. Out, the face moves `100 tan 2 = 3.49` at its foot, past
+/// where its neighbours meet, and has nothing left: refused. In, it is `(100 + z) tan 2` lower
+/// at z, where the prism is `20 - y` wide.
 #[test]
 fn a_draft_past_where_the_neighbours_meet_is_refused() {
     let prism = extrude_xy(
@@ -253,14 +256,31 @@ fn a_draft_past_where_the_neighbours_meet_is_refused() {
     );
     let tip = [face_at(&prism, [10.0, 18.0, 5.0])];
     let low = at([0.0, 0.0, -100.0]);
-    let mut out = Vec::new();
-    for angle in [-2f64, 2.0] {
-        let angle = angle.to_radians();
-        let got = with_cx(|cx| draft_faces(&prism, &tip, &Plane::new(low), UnitVec3::Z, angle, cx));
-        out.push(match got {
-            Ok(b) => format!("{angle}: {} {}", vol(&b.body), b.body.faces().count()),
-            Err(e) => format!("{angle}: {e:?}: {e}"),
-        });
-    }
-    panic!("LOOK {}", out.join("\nLOOK "));
+    let draft = |angle: f64| {
+        with_cx(|cx| draft_faces(&prism, &tip, &Plane::new(low), UnitVec3::Z, angle, cx))
+    };
+    let angle = 2f64.to_radians();
+    let out = draft(-angle).unwrap_err();
+    assert!(
+        matches!(
+            out,
+            OffsetError::Local(LocalError::Refused(LocalRefusal::Replace(
+                ReplaceRefusal::GapDoesNotClose { .. }
+            )))
+        ),
+        "{out:?}"
+    );
+    let b = draft(angle).unwrap().body;
+    sound("in", &b);
+    assert_eq!(b.faces().count(), 6);
+    let want = simpson(
+        |z| {
+            let y = 18.0 - (100.0 + z) * fmath::tan(angle);
+            20.0 * y - 0.5 * y * y
+        },
+        0.0,
+        10.0,
+        2,
+    );
+    assert!(rel(vol(&b), want) < 1e-10, "{} vs {want}", vol(&b));
 }

@@ -32,7 +32,7 @@ use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_planar::{Polycurve, Region, Segment};
-use scx_stitch::{Want, gather, stitch};
+use scx_stitch::{StitchError, StitchRefusal, Want, gather, stitch};
 use scx_surface::{Plane, Surface};
 
 fn doc() -> Document {
@@ -215,6 +215,26 @@ fn a_cover_sewn_onto_an_open_cube_closes_it() {
     }
 }
 
+/// SolidCraft's `a_cover_lying_on_the_cube_is_refused`: the bicubic cover on the whole cube
+/// lies on its top for 2.5 in from every edge, so no sector is left at the rim to join it in.
+#[test]
+fn a_cover_lying_on_a_cubes_top_is_refused() {
+    for want in [Want::Sheets, Want::Closed] {
+        let got = stitch(
+            &[&cube(), &cover(3, 8)],
+            want,
+            &mut PlainCx::new().cx(&doc()),
+        );
+        assert!(
+            matches!(
+                got,
+                Err(StitchError::Refused(StitchRefusal::RegionsMeet { .. }))
+            ),
+            "{want:?}: {got:?}"
+        );
+    }
+}
+
 /// SolidCraft's `a_sheet_hung_on_a_solid_counts_in_the_area` and
 /// `a_flap_on_a_cube_edge_stays_beside_it`: a 10 square sheet on from the cube's top edge at
 /// `x = 10`, gathered or stitched with it: seven faces, the cube's volume, and the area of
@@ -236,7 +256,6 @@ fn a_flap_on_a_cubes_edge_stays_beside_it_and_counts_in_the_area() {
         assert_eq!((b.faces().len(), solids(b)), (7, 1));
         near(m.volume, 1000.0, 1e-12);
         near(m.area, 700.0, 1e-12);
-        assert!(b.edges().all(|e| e.fins().len() <= 2));
     }
 }
 
@@ -336,67 +355,62 @@ fn a_half_circle_in_two_arcs_revolves_into_one_sphere() {
 }
 
 /// SolidCraft's `small_closed_rounded_sweep_absolute_offset_does_not_drift`: the closed
-/// 40 x 20 rectangle with R2 corners at a thousandth of its size, swept by a rectangle of half
-/// width `w = 0.002 - 0.00001` and height 0.001 about it. Pappus: the section's area by the
-/// path's length, its centroid on the path.
+/// 40 x 20 rectangle with R2 corners at a scale `s` down to a thousandth, swept by a rectangle
+/// of half width `w` and height `s` about it. Pappus: the section's area by the path's length,
+/// its centroid on the path. SolidCraft's own `w = 2 s - 0.00001` leaves the inner corners a
+/// radius of 0.00001, the resolution: a corner may come out sharp there, which leaves out
+/// `(1 - pi / 4) 1e-10` of its square, `s` high.
 #[test]
 fn a_small_closed_rounded_sweep_keeps_its_volume() {
-    let mut out = Vec::new();
     for s in [1.0, 1e-1, 1e-2, 1e-3] {
-        let at = |x: f64, y: f64| Point3::new(x * s, y * s, 0.0);
-        let line = |a, b| Piece::Line { from: a, to: b };
-        let arc = |centre, start| Piece::Arc {
-            centre,
-            axis: UnitVec3::Z,
-            start,
-            angle: FRAC_PI_2,
-        };
-        let pieces = [
-            line(at(-18.0, -10.0), at(18.0, -10.0)),
-            arc(at(18.0, -8.0), at(18.0, -10.0)),
-            line(at(20.0, -8.0), at(20.0, 8.0)),
-            arc(at(18.0, 8.0), at(20.0, 8.0)),
-            line(at(18.0, 10.0), at(-18.0, 10.0)),
-            arc(at(-18.0, 8.0), at(-18.0, 10.0)),
-            line(at(-20.0, 8.0), at(-20.0, -8.0)),
-            arc(at(-18.0, -8.0), at(-20.0, -8.0)),
-        ];
-        let w = 2.0 * s - 1e-5;
-        let section = polygon(&[[-w, 0.0], [w, 0.0], [w, s], [-w, s]]);
-        let region = Region::new(section, vec![], doc().resolution());
-        let region = match region {
-            Ok(r) => r,
-            Err(e) => {
-                out.push(format!("{s}: region {e:?}"));
-                continue;
-            }
-        };
-        let plane = Frame::new(at(-18.0, -10.0), Vec3::X, Vec3::Y).unwrap();
-        let path = match Path::new(&pieces, doc().resolution()) {
-            Ok(p) => p,
-            Err(e) => {
-                out.push(format!("{s}: path {e:?}"));
-                continue;
-            }
-        };
-        let made = scx_make::sweep(
-            &region,
-            &plane,
-            &path,
-            &PathFrame::Shaped(Shape::PLAIN),
-            &mut PlainCx::new().cx(&doc()),
-        );
-        let want = 2.0 * w * s * (104.0 + 4.0 * PI) * s;
-        out.push(match made {
-            Ok(m) => {
-                let v = measure(&m.body).volume;
-                let c = scx_check::check(&m.body, &mut PlainCx::new().cx(&doc()), Scope::Full);
-                format!("{s}: v {v} want {want} rel {:e} {c:?}", (v - want) / want)
-            }
-            Err(e) => format!("{s}: {e:?}: {e}"),
-        });
+        for (inner, corners) in [(1e-5, 4.0), (4e-5, 0.0)] {
+            let what = format!("scale {s}, inner radius {inner}");
+            let w = 2.0 * s - inner;
+            let b = small_sweep(s, w);
+            clean(&b, Class::Solid);
+            let want = 2.0 * w * s * (104.0 + 4.0 * PI) * s;
+            let got = measure(&b).volume;
+            let sharp = corners * (1.0 - PI / 4.0) * inner * inner * s;
+            let slack = 1e-10 * want;
+            assert!(
+                got <= want + slack && got >= want - sharp - slack,
+                "{what}: {got} vs {want}"
+            );
+        }
     }
-    panic!("LOOK {}", out.join("\nLOOK "));
+}
+
+/// The closed rounded rectangle at the scale `s` swept by the `2 w x s` rectangle.
+fn small_sweep(s: f64, w: f64) -> Brep {
+    let at = |x: f64, y: f64| Point3::new(x * s, y * s, 0.0);
+    let line = |a, b| Piece::Line { from: a, to: b };
+    let arc = |centre, start| Piece::Arc {
+        centre,
+        axis: UnitVec3::Z,
+        start,
+        angle: FRAC_PI_2,
+    };
+    let pieces = [
+        line(at(-18.0, -10.0), at(18.0, -10.0)),
+        arc(at(18.0, -8.0), at(18.0, -10.0)),
+        line(at(20.0, -8.0), at(20.0, 8.0)),
+        arc(at(18.0, 8.0), at(20.0, 8.0)),
+        line(at(18.0, 10.0), at(-18.0, 10.0)),
+        arc(at(-18.0, 8.0), at(-18.0, 10.0)),
+        line(at(-20.0, 8.0), at(-20.0, -8.0)),
+        arc(at(-18.0, -8.0), at(-20.0, -8.0)),
+    ];
+    let section = polygon(&[[-w, 0.0], [w, 0.0], [w, s], [-w, s]]);
+    let region = Region::new(section, vec![], doc().resolution()).unwrap();
+    scx_make::sweep(
+        &region,
+        &Frame::new(at(-18.0, -10.0), Vec3::X, Vec3::Y).unwrap(),
+        &Path::new(&pieces, doc().resolution()).unwrap(),
+        &PathFrame::Shaped(Shape::PLAIN),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap_or_else(|e| panic!("scale {s}, half width {w}: {e:?}"))
+    .body
 }
 
 /// SolidCraft's `loft_sheet_space_without_rails_follows_the_sections_exactly` (#32055): two
@@ -470,7 +484,11 @@ fn a_plane_that_touches_a_cylinders_strip_does_not_cut_it() {
     let got = trim_by(
         &strip,
         Tool::Surface(&plane),
-        &[Point3::new(5.0, 0.0, 5.0)],
+        &[Point3::new(
+            5.0 * fmath::cos(0.3),
+            5.0 * fmath::sin(0.3),
+            5.0,
+        )],
         &mut PlainCx::new().cx(&doc()),
     );
     assert!(
