@@ -3113,7 +3113,7 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 
 - Input: two flat walls on a common upright edge from z = 0 to 40, one with its top at 30 degrees to that edge, the other level at 40; both tops extended by 10 (`trim_extend::corner::corner_distances`, reached by SolidCraft's extension of a sheet of several faces).
 - Truth: 10 past the slanted top the edge is met 10 / sin 30 = 20 higher, 10 past the level one 10 higher. Both faces cannot move 10 and end at one corner.
-- solidcore (pin 6fc7c8262c, read in the source): the face that falls short moves on until it meets the other's corner, up to four times the distance: the level wall moves 20. Steeper, it is refused.
+- solidcore (pin 6fc7c8262c, run through solidcore-ops, fixes on: `extend_distances_at_corners`, each face extended alone, sewn): the level wall moves 20, one corner at 60, 7 edges. The face that falls short moves on until it meets the other's corner, up to four times the distance; steeper, it is refused (read in the source). With the same walls made as ruled patches, each its surface's whole box, it moves both 10 and leaves the step, 8 edges.
 - scx (PF6811, Brett's D108): each face moves 10, the edge is shared to 50 and the slanted wall's side stands free from 50 to 60. `Measure::AtMiddle` keeps the pin's rule for saved designs.
 - Row: PF6811. Evidence: scx-local `tests/extend_step.rs` `a_top_at_30_degrees_to_the_crease_steps_beside_a_level_one`.
 - Seen: pin 6fc7c8262c.
