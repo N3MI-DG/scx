@@ -18454,7 +18454,7 @@ The pin moves from SolidCraft 784a872481 to 54472e42f5, whose `solidcore/` is th
 
 **Pin defects.** #33693 takes the two distances of `intersect_two_planes` absolute, so docs/12 `antiparallel-planes-called-coincident` is fixed in the pin. Of the test's 3131 recorded inputs 25 changed, each from coincident to parallel, and all 25 now agree with scx; the 509 other inputs where the two differ gave the same pin answer as before. `pin_defects::gu_intersect_two_planes` now allows only those: input past `f64`'s range, and lines of planes nearly parallel. #34862 caps a round's end on a cone face that is part of a turn with the cone, so docs/12 `fillet-end-patches-over-a-split-cone` is fixed too: the lab's `tapered_stadium` with halved discs and Fillet1 has 11 faces on both kernels (the pin had 13).
 
-**Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 173 bodies changed (61 ported rows turn partial, 7 ported, 13 partial, 51 replaced, 24 not-needed and 3 duplicate rows noted), 226 rows added unmapped, 3 gone.
+**Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 173 bodies changed (62 ported rows turn partial, 7 ported, 13 partial, 52 replaced, 22 not-needed and 3 duplicate rows noted), 226 rows added unmapped, 3 gone.
 
 **Tests.** 205 `#[test]` functions under `solidcore/` (180 added, 22 changed, 3 removed) and 506 in SolidCraft outside it (353 app, 104 mixed, 49 kernel, by a word count; 323 of the app ones are still to be read, PF6433).
 
