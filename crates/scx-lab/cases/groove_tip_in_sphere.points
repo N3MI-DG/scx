@@ -1,5 +1,5 @@
 points 1
-pin 4ea5c83307
+pin 6fc7c8262c
 
 point groove_only
   note The V-groove in the sphere, no blend.
@@ -454,7 +454,7 @@ point cyl_below_sstar_nurbs
   param s 1.41
   param tilt 0.0
   param zA 6.15
-  pin {"area":5713.354611042204,"edges":27,"faces":12,"outcome":"valid","rank":4,"vertices":18,"volume":25096.80366891345}
+  pin {"area":5713.354611042205,"edges":27,"faces":12,"outcome":"valid","rank":4,"vertices":18,"volume":25096.803668913446}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
 
@@ -488,7 +488,7 @@ point cyl_above_sstar_nurbs
   param s 1.42
   param tilt 0.0
   param zA 6.15
-  pin {"area":5713.303479017168,"edges":27,"faces":12,"outcome":"valid","rank":4,"vertices":18,"volume":25096.556005109214}
+  pin {"area":5713.303479017167,"edges":27,"faces":12,"outcome":"valid","rank":4,"vertices":18,"volume":25096.55600510921}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
 
@@ -539,7 +539,7 @@ point cyl_wrap_prove
   param s 1.5
   param tilt 0.0
   param zA 6.15
-  pin {"area":5712.9511781248875,"edges":29,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":25094.60235941273}
+  pin {"area":5712.9511781248875,"edges":29,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":25094.602359412733}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
 
@@ -556,7 +556,7 @@ point cyl_wrap_prove_nurbs
   param s 1.5
   param tilt 0.0
   param zA 6.15
-  pin {"area":5712.951359511785,"edges":27,"faces":12,"outcome":"valid","rank":4,"vertices":18,"volume":25094.602359412933}
+  pin {"area":5712.951359511785,"edges":27,"faces":12,"outcome":"valid","rank":4,"vertices":18,"volume":25094.602359412936}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
 
@@ -694,7 +694,7 @@ point torus_tilt_between_nurbs
   param s 1.412966
   param tilt 15.0
   param zA 6.15
-  pin {"area":13879.063642732395,"edges":38,"faces":10,"outcome":"valid","rank":4,"vertices":29,"volume":69051.49450369211}
+  pin {"area":13879.063642732395,"edges":38,"faces":10,"outcome":"valid","rank":4,"vertices":29,"volume":69051.49450369213}
   expect known
   scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":5,"outcome":"blend_corner_solve","rank":0,"volume":null}
 
@@ -998,7 +998,7 @@ point cyl_tilt_chamfer_nurbs
   param s 1.5
   param tilt 20.0
   param zA 6.0
-  pin {"area":5721.7563362849205,"edges":24,"faces":11,"outcome":"valid","rank":4,"vertices":16,"volume":25092.37071979899}
+  pin {"area":5721.7563362849205,"edges":24,"faces":11,"outcome":"valid","rank":4,"vertices":16,"volume":25092.370719798993}
   expect known
   scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":5,"outcome":"blend_corner_solve","rank":0,"volume":null}
   twin pin PF6375 verdict right=undecided
