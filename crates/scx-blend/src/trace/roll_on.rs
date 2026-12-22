@@ -1163,6 +1163,7 @@ fn march_piece(
         own.section(),
     )
     .map_err(|cause| TraceError::Blend { cause })?;
+    super::chord_clear(&blend, faces, &spans, rails, &tracer, budget)?;
     let exact = blend.exact();
     Ok(Some(Marched {
         run: Run {

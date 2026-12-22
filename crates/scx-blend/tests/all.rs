@@ -298,6 +298,7 @@ mod ridge_mitre_check;
 mod rim_blend_by_a_wall;
 mod rim_blend_tangent_wall;
 mod rim_chamfer_apex;
+mod rim_curved_away;
 mod rim_full_width;
 mod rim_near_axis;
 mod rim_onto_spline_round;
