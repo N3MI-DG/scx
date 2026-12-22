@@ -72,8 +72,9 @@ use scx_num::interval::Ivl;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::NurbsSurface;
 use scx_surface::patch::Jet1;
-use scx_surface::{AlongKept, Surface};
+use scx_surface::{AlongKept, Surface, net_normal};
 
 /// The most cells one pair is cut into: past it the pair is not decided here and is asked
 /// as before. A choice of method (the cells are a proof search; a cell left is never
@@ -101,20 +102,85 @@ struct Crease<'a> {
     nodes: Vec<(f64, Point2)>,
 }
 
-/// The wall must be the net itself at the same parameters. A fitted
-/// net, even one with a small gap bound, cannot certify the climb of
-/// the surface it approximates.
-fn plane_and_wall([a, b]: [Face<'_>; 2]) -> Option<(Face<'_>, Face<'_>)> {
-    let wall = |s: &Surface| match s {
-        Surface::Nurbs(_) => true,
-        Surface::Procedural(p) => p.exact_net().is_some(),
-        _ => false,
-    };
-    match (a.surface(), b.surface()) {
-        (Surface::Plane(_), s) if wall(s) => Some((a, b)),
-        (s, Surface::Plane(_)) if wall(s) => Some((b, a)),
+/// The net `s` is exactly, at the same parameters: a NURBS surface's own, or a blend's. A fitted
+/// net, even one with a small gap bound, cannot certify the climb of the surface it
+/// approximates.
+fn net_of(s: &Surface) -> Option<&NurbsSurface<3>> {
+    match s {
+        Surface::Nurbs(n) => Some(n),
+        Surface::Procedural(p) => p.exact_net(),
         _ => None,
     }
+}
+
+/// The flat face of `faces`, the other, a net, and the direction `n` the heights are read
+/// along: a plane's normal as stored; with no plane, the first net that is flat
+/// ([`net_level`]) and its normal.
+fn plane_and_wall<'a>([a, b]: [Face<'a>; 2], allowed: f64) -> Option<(Face<'a>, Face<'a>, Vec3)> {
+    match (a.surface(), b.surface()) {
+        (Surface::Plane(p), s) => net_of(s).map(|_| (a, b, p.frame().z().as_vec())),
+        (s, Surface::Plane(p)) => net_of(s).map(|_| (b, a, p.frame().z().as_vec())),
+        (sa, sb) => {
+            let (na, nb) = (net_of(sa)?, net_of(sb)?);
+            net_level(na, allowed)
+                .map(|n| (a, b, n))
+                .or_else(|| net_level(nb, allowed).map(|n| (b, a, n)))
+        }
+    }
+}
+
+/// The normal of the plane through `net`'s corners where every control point's height over it
+/// is within `allowed` of the first's. Sizing only, a choice of whether the proof is tried: it
+/// reads a net's points up to the first too far off, so a curved net costs a few products. The
+/// proof reads the heights again, as intervals ([`net_heights`]).
+fn net_level(net: &NurbsSurface<3>, allowed: f64) -> Option<Vec3> {
+    let n = net_normal(net)?;
+    let base = Point3::from(*net.points().get(0, 0)?);
+    net.points()
+        .points()
+        .iter()
+        .all(|&p| n.dot(Point3::from(p) - base).abs() <= allowed)
+        .then_some(n)
+}
+
+/// An enclosure of `n . S` over `over` for the net `net` of `surface` ("Heights"): the hull of
+/// its control points' heights, which holds every point over its domain (positive weights),
+/// and, where a pcurve's enclosure runs out of the domain, as far again as the height changes
+/// over that step. Read from the points and not as [`Surface::along`], whose partials are
+/// enclosed coordinate by coordinate, so that a flat net whose partials turn within its plane
+/// (a trapezium) has a range as wide as the turn.
+fn net_heights(surface: &Surface, net: &NurbsSurface<3>, n: Vec3, over: Extent2d) -> Option<Ivl> {
+    if net
+        .weights()
+        .is_some_and(|w| w.points().iter().any(|&w| w.is_nan() || w <= 0.0))
+    {
+        return None;
+    }
+    let r = net
+        .points()
+        .points()
+        .iter()
+        .map(|p| {
+            Ivl::from(n.x) * Ivl::from(p[0])
+                + Ivl::from(n.y) * Ivl::from(p[1])
+                + Ivl::from(n.z) * Ivl::from(p[2])
+        })
+        .reduce(Ivl::hull)?;
+    let domain = net.domain();
+    let past = |lo: f64, hi: f64, d0: f64, d1: f64| {
+        let step = (Ivl::from(d0) - Ivl::from(lo))
+            .hi
+            .max((Ivl::from(hi) - Ivl::from(d1)).hi)
+            .max(0.0);
+        Ivl::new(-step, step)
+    };
+    let u = past(over.x_min(), over.x_max(), domain.x_min(), domain.x_max());
+    let v = past(over.y_min(), over.y_max(), domain.y_min(), domain.y_max());
+    if u.hi <= 0.0 && v.hi <= 0.0 {
+        return Some(r);
+    }
+    let along = surface.along(n, over)?;
+    Some(r + u * along.du + v * along.dv)
 }
 
 /// Whether `faces` are a plane and a NURBS face one of whose shared edges' pcurves on the
@@ -129,7 +195,7 @@ pub(in crate::cross) fn across_the_box(
     shared: &[EdgeId],
     allowed: f64,
 ) -> bool {
-    let Some((_, face)) = plane_and_wall(faces) else {
+    let Some((_, face, _)) = plane_and_wall(faces, allowed) else {
         return false;
     };
     let Some(bx) = face.uv_box() else {
@@ -177,17 +243,13 @@ pub(in crate::cross) fn plane_crease_clean<'a>(
     if shared.is_empty() || allowed.is_nan() || allowed <= 0.0 {
         return false;
     }
-    let Some((plane_face, face)) = plane_and_wall(faces) else {
-        return false;
-    };
-    let Surface::Plane(plane) = plane_face.surface() else {
+    let Some((plane_face, face, n)) = plane_and_wall(faces, allowed) else {
         return false;
     };
     let surface = face.surface();
     let (Some(uv), Some(plane_box)) = (face.uv_box(), plane_face.uv_box()) else {
         return false;
     };
-    let n = plane.frame().z().as_vec();
     let n_len = {
         let [x, y, z] = [n.x, n.y, n.z].map(Ivl::from);
         (x * x + y * y + z * z).sqrt().hi
@@ -210,7 +272,12 @@ pub(in crate::cross) fn plane_crease_clean<'a>(
         };
         over = over.union(qb);
     }
-    let Some(r) = plane_face.surface().along(n, over).map(|x| x.range) else {
+    let flat = plane_face.surface();
+    let heights = match net_of(flat) {
+        Some(net) => net_heights(flat, net, n, over),
+        None => flat.along(n, over).map(|x| x.range),
+    };
+    let Some(r) = heights else {
         return false;
     };
     if !r.is_finite() {

@@ -133,6 +133,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{About, Boundary, NurbsSurface, ParamAxis};
 
+pub use flat::net_normal;
+
 use crate::error::SurfaceError;
 use crate::hull::Hulls;
 use crate::intersect::{Contact, CurveSurfaceHit};
