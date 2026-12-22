@@ -174,7 +174,8 @@ fn rounds_joined_across_a_side_edge_off_the_section_share_one_section() {
     }
 }
 
-/// The top sloping the other way: the side edge leans toward the second link, which owns the section.
+/// The top sloping the other way: the side edge leans toward the second link, which owns the
+/// section; and the walls turning the other way, either link owning it.
 #[test]
 fn rounds_joined_across_a_side_edge_leaning_to_the_second_link_share_its_section() {
     for (k, s, r) in [
@@ -182,6 +183,9 @@ fn rounds_joined_across_a_side_edge_leaning_to_the_second_link_share_its_section
         (0.005, -0.003, 0.2),
         (0.005, -0.01, 0.2),
         (0.001, -0.01, 0.3),
+        (-0.001, -0.01, 0.3),
+        (-0.005, -0.003, 0.2),
+        (-0.001, 0.01, 0.3),
     ] {
         let what = format!("k {k} s {s} r {r}");
         let (body, edges, along) = plate(k, s);
