@@ -551,21 +551,32 @@
 //! [`check`](crate::check) only). Two shells of one body meet only on topology they share: a
 //! point loop's vertex, a vertex of two regions (BO25). A pair of faces with no shell in common
 //! (neither side of one is a shell of the other) and no shared edge, which the crossing finds
-//! clean, is asked once more: every item the crossing scored, its contact curves (tangent
-//! curves, and a traced branch bound only to the surfaces) and its isolated points (tangent
-//! points, short crossings, touches) are scored by `t(p) = min(sd_a(p), sd_b(p), |p - v| - r_v)`
-//! over the vertices `v` the two faces share, `r_v` the vertex's reach (at least the zone)
-//! plus twice the allowance. A lower bound past `-allowed` is [`Finding::ShellsTouch`]: a point
-//! of the intersection within the allowance of both faces and held by no vertex, a void
-//! touching its solid's skin inside a face at a point or along a curve, or crossing it within
-//! coincidence. An upper bound within it is clean, a bracket that holds it is undecided
-//! ([`Undecided::ShellsTouch`]). The search is the crossing's, every score lifted by twice the
-//! allowance so that its threshold is the allowance; the edge distance and the short-cut in uv
-//! bound scores from above by zero at best and are not asked. A pair of faces of one shell is
-//! not asked. Separate shells without a shared vertex retain the complete rim in the
-//! general intersector, unless their cells prove the two faces apart (module `parted`; not
-//! asked where both faces fill the uv boxes the intersector is asked over). At a
-//! shared vertex the corner strips still bound the pinch
+//! clean, is asked once more, in one of two ways, chosen from whether they share a vertex.
+//!
+//! *No shared vertex* (row `PF6524`): the faces touch exactly where the least distance between
+//! them, each closed and trimmed, is within the pair's allowance: `scx_bodyq::faces_contact`,
+//! certified both ways. Its lower bounds hold every point of both faces (interiors, edges,
+//! hole rims, vertices, poles and apexes), its upper bound is a point of each face, so a point
+//! within the allowance of both faces and on neither, which can stand between faces nearly
+//! twice the allowance apart, is no touch, and a touch at a positive gap is found where the
+//! surfaces do not meet. The allowance carries both faces' accuracies once. A bracket closed
+//! to [`NEAR`]` allowed` still holding the allowance is undecided.
+//!
+//! *A shared vertex*: every item the crossing scored, its contact curves (tangent curves, and
+//! a traced branch bound only to the surfaces) and its isolated points (tangent points, short
+//! crossings, touches) are scored by `t(p) = min(sd_a(p), sd_b(p), |p - v| - r_v)` over the
+//! vertices `v` the two faces share, `r_v` the vertex's reach (at least the zone) plus twice
+//! the allowance. A lower bound past `-allowed` is [`Finding::ShellsTouch`]: a point of the
+//! intersection within the allowance of both faces and held by no vertex. An upper bound
+//! within it is clean, a bracket that holds it is undecided ([`Undecided::ShellsTouch`]). The
+//! search is the crossing's, every score lifted by twice the allowance so that its threshold
+//! is the allowance; the edge distance and the short-cut in uv bound scores from above by zero
+//! at best and are not asked.
+//!
+//! A pair of faces of one shell is not asked. Separate shells without a shared vertex retain
+//! the complete rim in the general intersector, unless their cells prove the two faces apart
+//! (module `parted`; not asked where both faces fill the uv boxes the intersector is asked
+//! over), further than any touch. At a shared vertex the corner strips still bound the pinch
 //! (row PF2470) and the remaining intersection is scored against the vertex reach.
 //!
 //! **Budget** (74 R6): each pair in order gets an equal share of what is left; each piece
@@ -582,7 +593,7 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use scx_bodyq::{BodyqError, FaceUv, face_uv};
+use scx_bodyq::{BodyqError, ContactError, FaceUv, face_uv, faces_contact};
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, UseGeom, UvSide, VertexId};
 use scx_curve::circle_gap::{arc_apart, arc_gap, circle_on_arc};
 use scx_curve::{Curve, Curve2, CurveError, Inversion};
@@ -1880,9 +1891,16 @@ fn pair<'n, 'b: 'n>(
     // within the allowance of that face's boundary, so no crossing.
     let accs_mm = accs.map(|acc| acc.length().mm());
     let faces = [a, b];
+    let check_contact = touch && shared.is_empty() && apart_shells(a, b);
+    // Faces of shells apart that share no vertex: whether they touch is their distance
+    // (module doc, shells touching).
+    let by_distance = check_contact && corners_of().is_empty();
     match ruling::scan(budget, stop, |share| {
         ruling::near_trim(a, b, &shared, allowed, share, stop)
     }) {
+        Ok(true) if by_distance => {
+            return near_touch(body, [a, b], (allowed, size), budget, stop, out);
+        }
         Ok(true) => return Ok(()),
         Ok(false) => {}
         Err(reason) => return halt(reason, open, out),
@@ -1908,7 +1926,6 @@ fn pair<'n, 'b: 'n>(
     let [(side_a, side_pad_a), (side_b, side_pad_b)] = [read_as_net(a, b), read_as_net(b, a)];
     // A crossing confined to a rim can still be contact between
     // separate shells. Leave those pairs to the touch classifier.
-    let check_contact = touch && shared.is_empty() && apart_shells(a, b);
     if !check_contact
         && side::meets_near_sides_only(
             &side_a,
@@ -2661,9 +2678,9 @@ fn pair<'n, 'b: 'n>(
             CurveBound::ToSurfaces(_) => None,
         })
         .collect();
-    // Faces of shells that share neither and meet on no edge: their contacts too (module doc,
-    // shells touching).
-    let touch = check_contact.then(|| {
+    // Faces of shells that share neither and meet at a vertex, on no edge: their contacts too
+    // (module doc, shells touching).
+    let touch = (check_contact && !by_distance).then(|| {
         let mut t = Touch {
             curves: Vec::new(),
             points: Vec::new(),
@@ -2933,6 +2950,9 @@ fn pair<'n, 'b: 'n>(
             return Ok(());
         }
     }
+    if by_distance {
+        return near_touch(body, [a, b], (allowed, size), budget, stop, out);
+    }
     let Some(touch) = touch else {
         return Ok(());
     };
@@ -2968,6 +2988,51 @@ fn pair<'n, 'b: 'n>(
             allowed,
             why,
         }),
+    }
+    Ok(())
+}
+
+/// Whether two faces of shells apart that share no vertex, and do not cross, touch: whether
+/// their least distance, as closed trimmed faces, is within `allowed` (module doc, shells
+/// touching). The witness is the pair's point on the first face.
+// perf: one certified distance search ([`faces_contact`]) on each such pair whose boxes meet,
+// in place of the scores of the pair's intersection.
+fn near_touch(
+    body: &Brep,
+    [a, b]: [Face<'_>; 2],
+    (allowed, size): (f64, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+    out: &mut Found,
+) -> Result<(), CheckError> {
+    // The body's largest coordinate, whose rounding floors the bracket's width.
+    let aim = Aim::near_at(allowed, size);
+    let (ia, ib, reach) = (a.id(), b.id(), Length::from_mm(allowed));
+    let open = |why| Undecided::ShellsTouch {
+        a: ia,
+        b: ib,
+        allowed: reach,
+        why,
+    };
+    let (near, why) = match faces_contact(body, &[ia], body, &[ib], aim, budget, stop) {
+        Ok(near) => (near, Why::AtAllowance),
+        Err(ContactError::Short { reached, why }) => match why {
+            Short::Stopped => return Err(CheckError::Cancelled),
+            Short::Exhausted(_) => (reached, Why::Exhausted),
+            Short::Precision => (reached, Why::Precision),
+            _ => (reached, Why::Enclosure),
+        },
+        Err(ContactError::Query(e)) => return halt(e.into(), open, out),
+    };
+    match (near.gap.exceeds(allowed), near.witness) {
+        (Some(true), _) => {}
+        (Some(false), Some(at)) => out.list.push(Finding::ShellsTouch {
+            a: ia,
+            b: ib,
+            witness: at.a.point,
+            allowed: reach,
+        }),
+        _ => out.undecided.push(open(why)),
     }
     Ok(())
 }
