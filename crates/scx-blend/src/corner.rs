@@ -4894,8 +4894,8 @@ fn within_domain(
     e: scx_num::extent2d::Extent2d,
     domain: &scx_num::domain::UvDomain,
 ) -> Option<scx_num::extent2d::Extent2d> {
-    let meet = |lo: f64, hi: f64, d: &scx_num::domain::ParamDomain| match d {
-        scx_num::domain::ParamDomain::Bounded(b) => (lo.max(b.min()), hi.min(b.max())),
+    let meet = |lo: f64, hi: f64, d: &ParamDomain| match d {
+        ParamDomain::Bounded(b) => (lo.max(b.min()), hi.min(b.max())),
         _ => (lo, hi),
     };
     let (u0, u1) = meet(e.x_min(), e.x_max(), &domain.u);

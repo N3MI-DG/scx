@@ -572,7 +572,7 @@ pub(crate) fn closed_hole(
                 body.face(f)
                     .is_some_and(|x| !matches!(x.surface(), Surface::Plane(_)))
             })
-            .ok_or(HoleError::NoLoop {
+            .ok_or_else(|| HoleError::NoLoop {
                 vertex: corner.vertex(),
             })?;
         return Err(HoleError::Spring {
