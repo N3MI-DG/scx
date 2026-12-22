@@ -182,7 +182,9 @@ pub(super) fn window_cuts(x: &Round, at: Point3, reach: f64) -> [Cut; 2] {
 }
 
 impl Part<'_> {
-    /// Bounds on the part's heights along the unit vector `n`.
+    /// Bounds on the part's heights along the unit vector `n`. A straight round's are its
+    /// section triangle's, which a wall's arc bulges past: [`all_clear`] compares none that is
+    /// walled.
     fn heights(&self, n: Vec3) -> Option<(f64, f64)> {
         let r = self.r;
         let Some(t) = r.turned else {
@@ -453,7 +455,8 @@ fn corners<'a>(regions: &[Taken<'a>], budget: &mut Budget) -> Result<Vec<Corner<
 
 /// Whether the regions and corner pieces of `rounds` between `ends` are proved apart but where
 /// they meet at a corner, the pairs of straight regions being [`all_apart`]'s. Closed form, no
-/// region made; every pair visited is charged and none is kept.
+/// region made; every pair visited is charged and none is kept. A straight round on a circular
+/// wall is proved apart from no other.
 ///
 /// A piece's own two rounds are not compared with it (it is their common part), nor a round one
 /// of them meets at its other end, which that end's cut parts from the piece where the piece
@@ -480,6 +483,12 @@ pub(super) fn all_clear(
             budget.charge(1)?;
             if a.r.turned.is_none() && b.r.turned.is_none() {
                 continue;
+            }
+            // a straight round's section bulges past its triangle along a wall's arc, and only
+            // the triangle is bounded ([`heights`]); a turned round's walls are read
+            // ([`section_reach`])
+            if [a, b].iter().any(|x| x.r.turned.is_none() && x.r.walled()) {
+                return Ok(Ok(false));
             }
             let clear = if meet(a, b) {
                 joined(a, b, (tol, gap))
@@ -583,7 +592,7 @@ mod tests {
     use scx_num::frame::Frame;
     use scx_num::units::Length;
 
-    use super::super::Crossing;
+    use super::super::{Crossing, Wall};
     use super::*;
 
     const TOL: f64 = 1e-6;
@@ -783,6 +792,84 @@ mod tests {
         assert!(is(90.0));
         assert!(is(270.0));
         assert!(!is(340.0));
+    }
+
+    /// A straight round along z between the plane `x = 0` and a wall of radius 1 about
+    /// `(0, 1)`, and a small arc about z in the wall's bulge: past the chord from the edge to
+    /// the wall's foot, so past the section's triangle, but inside the wall's circle. Taken for
+    /// its triangle the straight round would be clear of the arc; it is not, in either order.
+    /// A turned round's own wall is read, and stays eligible.
+    #[test]
+    fn a_turned_region_in_a_straight_rounds_wall_bulge_is_not_clear() {
+        let body = names();
+        let root = 3.0_f64.sqrt();
+        let offset = root / (2.0 + root);
+        // on the wall, and on the plane
+        let feet = [
+            Vec3::new(root / 2.0, 0.5, 0.0),
+            Vec3::new(0.0, 1.0 - 0.5 * (1.0 - offset), 0.0),
+        ];
+        let wall = Wall {
+            k: 0,
+            centre: Vec3::Y,
+            radius: 1.0,
+        };
+        let line = |walled: bool| Round {
+            walls: [walled.then_some(wall), None],
+            ..chamfer(&body, 0, [0, 1], ORIGIN, Vec3::Z, feet, None)
+        };
+        let line_ends = [
+            Some(plane(ORIGIN, Vec3::Z)),
+            Some(plane(Point3::new(0.0, 0.0, 10.0), -Vec3::Z)),
+        ];
+        let small = |x: f64| {
+            let centre = Point3::new(x, 0.2, 5.0);
+            let start = centre + Vec3::X * 0.04;
+            arc(
+                &body,
+                1,
+                [2, 3],
+                (centre, Vec3::Z, start, 0.3),
+                (-0.03, -0.03),
+            )
+        };
+        let third = small(0.5);
+        // the arc's region: inside the wall's circle, beyond the chord
+        let t = third.turned.unwrap();
+        for a in [0.0, 0.15, 0.3] {
+            for out in [0.0, -0.03] {
+                let q = t.centre + t.turn(Vec3::X * (0.04 + out), a);
+                assert!(fmath::hypot(q.x, q.y - 1.0) < 0.99, "{q:?}");
+                assert!(0.5 * q.x - 0.5 * root * q.y > 0.05, "{q:?}");
+            }
+        }
+        let is = |line: Round, third: Round, swap: bool| {
+            let mut ends = vec![line_ends, square(&third)];
+            let mut rounds = vec![line, third];
+            if swap {
+                rounds.reverse();
+                ends.reverse();
+            }
+            clear(&rounds, &ends)
+        };
+        for swap in [false, true] {
+            // on two planes the triangle is the section
+            assert!(is(line(false), small(0.5), swap));
+            assert!(!is(line(true), small(0.5), swap));
+            // a wall of the turned round itself, bulging 0.03 at most
+            let walled = Round {
+                walls: [
+                    Some(Wall {
+                        k: 0,
+                        centre: Vec3::new(-0.015, 0.0, 0.015),
+                        radius: 0.015 * core::f64::consts::SQRT_2,
+                    }),
+                    None,
+                ],
+                ..small(3.0)
+            };
+            assert!(is(line(false), walled, swap));
+        }
     }
 
     /// The end cuts of the arc `r` about z on the planes at its ends whose normals (towards the
