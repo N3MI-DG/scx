@@ -144327,3 +144327,17 @@ The whole check of the hull of two circles ended in 17 s in place and not in 30 
 - Tests: scx-boolean `sc_b28_tess.rs` `a_thin_strips_walls_to_the_chord_do_not_carry_their_edges_cuts_across` (both
   plans, the four modes: closed, walls within the chord, no more triangles than the pin); the sphere's poles on both plans.
 - sampled: none new. retries: none. slow-downs: none known (not measured against the first slice).
+
+
+## PF5372 as built (12-22): a bend's walls beside each other past its axis are refused by name
+
+A profile reaching `e` past the axis of a bend between two stretches is swept by sides and united. The stretches' walls
+past the axis stand `e (1 - cos turn)` apart at the bend's ends. Under the zone the union cannot tell them apart: over a
+grid (radius 2, 50, 1000; 0.05 and 0.2 rad; a square and a pointed profile) every reach there gave a testkit-unclean body,
+`Refused(Turn)`, or a `CornerJoin` defect, and the first reach over it built the truth. `bent::refuse_walls_beside` now
+refuses the whole range up front, `Unsupported::WallsBesideAxis`.
+
+The pin builds one of them (radius 1000, 0.05 rad, `e = 4.5e-4`: 725.39919, the truth), so PF5371 stays open.
+
+Tests: `sweep.rs` `a_bends_walls_within_the_resolution_past_its_axis_are_refused_by_name`. Sampled: none. Retries: none.
+Slow-downs: none.

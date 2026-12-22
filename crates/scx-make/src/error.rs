@@ -350,6 +350,18 @@ pub enum Unsupported {
         /// The kind.
         kind: Needed,
     },
+    /// A profile reaching past the axis of a bend between two straight stretches, where the
+    /// stretches' walls past the axis run beside each other within the resolution: `reach`
+    /// past the axis, `e (1 - cos turn)` apart, `apart`. The union of the parts cannot tell the
+    /// walls apart there (row `PF5372`: it left a body of zero-length edges, or failed).
+    WallsBesideAxis {
+        /// The bend.
+        piece: usize,
+        /// How far the profile reaches past its axis, mm.
+        reach: f64,
+        /// How far apart the stretches' walls stand at the bend's end, mm.
+        apart: f64,
+    },
     /// Guide rails along a path with a corner: the stations' planes at a mitre are not
     /// square to the path, so the rails' crossings there are not defined yet.
     RailsAtCorner,
@@ -590,6 +602,7 @@ impl MakeError {
             Self::Refused(Refusal::Screw(_)) => "screw",
             Self::Refused(Refusal::Blended(_)) => "blended_revolve",
             Self::Unsupported(Unsupported::NeedsKind { .. }) => "needs_kind",
+            Self::Unsupported(Unsupported::WallsBesideAxis { .. }) => "walls_beside_axis",
             Self::Unsupported(Unsupported::RailsAtCorner) => "rails_at_corner",
             Self::Unsupported(Unsupported::OpenFrameAtCorner) => "open_frame_at_corner",
             Self::Unsupported(Unsupported::JoinedRun { .. }) => "joined_run",
@@ -745,6 +758,14 @@ impl fmt::Display for MakeError {
                     kind.name()
                 )
             }
+            Self::Unsupported(Unsupported::WallsBesideAxis {
+                piece,
+                reach,
+                apart,
+            }) => write!(
+                f,
+                "the profile reaches {reach} mm past the axis of path piece {piece}, where the straight walls either side of the bend are only {apart} mm apart"
+            ),
             Self::Unsupported(Unsupported::RailsAtCorner) => {
                 write!(
                     f,
@@ -1048,6 +1069,7 @@ impl scx_brep::Located for Unsupported {
             | Self::NurbsFace
             | Self::FittedSurface
             | Self::NeedsKind { .. }
+            | Self::WallsBesideAxis { .. }
             | Self::RailsAtCorner
             | Self::OpenFrameAtCorner
             | Self::JoinedRun { .. }
