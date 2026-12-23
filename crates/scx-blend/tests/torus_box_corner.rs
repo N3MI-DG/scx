@@ -472,3 +472,93 @@ fn a_mirrored_torus_box_with_all_cut_curves_rounded_builds() {
     d.transform(&mirror.unwrap(), &doc).unwrap();
     all_curves(&d.finish(&doc).unwrap().0, edges);
 }
+
+/// `edges` of the NURBS twin of [`body`] moved `x` along the x axis, rounded `r`: Full-check
+/// clean, a solid of `faces` faces, the volume `truth` within 1e-8 (row `PF6938`). Geometry
+/// promotion is off for the blend and the check, so no net is read back as its torus or plane.
+fn on_twin(proofs: Proofs, x: f64, picks: &[[f64; 3]], r: f64, faces: usize, truth: f64) {
+    let doc = Document::default();
+    let settings = Settings::new()
+        .with_proofs(proofs)
+        .with_geometry_promotion_disabled(true);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let mut d = body().edit();
+    d.transform(&Affine::translation(Vec3::new(x, 0.0, 0.0)), &doc)
+        .unwrap();
+    let moved = d.finish(&doc).unwrap().0;
+    let twin = scx_bodyq::nurbs_twin(&moved, &[]).unwrap().body;
+    let at: Vec<[f64; 3]> = picks.iter().map(|p| [p[0] + x, p[1], p[2]]).collect();
+    let ask = scx_blend::BlendAsk {
+        edges: edges_at(&twin, &at),
+        size: scx_blend::Size::Radius(mm(r)),
+        section: scx_surface::blend::Section::Circle,
+    };
+    assert_eq!(ask.edges.len(), picks.len());
+    let what = format!("r {r} at x {x}, {proofs:?}");
+    let done = scx_blend::blend_with(&twin, &[ask], &scx_blend::BlendOptions::default(), &mut cx)
+        .map_err(|e| format!("{what}: {e:?}"))
+        .unwrap();
+    let out = done.done.body;
+    let report = scx_check::check(&out, &mut cx, Scope::Full).unwrap();
+    assert!(report.is_clean(), "{what}: {report:?}");
+    assert_eq!(report.class, Class::Solid, "{what}");
+    assert_eq!(out.faces().count(), faces, "{what}");
+    let v = vol(&out);
+    assert!(
+        (v - truth).abs() < 1e-8 * truth,
+        "{what}: {v} against {truth}"
+    );
+}
+
+/// The upright edges of the NURBS twin rounded 1, in both modes, in place and far off: before
+/// row `PF6943` the check read a thin strip of a net as the plane across it and named two
+/// crossings of faces 3 mm apart. The volume is `2 z` over the torus outside the rounded
+/// square (Gauss-Legendre, 48 and 96 points agreeing to 1e-10); the pin gives 7596.117233065.
+#[test]
+fn the_uprights_of_a_torus_box_s_twin_round_clean() {
+    let (_, uprights) = every_pick();
+    for x in [0.0, 2000.0] {
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            on_twin(proofs, x, &uprights, 1.0, 9, 7_596.117_233_065_54);
+        }
+    }
+}
+
+/// Row `PF7282`: every edge of the NURBS twin at 1 and at 0.5 is still refused (`trace_roll_on`) with
+/// geometry promotion off: the ball is sent on from a cut curve onto the upright's round, where
+/// no asked edge runs on. With promotion on the nets are read back as the torus and the planes
+/// and the bodies build, which says nothing of the nets. When the nets build, their volumes are
+/// [`every_edge`]'s truths, 7545.050625303 and 7579.967341953, on 27 faces ([`on_twin`]).
+#[test]
+fn every_edge_of_a_torus_box_s_twin_is_refused_by_name() {
+    let (mut picks, uprights) = every_pick();
+    picks.extend(uprights);
+    let twin = scx_bodyq::nurbs_twin(&body(), &[]).unwrap().body;
+    for r in [1.0, 0.5] {
+        let ask = scx_blend::BlendAsk {
+            edges: edges_at(&twin, &picks),
+            size: scx_blend::Size::Radius(mm(r)),
+            section: scx_surface::blend::Section::Circle,
+        };
+        let doc = Document::default();
+        let settings = Settings::new()
+            .with_proofs(Proofs::Sample)
+            .with_geometry_promotion_disabled(true);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let got =
+            scx_blend::blend_with(&twin, &[ask], &scx_blend::BlendOptions::default(), &mut cx);
+        assert!(
+            matches!(
+                got,
+                Err(scx_blend::InsertError::Plan(scx_blend::PlanError::Trace {
+                    cause: scx_blend::TraceError::RollOn { .. },
+                    ..
+                }))
+            ),
+            "r {r}: {:?}",
+            got.map(|o| o.done.body.faces().count())
+        );
+    }
+}

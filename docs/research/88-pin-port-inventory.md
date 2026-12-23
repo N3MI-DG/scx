@@ -148459,3 +148459,13 @@ right bodies. On #33403 scx differs from the pin: it builds on an operand whose 
   | cones as NURBS | 114 / 111 / 121 | 3.6 / 38.3 / 33.7 | not run |
 - slow-downs: two stored cones a gap apart cost 3.1 times the rounds, which read them 1.7e-3 and 2.9e-5 too far.
 - sampled: `joint` in the SeededNearest arm, prove+sample. A low place no seed or span's middle leads to is missed. retries: none.
+### PF6938 as built (12-23): the NURBS twin of a torus cut by a box
+
+- `torus_box_corner`, the twin of `uprights` (r 1): the faces do not cross, the check was wrong. Its two witnesses stood 3.05 and 3.04 mm off
+  the torus, read off a net's strip a few ulps wide taken for the plane across it. Cured by PF6943, and held with geometry promotion off, in
+  both modes at x 0 and 2000, against an integral taken apart from the kernel.
+- The twins of `corner_1` and `corner_half` (every edge at 1 and 0.5) build only with promotion on, where the nets are read back as the torus
+  and the planes. With promotion off they are refused `trace_roll_on`: a cut curve's rail crosses the smooth seam onto an upright's round, where
+  no link of its chain runs on. PF6158's order (the uprights first) does not reach them, nor do PF6656's two passes. Open (PF7282); a test holds the
+  refusal by name.
+- No kernel code here.
