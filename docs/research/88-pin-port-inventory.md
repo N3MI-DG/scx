@@ -148678,3 +148678,14 @@ nothing is united.
 - Truth: the section's width integrated over the cylinder's height above the plane, by Simpson's rule, apart from both
   kernels. The pin agrees with it to 1e-6 at all 40, so there is no docs/12 entry.
 - Fix: a concave edge is never of the ledge class; the end face cuts the fill.
+
+## PF5936, PF6137 as built (12-23): a round's end on a sphere, and on a one-face nose
+
+- PF5936: `crease::section_slack` bounds a turned round's side on a sphere, where the round's axis passes through the
+  sphere's centre, by the sagitta of its meridian arc. Two such ends on one plane are proved apart; they are never read as
+  halves of a full round (`EndSection::shares`). The lab's `wedge_dimple_notch` `curves_round` builds as the pin's,
+  2809.601056; `curves_chamfer` at the truth 2807.935693, the pin 2807.932407 (docs/12 `chamfer-section-chord-setback`).
+- PF6137: in `geom::ready` a ledge's cap comes before the end faces' chain, whatever face the rails run on to. The lab's
+  `cylinder_out_of_nowhere` `arc_f2_9` and `union_f2_9` build at the ledge, 135360.308293; the pin refuses the first and
+  builds 135353.911907 for the second (docs/12 `pin-round-end-follows-nose-cylinder`). One-face noses at Fillet2 3 to 30.
+- A sphere off the round's axis keeps its refusal.

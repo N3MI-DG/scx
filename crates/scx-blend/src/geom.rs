@@ -3302,8 +3302,15 @@ fn ready(
                     *sq = Some(*p.frame());
                 }
                 match cap {
-                    // the cap on a cliff's end face comes before the cut (row PF923)
-                    Some(cap) if cap.on.is_none() && chained(v, end) => {
+                    // the cap on a cliff's end face comes before the cut (row PF923). A
+                    // ledge's cap (row PF6133) is that end's own, whatever face its rails run
+                    // on to: put on the nose it would be cut round the cylinder's seam (row
+                    // PF6137)
+                    Some(cap)
+                        if cap.on.is_none()
+                            && crate::free_cap::ledge_plane(body, plan, v, e).is_none()
+                            && chained(v, end) =>
+                    {
                         *wall = crate::corner::cliff_face(body, plan, &cap);
                         wall.is_some()
                     }

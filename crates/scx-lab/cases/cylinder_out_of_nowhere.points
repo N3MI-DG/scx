@@ -375,7 +375,7 @@ point front_used_t15_h20_nurbs
   expect match
 
 point arc_f2_9
-  note One-face nose (arc form), Fillet2 9: scx refuses blend_finish (the face's uv loop open by the period 2 pi R); the pin refuses. Intended the ledge, 135360.308293.
+  note One-face nose (arc form), Fillet2 9: scx ends it on the ledge since PF6137, 135360.308293; the pin refuses.
   row PF6137
   mode sample
   param fillet1 full
@@ -387,8 +387,7 @@ point arc_f2_9
   param nurbs off
   param t 10.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":4,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"defect","name":"blend_finish","node":4,"outcome":"blend_finish","rank":0,"volume":null}
+  expect ahead
 
 point arc_f2_9_nurbs
   note NURBS twin of arc_f2_9: the final operation's inputs exact NURBS first. scx the ledge since PF6272 (the tangent class read from the NURBS surface), the pin BlendFailed. Should build arc_f2_9's intended body, 135360.308293 (the ledge).
@@ -404,7 +403,6 @@ point arc_f2_9_nurbs
   param t 10.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":4,"outcome":"BlendFailed","rank":0,"volume":null}
   expect ahead
-  twin scx PF6137 verdict right=nurbs
   equivalence required the exact NURBS nose is the same solid as the analytic one, so Fillet2 must give the same body on both (the ledge)
 
 point nose_alone
@@ -531,7 +529,7 @@ point none_f2_30_nurbs
   equivalence required the exact NURBS twin is the same solid as the analytic input, so Fillet2 must give the same body on both
 
 point union_f2_9
-  note One-face nose (block joined with a whole cylinder, its seam inside the block), Fillet2 9: scx refuses; the pin builds the cylinder cap (135353.911907). Intended the ledge, 135360.308293.
+  note One-face nose (block joined with a whole cylinder, its seam inside the block), Fillet2 9: scx ends it on the ledge since PF6137; the pin carries the nose cylinder on, 135353.911907, 6.396 under. Truth the ledge: 140000 - 200 k r1^2 - 20 k r2^2 (k = 1 - pi/4, r1 10, r2 9) = 135360.308292653; tol a thousandth of the ends' gap.
   row PF6137
   mode sample
   param fillet1 full
@@ -543,8 +541,7 @@ point union_f2_9
   param nurbs off
   param t 10.0
   pin {"area":17780.12257061625,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":135353.91190736293}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"geom_crossing","node":6,"outcome":"geom_crossing","rank":0,"volume":null}
+  expect truth 135360.308292653 tol 0.006 bug pin-round-end-follows-nose-cylinder
 
 point union_f2_9_nurbs
   note NURBS twin of union_f2_9 (inputs exact NURBS first). scx the ledge since PF6272 (tangent class read from the NURBS surface); the pin 135353.911907, a different end shape (the nose cylinder carried on, 6.396 under). Truth the ledge: 140000 - 200 k r1^2 - 20 k r2^2 (k = 1 - pi/4, r1 10, r2 9) = 135360.308292653; tol a thousandth of the ends' gap.
@@ -560,7 +557,6 @@ point union_f2_9_nurbs
   param t 10.0
   pin {"area":17780.122218012086,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":135353.9119073629}
   expect truth 135360.308292653 tol 0.006 bug pin-round-end-follows-nose-cylinder
-  twin scx PF6137 verdict right=nurbs
   equivalence required the exact NURBS nose is the same solid as the analytic one, so Fillet2 must give the same body on both (the ledge)
 
 point top_used_t10_h30
