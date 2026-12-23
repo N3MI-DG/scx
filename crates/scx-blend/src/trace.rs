@@ -731,7 +731,12 @@ impl Run {
         if !(f0.distance(p0) <= self.tol && f1.distance(p1) <= self.tol) {
             return Err(uncrossed);
         }
-        let (centre, _) = self.blend.section_circle(&station).map_err(unproved)?;
+        // a varying ball's touch circle, read from the side this run lies on (row PF6407)
+        let side = crate::geom::kept_side(t, self.rails);
+        let (centre, _) = self
+            .blend
+            .section_circle(&station, side)
+            .map_err(unproved)?;
         let n = (f0 - centre).cross(f1 - centre);
         let n = if n.dot(z0) < 0.0 { -n } else { n };
         Frame::new(f0, n, f1 - f0).ok_or(uncrossed)
@@ -5465,7 +5470,7 @@ fn run<R: Reach>(
     // a rolling ball of varying radius's balls must not fold over the edge (row PF1092, the
     // pin's `BallsFold`), decided from the law and the supports before any trace
     if let Some(over) = Extent1d::new(ta.min(tb), ta.max(tb))
-        && let Some(radius) = seed_blend.balls_fold(over, stop)?
+        && let Some(radius) = seed_blend.balls_fold(over, tol, stop)?
     {
         return Err(TraceError::Blend {
             cause: BlendError::BallsFold { radius },

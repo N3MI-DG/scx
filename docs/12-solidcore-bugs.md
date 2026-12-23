@@ -6177,7 +6177,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Input (case lab `variable_fillets`, points `arc_whole_linear` and `arc_split_linear`): the half (x > 0) of a cylinder of radius 10 and height 10, its top arc rounded by the rolling ball of radius 2, 3 at the middle, 2, linear in the arc's length (`fillet_variable_ordered`), the arc one edge; the same with the arc cut in two at the middle (`fillet_variable_chain_from`).
 - Truth: the half-cylinder less the points near the edge that no ball of the law reaches, integrated section by section with only the balls of the law itself: 1530.62121 (midpoint rule, 160, 320 and 640 divisions each way: 1530.620541, 1530.621072, 1530.621174). With the law carried on in a straight line past its ends, 1530.62127. The same integral gives the constant round of radius 1 as its closed form 1564.2050.
 - solidcore: 1530.641112 with one edge, a body its own check passes; `BlendFailed` with two.
-- scx: 1530.621238 for both, the rails at the law's radius at 32 samples inside each rail edge, the ends left out, to 1e-5 mm plus the edge's own accuracy (sampled: it does not certify that the rails cover the whole arc) (`crates/scx-lab/tests/variable_fillets.rs`, `case_41s_arc_does_not_depend_on_its_cut`).
+- scx: 1530.621238 for both, the rails at the law's radius at 32 samples inside each rail edge, the ends left out, to 1e-5 mm plus the edge's own accuracy (sampled: it does not certify that the rails cover the whole arc) (`crates/scx-lab/tests/variable_fillets.rs`, `case_41s_arc_does_not_depend_on_its_cut`). The body's exact NURBS twin builds the same (row PF6407; `an_arcs_round_holds_the_laws_volume_on_both_forms`).
 - Row: none (scx right). Seen: pin 784a872481.
 
 ### `varying-law-on-an-arc-refused`
@@ -6187,7 +6187,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Input (case lab `variable_fillets`, points `arc_split_two`, `arc_split_smooth`, `arc_whole_two`, `ratio_arc_2`, `ratio_arc_5`, `ratio_arc_closed`): the body above with the laws 2 -> 3, 1 -> 2, 1 -> 5, 2 -> 0 (linear) and, the arc in two edges, 2 -> 3 -> 2 (smooth).
 - Truth: the integral above gives 1530.56387 for 2 -> 3 and 1507.59968 for 1 -> 5 (1530.56387 and 1507.59970 with the law carried on past its ends).
 - solidcore: `BlendFailed`, with the arc in one edge (2 -> 3) or two.
-- scx: 1530.563833 and 1507.599651, the rails at the law's radius at 32 samples inside each rail edge, the ends left out, to 1e-5 mm plus the edge's own accuracy (sampled: it does not certify that the rails cover the whole arc).
+- scx: 1530.563833 and 1507.599651, the rails at the law's radius at 32 samples inside each rail edge, the ends left out, to 1e-5 mm plus the edge's own accuracy (sampled: it does not certify that the rails cover the whole arc). The NURBS twins build the same (row PF6407), where solidcore refuses.
 - Row: none (scx right). Seen: pin 784a872481.
 
 ### `law-round-on-nurbs-faces-refused`
