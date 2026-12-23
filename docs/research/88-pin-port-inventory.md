@@ -148467,7 +148467,9 @@ The case lab only; no kernel code. `scx-lab/src/swept.rs` `pick` replaces a test
 - Why every `edges` value failed: an arc sweep whose section reaches the bend's axis has edges of no length, where a wall closes
   on the axis. The old test asked each for its middle and refused the whole selection (`lab_swept_unread`).
 - A cap is a face lying in the start or end section's plane; the edge between a cap and a wall is that cap's. The edge between the
-  two caps, which the bend's axis cuts, is neither's. At a half turn one plane holds both caps: the start's has a profile corner.
+  two caps, which the bend's axis cuts, is neither's. At a half turn one plane holds both caps:
+  the corners that move tell them apart, each one's edge running from the start's cap to the end's; no such evidence, or evidence
+  that disagrees, is `lab_swept_unread`. A corner on the axis is in both sections and says nothing. Open sweeps only.
 - An edge along the path is followed from its corner in the start section, where the frame puts it, over the walls' creases to
   the end cap. `near_path` reads the corner's distance in the profile as drawn; `at_corner` replaces `ends_at` and takes any path.
 - A ring edge at a crease of the walls (a fitted helix) was `along` before; no corner sweeps it, and it is no longer taken.

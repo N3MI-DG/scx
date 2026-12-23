@@ -410,6 +410,86 @@ fn sweep_edges_are_named_past_the_bends_axis() {
     }
 }
 
+/// A half turn lays the end section in the start's plane, on the far side of the bend's axis
+/// x = rp (PF7090): clear of the axis (rp 12), and with the tip on it (rp 10), a corner of both
+/// sections that names neither cap.
+#[test]
+fn a_half_turn_s_caps_are_told_apart_by_the_corners_that_move() {
+    for (rp, along) in [(10.0, 15), (12.0, 16)] {
+        for (edges, count) in [
+            ("cap1", 16),
+            ("caps", 32),
+            ("along", along),
+            ("root_vertex", 3),
+            ("hole_vertex", 3),
+        ] {
+            let (case, n) = blend_node(&at(&[
+                ("edges", text(edges)),
+                ("path", text("arc")),
+                ("rp", num(rp)),
+                ("ang", num(180.0)),
+            ]));
+            let (body, picked) = blend_targets(&case, n, Mode::Sample)
+                .unwrap_or_else(|e| panic!("rp {rp} {edges}: {e:?}"));
+            assert_eq!(picked.len(), count, "rp {rp} {edges}");
+            let mids: Vec<_> = picked
+                .iter()
+                .map(|&e| scx_bodyq::edge_middle(&body, e).unwrap_or_else(|| unreachable!()))
+                .collect();
+            // both caps lie in z = 0, the start's at x < rp and the end's at x > rp
+            let (rims, paths): (Vec<_>, Vec<_>) = mids.iter().partition(|m| m.z.abs() < 1e-6);
+            let past = rims.iter().filter(|m| m.x > rp).count();
+            let want = match edges {
+                "cap1" => (16, 16, 0),
+                "caps" => (32, 16, 0),
+                "along" => (0, 0, along),
+                _ => (2, 2, 1),
+            };
+            assert_eq!((rims.len(), past, paths.len()), want, "rp {rp} {edges}");
+            // halfway round, a corner's edge stands on x = rp
+            assert!(
+                paths.iter().all(|m| (m.x - rp).abs() < 1e-6),
+                "rp {rp} {edges}: {paths:?}"
+            );
+        }
+    }
+}
+
+/// How many edges `part` takes at `corner` of a four-cornered plate swept round an arc of
+/// `radius`, `deg` degrees; its corner `[10, 0]` is on the axis of the arc of radius 10.
+fn plate_edges(radius: f64, deg: f64, part: &str, corner: &str) -> Result<usize, String> {
+    let source = format!(
+        r#"describe("t", "t");
+        let p = arcs([[10.0, 0.0], [0.0, 3.0], [-10.0, 0.0], [0.0, -3.0]], [0.0, 0.0, 0.0, 0.0]);
+        let b = swept(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]), p, arc_path({radius:?}, {deg:?}));
+        show(round(b, at_corner(sweep_edges(b, "{part}"), {corner}), 0.2));"#
+    );
+    let case = load(&source, &Point::new()).unwrap_or_else(|e| panic!("{e:?}"));
+    blend_targets(&case, case.nodes.len() - 1, Mode::Sample)
+        .map(|(_, e)| e.len())
+        .map_err(|e| e.name)
+}
+
+/// A corner on the axis sweeps no edge, but both caps have their two edges there (PF7090), a
+/// quarter and a half turn round.
+#[test]
+fn a_corner_on_the_axis_keeps_its_cap_edges() {
+    for deg in [90.0, 180.0] {
+        for (part, want) in [
+            ("start", Ok(2)),
+            ("end", Ok(2)),
+            ("along", Err("lab_swept_corner_gone".to_string())),
+        ] {
+            assert_eq!(
+                plate_edges(10.0, deg, part, "[10.0, 0.0]"),
+                want,
+                "{deg} {part}"
+            );
+        }
+        assert_eq!(plate_edges(10.0, deg, "end", "[0.0, 3.0]"), Ok(2), "{deg}");
+    }
+}
+
 /// A selection with nothing to take says why (PF7090): the tip on the axis sweeps no edge, and
 /// a point that is no corner of the profile is named as such.
 #[test]
@@ -418,16 +498,8 @@ fn a_corner_that_sweeps_no_edge_is_refused_by_name() {
         ("[10.0, 0.0]", "lab_swept_corner_gone"),
         ("[9.0, 0.0]", "lab_swept_no_corner"),
     ] {
-        let source = format!(
-            r#"describe("t", "t");
-            let p = arcs([[10.0, 0.0], [0.0, 3.0], [-10.0, 0.0], [0.0, -3.0]], [0.0, 0.0, 0.0, 0.0]);
-            let b = swept(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]), p, arc_path(10.0, 90.0));
-            show(round(b, at_corner(sweep_edges(b, "along"), {corner}), 0.2));"#
-        );
-        let case = load(&source, &Point::new()).unwrap_or_else(|e| panic!("{e:?}"));
-        let n = case.nodes.len() - 1;
-        let got = blend_targets(&case, n, Mode::Sample).map(|(_, e)| e.len());
-        assert_eq!(got.map_err(|e| e.name), Err(name.to_string()), "{corner}");
+        let got = plate_edges(10.0, 90.0, "along", corner);
+        assert_eq!(got, Err(name.to_string()), "{corner}");
     }
 }
 

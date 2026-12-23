@@ -22,10 +22,12 @@
 //! scale grows it from 1 at the start to `scale` at the end, linear in the length.
 //!
 //! The edges a sweep made, named from its construction and read on the body from the start
-//! section, whose corners stand where the frame puts them (PF7090). `sweep_edges(shape, "along"
-//! | "start" | "end")`:
+//! section, whose corners stand where the frame puts them (PF7090). Open sweeps only: a path that
+//! comes back to its start makes no caps to read. `sweep_edges(shape, "along" | "start" | "end")`:
 //! - `start`, `end`: the edges between a cap and a wall. An edge between the two caps, the cut
-//!   a bend's axis makes through a section reaching past it, is neither's.
+//!   a bend's axis makes through a section reaching past it, is neither's. Where one plane holds
+//!   both sections (a half turn), the corners that move tell the caps apart: the edge each sweeps
+//!   runs from the start's cap to the end's.
 //! - `along`: the edges the profile's corners sweep. Each is followed from its corner in the
 //!   start section, edge by edge where the walls are creased on the way, to the end cap: on
 //!   either side of a bend's axis. A corner on the axis turns in place and sweeps none.
@@ -33,7 +35,7 @@
 //! `near_path(edges, lo, hi)` keeps the `along` edges of the corners `lo` to `hi` from the path
 //! in the profile as drawn: the star's roots at `rc`, its hole corners nearer. `at_corner(edges,
 //! [x, y])` keeps those of the profile's one corner there: `along` the edge it sweeps, `start`
-//! and `end` the cap edges meeting it there.
+//! and `end` the cap edges meeting it there, which a corner turning in place on the axis has too.
 //!
 //! | lab | scx | pin |
 //! |---|---|---|
@@ -42,7 +44,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId, Vertex, VertexId};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId, Vertex};
 use scx_num::budget::Budget;
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -228,6 +230,14 @@ impl Swept {
         }
         Some(out)
     }
+
+    /// Whether the profile's corner `c` stands on the bend's axis and turns in place: it is one
+    /// point of both sections. A twist or a scale moves it off the axis.
+    fn stands_still(&self, c: [f64; 2]) -> bool {
+        matches!(self.path, Path::Arc { radius, .. } if (c[0] - radius).abs() <= IN_SECTION)
+            && self.twist == 0.0
+            && self.scale - 1.0 == 0.0
+    }
 }
 
 /// Which of the profile's corners a [`crate::case::Edges::Swept`] selection keeps to.
@@ -240,8 +250,9 @@ pub struct Where {
     pub corner: Option<[f64; 2]>,
 }
 
-/// The sweep or the body does not read as one: no section planes, an edge with no middle, or a
-/// corner whose edge does not go on as one edge.
+/// The sweep or the body does not read as one: no section planes, a path that comes back to its
+/// start, an edge with no middle, two caps in one plane that no moving corner tells apart, or a
+/// corner whose edge does not go on as one edge to the end cap.
 const UNREAD: &str = "lab_swept_unread";
 /// The profile has no corner where the selection asks.
 const NO_CORNER: &str = "lab_swept_no_corner";
@@ -263,12 +274,17 @@ impl<'a> Reading<'a> {
     fn new(s: &Swept, body: &'a Brep) -> Option<Self> {
         let f = frame(&s.at)?;
         let sections = s.sections(&f)?;
+        let [(o0, n0), (o1, n1)] = sections;
+        if o0.distance(o1) <= IN_SECTION && (n0 - n1).length() <= IN_SECTION {
+            return None;
+        }
         let corners: Vec<_> = s
             .corners()?
             .into_iter()
             .map(|c| (c, f.to_world(Point3::new(c[0], c[1], 0.0))))
             .collect();
         let mut caps = BTreeMap::new();
+        let mut shared = BTreeSet::new();
         for face in body.faces() {
             let mut points = Vec::new();
             for u in face.uses() {
@@ -285,25 +301,60 @@ impl<'a> Reading<'a> {
                 (true, false) => Part::Start,
                 (false, true) => Part::End,
                 (false, false) => continue,
-                // a half turn: one plane holds both sections, and the start's has its corners
+                // a half turn: one plane holds both sections; named below
                 (true, true) => {
-                    if points
-                        .iter()
-                        .any(|&p| corners.iter().any(|&(_, c)| c.distance(p) <= IN_SECTION))
-                    {
-                        Part::Start
-                    } else {
-                        Part::End
-                    }
+                    shared.insert(face.id());
+                    Part::Start
                 }
             };
             caps.insert(face.id(), part);
         }
-        Some(Self {
+        let mut r = Self {
             body,
             caps,
             corners,
-        })
+        };
+        if !shared.is_empty() {
+            let named = r.told_apart(s, &shared)?;
+            r.caps.extend(named);
+        }
+        Some(r)
+    }
+
+    /// Which cap each of `shared`, the caps in the one plane that holds both sections, is, by the
+    /// corners that move: the edge each sweeps leaves the start's cap and arrives at the end's.
+    /// A corner on the bend's axis, and a point that is a corner of both sections, says nothing.
+    /// `None` for a cap with no such corner, or whose corners disagree.
+    fn told_apart(&self, s: &Swept, shared: &BTreeSet<FaceId>) -> Option<BTreeMap<FaceId, Part>> {
+        let (mut from, mut to) = (BTreeMap::new(), BTreeMap::new());
+        for &(c, p) in &self.corners {
+            if s.stands_still(c) {
+                continue;
+            }
+            if let Some((_, Some([a, b]))) = self.track(p) {
+                from.insert(a.id(), a);
+                to.insert(b.id(), b);
+            }
+        }
+        let at_a_start = |v: Vertex<'_>| {
+            self.corners
+                .iter()
+                .any(|&(_, p)| v.point().distance(p) <= IN_SECTION)
+        };
+        let starts = from.iter().filter(|(v, _)| !to.contains_key(v));
+        let ends = to.iter().filter(|&(_, &v)| !at_a_start(v));
+        let mut named = BTreeMap::new();
+        for (v, part) in starts
+            .map(|(_, &v)| (v, Part::Start))
+            .chain(ends.map(|(_, &v)| (v, Part::End)))
+        {
+            for face in v.edges().flat_map(|e| e.fins().map(|f| f.face)) {
+                if shared.contains(&face) && *named.entry(face).or_insert(part) != part {
+                    return None;
+                }
+            }
+        }
+        (named.len() == shared.len()).then_some(named)
     }
 
     /// The cap `e` bounds with a wall; `None` for an edge of no cap or between two.
@@ -325,9 +376,10 @@ impl<'a> Reading<'a> {
             .collect()
     }
 
-    /// The edges the corner at `at` sweeps, in order from the start section, and the vertex
-    /// it ends at; empty where it sweeps none. `None` where they do not go on as one edge.
-    fn track(&self, at: Point3) -> Option<(Vec<EdgeId>, Option<VertexId>)> {
+    /// The edges the corner at `at` sweeps, in order from the start section to the first cap they
+    /// come to, and the vertices they leave and arrive at; empty where it sweeps none. `None`
+    /// where they do not go on as one edge.
+    fn track(&self, at: Point3) -> Option<Track<'a>> {
         let mut first = self
             .body
             .vertices()
@@ -339,6 +391,7 @@ impl<'a> Reading<'a> {
         if first.next().is_some() {
             return None;
         }
+        let from = v;
         let mut out = vec![e.id()];
         loop {
             v = if e.start().id() == v.id() {
@@ -347,7 +400,7 @@ impl<'a> Reading<'a> {
                 e.start()
             };
             if v.edges().any(|e| self.rim(e).is_some()) {
-                return Some((out, Some(v.id())));
+                return Some((out, Some([from, v])));
             }
             // a crease of the walls across the path: the corner goes on in the edge that shares
             // no face with this one
@@ -369,6 +422,9 @@ impl<'a> Reading<'a> {
     }
 }
 
+/// The edges a corner sweeps, and the vertices they leave and arrive at ([`Reading::track`]).
+type Track<'a> = (Vec<EdgeId>, Option<[Vertex<'a>; 2]>);
+
 /// Whether `e` has a length: the closed side of a wall at a pole has none.
 fn swept(e: Edge<'_>) -> bool {
     matches!(e.shape(), EdgeShape::Curve { .. })
@@ -389,7 +445,7 @@ pub fn pick(s: &Swept, body: &Brep, part: Part, at: Where) -> Result<Vec<EdgeId>
     if part != Part::Along && at == Where::default() {
         return Ok(rims().map(Edge::id).collect());
     }
-    let corners: Vec<Point3> = r
+    let corners: Vec<_> = r
         .corners
         .iter()
         .filter(|([x, y], _)| {
@@ -399,31 +455,34 @@ pub fn pick(s: &Swept, body: &Brep, part: Part, at: Where) -> Result<Vec<EdgeId>
                     .corner
                     .is_none_or(|[u, v]| fmath::hypot(x - u, y - v) <= IN_SECTION)
         })
-        .map(|&(_, p)| p)
         .collect();
     if corners.is_empty() {
         return Err(NO_CORNER);
     }
     let mut out = BTreeSet::new();
-    for p in corners {
-        if part == Part::Start {
-            let at = |v: Vertex<'_>| v.point().distance(p) <= IN_SECTION;
-            out.extend(
-                rims()
-                    .filter(|e| at(e.start()) || at(e.end()))
-                    .map(Edge::id),
-            );
+    let meeting = |p: Point3| {
+        let at = move |v: Vertex<'_>| v.point().distance(p) <= IN_SECTION;
+        rims()
+            .filter(move |e| at(e.start()) || at(e.end()))
+            .map(Edge::id)
+    };
+    for &(c, p) in corners {
+        // the end section has a corner that stands still where the start section has it
+        if part == Part::Start || part == Part::End && s.stands_still(c) {
+            out.extend(meeting(p));
             continue;
         }
-        let (edges, end) = r.track(p).ok_or(UNREAD)?;
+        let (edges, ends) = r.track(p).ok_or(UNREAD)?;
+        let Some([_, to]) = ends else {
+            continue;
+        };
+        if !to.edges().any(|e| r.rim(e) == Some(Part::End)) {
+            return Err(UNREAD);
+        }
         if part == Part::Along {
             out.extend(edges);
         } else {
-            out.extend(
-                rims()
-                    .filter(|e| end.is_some_and(|v| e.ends().contains(&v)))
-                    .map(Edge::id),
-            );
+            out.extend(rims().filter(|e| e.ends().contains(&to.id())).map(Edge::id));
         }
     }
     if out.is_empty() {

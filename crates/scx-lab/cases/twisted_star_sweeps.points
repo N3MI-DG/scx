@@ -900,7 +900,7 @@ point arc12_along_nurbs
   equivalence required the images are the same faces, so the rounded body is one solid: scx builds it from the analytic faces and refuses the images
 
 point arc30_root_vertex
-  note The three edges at a root of the end cap: both kernels build them, scx 5686.817786 and the pin 5686.817945, 1.6e-4 apart. Open question: which is right is not known.
+  note The three edges at a root of the end cap: both kernels build them, scx 5686.817786 and the pin 5686.817945. The volume integrated by slices, without a kernel, is 5686.817946: the pin's is right and scx's is 1.6e-4 too small.
   row PF7124
   mode sample
   param L 10.0
@@ -926,7 +926,7 @@ point arc30_root_vertex
   scx {"area":3881.940150416354,"edges":58,"faces":22,"outcome":"warned","rank":3,"vertices":38,"volume":5686.8177857035325}
 
 point arc30_root_vertex_nurbs
-  note NURBS twin of arc30_root_vertex: The three edges at a root of the end cap: both kernels build them, scx 5686.817786 and the pin 5686.817945, 1.6e-4 apart. Failure: scx refuses the images of faces it rounds.
+  note NURBS twin of arc30_root_vertex: The three edges at a root of the end cap: the pin builds the twin too, 5686.817945. Failure: scx refuses the images of faces it rounds.
   row PF7124
   mode sample
   param L 10.0
