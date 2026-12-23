@@ -5,7 +5,8 @@
 use scx_brep::{Brep, EdgeShape, Entity};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
-use scx_tess::{MeshTolerance, display_mesh, edge_id, extent, face_id};
+use scx_num::cert::Proofs;
+use scx_tess::{MeshTolerance, display_mesh, display_plan, edge_id, extent, face_id};
 
 /// A face as the viewer lists it.
 #[derive(Debug, Clone, PartialEq)]
@@ -129,19 +130,49 @@ pub const fn curve_kind(c: &Curve) -> &'static str {
 
 impl Scene {
     /// The display mesh of `body` at the display chord for its size (as SolidCraft's view),
-    /// and its faces and edges.
+    /// and its faces and edges. `proofs` is the mode the body was built under. Under
+    /// [`Proofs::Prove`] the edges' polylines hold the chord by proof ([`display_mesh`]);
+    /// otherwise the mesh is the sampled display plan's ([`display_plan`], as SolidCraft
+    /// draws), whose edges hold it by the sag measured at sample points
+    /// ([`Owed::SampledEdgeChord`](scx_num::cert::Owed::SampledEdgeChord)), one polyline
+    /// shared by both faces either way. Row PF7146.
     ///
     /// # Errors
     ///
     /// The mesher's refusal of the whole body, as text.
-    pub fn of(body: &Brep) -> Result<Self, String> {
+    pub fn of(body: &Brep, proofs: Proofs) -> Result<Self, String> {
         let size = extent(body);
         let tol = MeshTolerance::display_of(size);
         let spec = tol
             .spec(size, body.resolution())
             .map_err(|e| format!("mesh spec: {e:?}"))?;
-        let (mesh, stats) = display_mesh(body, &spec, &mut Budget::unlimited(), &Stop::new())
-            .map_err(|e| format!("display mesh: {e:?}"))?;
+        let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+        let refused = |e| format!("display mesh: {e:?}");
+        let (proved, sampled);
+        let (points, tris, corners, tri_faces, lines, stats) = if proofs == Proofs::Prove {
+            proved = display_mesh(body, &spec, budget, stop).map_err(refused)?;
+            let (m, stats) = &proved;
+            (
+                m.positions(),
+                m.triangles(),
+                m.normals(),
+                m.face_of(),
+                m.edges(),
+                stats,
+            )
+        } else {
+            sampled = display_plan(body, &spec, proofs, budget, stop).map_err(refused)?;
+            let (plan, stats) = &sampled;
+            let m = &plan.mesh;
+            (
+                m.positions.as_slice(),
+                m.triangles.as_slice(),
+                m.normals.as_slice(),
+                m.face_of.as_slice(),
+                m.edges.as_slice(),
+                stats,
+            )
+        };
         let mut faces: Vec<FaceInfo> = body
             .faces()
             .map(|f| FaceInfo {
@@ -156,7 +187,7 @@ impl Scene {
             let id = face_id(i).to_string();
             faces.iter().position(|f| f.id == id)
         };
-        let positions: Vec<[f64; 3]> = mesh.positions().iter().map(|p| [p.x, p.y, p.z]).collect();
+        let positions: Vec<[f64; 3]> = points.iter().map(|p| [p.x, p.y, p.z]).collect();
         let mut edges: Vec<EdgeInfo> = body
             .edges()
             .map(|e| EdgeInfo {
@@ -173,7 +204,7 @@ impl Scene {
                 about: Vec::new(),
             })
             .collect();
-        for line in mesh.edges() {
+        for line in lines {
             let id = edge_id(line.edge).to_string();
             if let Some(e) = edges.iter_mut().find(|e| e.id == id) {
                 e.points = line
@@ -186,12 +217,7 @@ impl Scene {
         let mut triangles = Vec::new();
         let mut normals = Vec::new();
         let mut face_of = Vec::new();
-        for ((t, n), f) in mesh
-            .triangles()
-            .iter()
-            .zip(mesh.normals())
-            .zip(mesh.face_of())
-        {
+        for ((t, n), f) in tris.iter().zip(corners).zip(tri_faces) {
             let Some(slot) = face_slot(*f) else { continue };
             triangles.push(*t);
             normals.push(n.map(|v| [v.x, v.y, v.z]));
@@ -517,6 +543,11 @@ pub fn norm(a: [f64; 3]) -> f64 {
     dot(a, a).sqrt()
 }
 
+/// How far past a triangle's side, in parts of the triangle, a ray still meets it: above the
+/// rounding of its two parameters (a few 1e-16), so a ray along a side two triangles share
+/// meets one of them and never slips through the mesh between.
+const ON_SIDE: f64 = 1e-12;
+
 /// Where the ray meets the triangle, as a multiple of `dir` (Möller–Trumbore), either side.
 fn ray_triangle(o: [f64; 3], d: [f64; 3], [a, b, c]: [[f64; 3]; 3]) -> Option<f64> {
     let e1 = sub(b, a);
@@ -529,12 +560,12 @@ fn ray_triangle(o: [f64; 3], d: [f64; 3], [a, b, c]: [[f64; 3]; 3]) -> Option<f6
     let inv = 1.0 / det;
     let s = sub(o, a);
     let u = dot(s, p) * inv;
-    if !(0.0..=1.0).contains(&u) {
+    if !(-ON_SIDE..=1.0 + ON_SIDE).contains(&u) {
         return None;
     }
     let q = cross(s, e1);
     let v = dot(d, q) * inv;
-    if v < 0.0 || u + v > 1.0 {
+    if v < -ON_SIDE || u + v > 1.0 + ON_SIDE {
         return None;
     }
     let t = dot(e2, q) * inv;
@@ -590,6 +621,31 @@ mod tests {
             "{long}"
         );
         assert!(long.contains("pin face 5 and 3 more. "), "{long}");
+    }
+
+    /// The side from a cube's corner to the rim of its hole at 45 degrees, its end on the
+    /// diagonal or an ulp off it: a ray through the diagonal meets the triangle on either
+    /// side, whichever corner is listed first (unallowed for, rounding missed 8 of these 18,
+    /// with two on the diagonal itself, one in each triangle).
+    #[test]
+    fn a_ray_along_a_shared_side_meets_both_triangles() {
+        let at = 5.0 - std::f64::consts::SQRT_2;
+        let (o, x, y) = ([0.0; 3], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]);
+        for rim in [
+            [at, at, 0.0],
+            [at.next_up(), at, 0.0],
+            [at, at.next_up(), 0.0],
+        ] {
+            for [a, b, c] in [[o, x, rim], [o, rim, y]] {
+                for t in [[a, b, c], [b, c, a], [c, a, b]] {
+                    let hit = ray_triangle([0.7, 0.7, -100.0], [0.0, 0.0, 1.0], t);
+                    assert!(
+                        hit.is_some_and(|s| (s - 100.0).abs() < 1e-9),
+                        "{t:?}: {hit:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

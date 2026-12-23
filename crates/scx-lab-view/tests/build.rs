@@ -91,7 +91,8 @@ fn a_nurbs_sphere_with_a_box_corner_on_its_seam_is_drawn() {
         let [(_, body, _)] = inputs.as_slice() else {
             unreachable!("{name}: {} inputs", inputs.len())
         };
-        let s = Scene::of(body).unwrap_or_else(|e| unreachable!("{name}: {e}"));
+        let s =
+            Scene::of(body, Mode::Sample.proofs()).unwrap_or_else(|e| unreachable!("{name}: {e}"));
         assert!(s.unmeshed.is_empty(), "{name}: {:?}", s.unmeshed);
         assert_eq!(s.faces.len(), 6, "{name}");
         // the sphere's face: the one reaching z -10
@@ -317,7 +318,7 @@ fn a_named_face_with_no_mesh_or_edge_with_no_segment_is_not_counted() {
         .map_or_else(|| unreachable!(), scx_brep::Face::id);
     let edge = *edges.first().unwrap_or_else(|| unreachable!());
     let named = [Entity::Face(face), Entity::Edge(edge)];
-    let fresh = || Scene::of(&body).unwrap_or_else(|e| unreachable!("{e}"));
+    let fresh = || Scene::of(&body, Mode::Sample.proofs()).unwrap_or_else(|e| unreachable!("{e}"));
     assert_eq!(fresh().name(&body, &named), 2);
     // the face's mesh missing
     let mut s = fresh();
