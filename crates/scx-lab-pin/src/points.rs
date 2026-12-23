@@ -417,6 +417,8 @@ pub fn twin_point(base: &TestPoint, t: &TwinRun, owners: &Owners) -> Result<Test
         mode: base.mode,
         values: twin_values(&base.values).unwrap_or_else(|| base.values.clone()),
         pin: t.pin[1].clone(),
+        // the twin's own body is not judged by the base's entry
+        pin_wrong: None,
         expect,
         twin_known,
         equivalence,
@@ -543,6 +545,7 @@ mod tests {
                 tol: 2e-4,
                 bug: "chamfer-held-at-feet-short-on-a-round".to_string(),
             }),
+            pin_wrong: None,
             twin_known: Vec::new(),
             equivalence: None,
         }

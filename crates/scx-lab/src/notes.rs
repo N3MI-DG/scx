@@ -138,6 +138,8 @@ pub struct PointSnap {
     pub row: Option<String>,
     /// What is expected of scx: "match", "ahead", "known" or "truth" (PF6093).
     pub expect: String,
+    /// The docs/12 slug of the pin's body, where it is wrong though its check passes it.
+    pub pin_wrong: Option<String>,
     /// scx's result, where it was run.
     pub scx: Option<Outcome>,
     /// The pin's result, where it was run.
@@ -170,6 +172,7 @@ impl PointSnap {
             .with("values", values)
             .with("row", self.row.clone())
             .with("expect", self.expect.as_str())
+            .with("pin_wrong", self.pin_wrong.clone())
             .with("scx", self.scx.as_ref().map(Outcome::json))
             .with("pin", self.pin.as_ref().map(Outcome::json))
             .with("error", self.error.clone())
@@ -190,6 +193,7 @@ impl PointSnap {
             values,
             row: j.get("row").and_then(Json::text).map(str::to_string),
             expect: text_or_empty(j, "expect"),
+            pin_wrong: j.get("pin_wrong").and_then(Json::text).map(str::to_string),
             scx: j.get("scx").and_then(Outcome::from_json),
             pin: j.get("pin").and_then(Outcome::from_json),
             error: j.get("error").and_then(Json::text).map(str::to_string),
@@ -319,6 +323,7 @@ impl CaseSnap {
                                 .collect(),
                             row: p.row.clone(),
                             expect: p.expect.word().to_string(),
+                            pin_wrong: p.pin_wrong.clone(),
                             scx: None,
                             pin: None,
                             error: None,
@@ -946,6 +951,18 @@ fn results(old: Option<&Snapshot>, new: &Snapshot, e: &mut Entry) {
         built(|p| p.scx.as_ref()),
         built(|p| p.pin.as_ref())
     );
+    let wrong = new
+        .cases
+        .iter()
+        .flat_map(|c| &c.points)
+        .filter(|p| p.pin_wrong.is_some() && p.pin.as_ref().is_some_and(|o| o.built))
+        .count();
+    if wrong > 0 {
+        let _ = write!(
+            summary,
+            " {wrong} of the pin's bodies are known to be wrong."
+        );
+    }
     if not_run > 0 {
         let _ = write!(summary, " {not_run} could not be run.");
     }

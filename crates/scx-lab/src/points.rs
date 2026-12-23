@@ -50,6 +50,10 @@
 //!
 //! A note written or changed says "failure" (or "fails") or "open question" in so many words.
 //!
+//! `pin_wrong SLUG` on a known point says the pin's body is wrong though its own check passes it
+//! (PF7108), SLUG the docs/12 entry: the point is scx's gap, not a body only the pin builds, and a
+//! valid body of scx's there is judged by hand, never adopted for agreeing with the pin.
+//!
 //! A `truth` point (PF6093) is for where both kernels may build but the pin is wrong, and the
 //! right answer is derived from the construction: `expect truth V tol T bug SLUG`, V the true
 //! volume (mm^3), T the allowance (mm^3, above 0: the derivation's own convergence and scx's
@@ -546,6 +550,9 @@ pub struct TestPoint {
     pub values: Point,
     /// The pin's recorded answer.
     pub pin: Answer,
+    /// The docs/12 slug of the pin's body, where it is wrong though its check passes it: at a
+    /// known point only (a truth or a refusal names its own).
+    pub pin_wrong: Option<String>,
     /// What scx is expected to do.
     pub expect: Expect,
     /// The twin gate's known discrepancies at this point, a NURBS twin ([`twin_compare`]):
@@ -759,6 +766,7 @@ struct Draft {
     mode: Option<Mode>,
     values: Point,
     pin: Option<Answer>,
+    pin_wrong: Option<String>,
     expect: Option<String>,
     scx: Option<Answer>,
     twin_known: Vec<TwinKnown>,
@@ -804,6 +812,11 @@ impl Draft {
         if matches!(expect, Expect::Known(_)) && self.row.is_none() {
             return Err(at("a known failure is owned by a row: a row line"));
         }
+        if self.pin_wrong.is_some() && !(matches!(expect, Expect::Known(_)) && pin.valid()) {
+            return Err(at(
+                "a pin_wrong line is for a known failure where the pin's body passes its check",
+            ));
+        }
         if self.values.is_empty() {
             return Err(at("no param lines (a point is every parameter's value)"));
         }
@@ -819,6 +832,7 @@ impl Draft {
             mode: self.mode.unwrap_or(Mode::Sample),
             values: self.values,
             pin,
+            pin_wrong: self.pin_wrong,
             expect,
             twin_known: self.twin_known,
             equivalence: self.equivalence,
@@ -938,6 +952,13 @@ impl PointFile {
                                 .map_err(|at| bad(&format!("{k}: not JSON (byte {at})")))?;
                             *slot = Some(Answer::from_json(&j).map_err(|e| bad(&e))?);
                         }
+                        "pin_wrong" => {
+                            once(d.pin_wrong.is_some())?;
+                            if !plain_slug(rest) {
+                                return Err(bad("`pin_wrong SLUG`: the docs/12 entry"));
+                            }
+                            d.pin_wrong = Some(rest.to_string());
+                        }
                         "expect" => {
                             once(d.expect.is_some())?;
                             d.expect = Some(rest.to_string());
@@ -998,6 +1019,9 @@ impl PointFile {
                 let _ = writeln!(out, "  param {k} {}", v.text());
             }
             let _ = writeln!(out, "  pin {}", p.pin.json().line());
+            if let Some(b) = &p.pin_wrong {
+                let _ = writeln!(out, "  pin_wrong {b}");
+            }
             let _ = writeln!(out, "  expect {}", p.expect.line());
             if let Expect::Known(a) = &p.expect {
                 let _ = writeln!(out, "  scx {}", a.json().line());
@@ -1499,6 +1523,12 @@ pub fn judge(p: &TestPoint, answer: &Answer) -> Status {
                 // a valid body in place of a valid one, or one that lost a recorded measure:
                 // the pin agreeing, or failing, does not say it is right
                 Status::Regressed(by_hand(answer, was))
+            } else if let (true, Some(bug)) = (answer.valid(), &p.pin_wrong) {
+                Status::Regressed(format!(
+                    "scx builds now ({}), and the pin's body is wrong (docs/12 {bug}): judge it \
+                     against the derivation by hand and write `expect truth`",
+                    describe(answer)
+                ))
             } else if answer.valid() && !matches!(now, Agreement::Differ(_)) {
                 // a refusal built, or an invalid body repaired (its volume may move with it)
                 Status::Fixed(now)
@@ -1739,6 +1769,7 @@ pub fn new_point(
         mode,
         values: case.point.clone(),
         pin: pin.clone(),
+        pin_wrong: None,
         expect: Expect::Match,
         twin_known: Vec::new(),
         equivalence: None,
@@ -1815,9 +1846,43 @@ mod tests {
             mode: Mode::Sample,
             values,
             pin,
+            pin_wrong: None,
             expect,
             twin_known: Vec::new(),
             equivalence: None,
+        }
+    }
+
+    /// PF7108: where the pin's valid body is wrong, a body of scx's equal to it is not a fix;
+    /// the line reads back, and is for a known point whose pin body passes its check.
+    #[test]
+    fn a_wrong_pin_body_is_not_a_fix_to_reach() {
+        let mut p = point(clean(10.0), Expect::Known(refused(3, "blend_trim")));
+        assert!(matches!(judge(&p, &clean(10.0)), Status::Fixed(_)));
+        p.pin_wrong = Some("a-slug".to_string());
+        assert!(matches!(judge(&p, &clean(10.0)), Status::Regressed(_)));
+        assert!(matches!(
+            judge(&p, &refused(3, "blend_trim")),
+            Status::Holds
+        ));
+        let file = |p: TestPoint| PointFile {
+            pin_commit: "6b3886e7c2".to_string(),
+            points: vec![p],
+        };
+        let f = file(p.clone());
+        assert_eq!(PointFile::parse(&f.to_text()), Ok(f));
+        for bad in [
+            TestPoint {
+                expect: Expect::Match,
+                ..p.clone()
+            },
+            TestPoint {
+                pin: refused(3, "NoRoom"),
+                ..p
+            },
+        ] {
+            let e = PointFile::parse(&file(bad).to_text()).unwrap_err();
+            assert!(e.contains("pin_wrong"), "{e}");
         }
     }
 

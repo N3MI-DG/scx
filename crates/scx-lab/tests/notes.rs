@@ -82,6 +82,7 @@ fn point(name: &str, w: &str, expect: &str, scx: Outcome, pin: Outcome) -> Point
         values: BTreeMap::from([("w".into(), w.into()), ("blend".into(), "round".into())]),
         row: (expect == "known").then(|| "PF100".into()),
         expect: expect.into(),
+        pin_wrong: None,
         scx: Some(scx),
         pin: Some(pin),
         error: None,
