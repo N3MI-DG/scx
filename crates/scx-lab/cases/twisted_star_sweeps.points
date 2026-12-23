@@ -664,7 +664,7 @@ point arc9_along
   expect truth 1704.04012577 tol 0.0001 bug controlled-sweep-past-arc-axis
 
 point arc9_along_nurbs
-  note NURBS twin of arc9_along: Brett's report (PF7090), the 16 edges along the path: V = th times the integral of |x - rp| over the filleted section (tests/swept.rs rounds_along_an_arc) = 1704.040126. The pin counts the tip past the axis negative. Allowance: scx's bands are up to 4.7e-6 mm off the exact tori, inside the 1e-5 resolution.
+  note NURBS twin of arc9_along: Brett's report (PF7090), the 16 edges along the path: V = th times the integral of |x - rp| over the filleted section (tests/swept.rs rounds_along_an_arc) = 1704.040126. The pin counts the tip past the axis negative. Failure: scx refuses the images of faces it rounds.
   row PF7160
   mode sample
   param L 10.0
@@ -716,7 +716,7 @@ point arc9_tips
   expect truth 1703.404347894 tol 0.0001 bug controlled-sweep-past-arc-axis
 
 point arc9_tips_nurbs
-  note NURBS twin of arc9_tips: The 4 tips: V = th times the integral of |x - rp| over the filleted section (tests/swept.rs rounds_along_an_arc) = 1703.404348. The pin counts the tip past the axis negative. Allowance: scx's bands are up to 4.7e-6 mm off the exact tori, inside the 1e-5 resolution.
+  note NURBS twin of arc9_tips: The 4 tips: V = th times the integral of |x - rp| over the filleted section (tests/swept.rs rounds_along_an_arc) = 1703.404348. The pin counts the tip past the axis negative. Failure: scx refuses the images of faces it rounds.
   row PF7160
   mode sample
   param L 10.0
@@ -768,7 +768,7 @@ point arc9_roots
   expect truth 1706.756274629 tol 0.0001 bug controlled-sweep-past-arc-axis
 
 point arc9_roots_nurbs
-  note NURBS twin of arc9_roots: The 8 roots: V = th times the integral of |x - rp| over the filleted section (tests/swept.rs rounds_along_an_arc) = 1706.756275. The pin counts the tip past the axis negative. Allowance: scx's bands are up to 4.7e-6 mm off the exact tori, inside the 1e-5 resolution.
+  note NURBS twin of arc9_roots: The 8 roots: V = th times the integral of |x - rp| over the filleted section (tests/swept.rs rounds_along_an_arc) = 1706.756275. The pin counts the tip past the axis negative. Failure: scx refuses the images of faces it rounds.
   row PF7160
   mode sample
   param L 10.0
@@ -820,7 +820,7 @@ point arc9_holes
   expect truth 1706.815945984 tol 0.0001 bug controlled-sweep-past-arc-axis
 
 point arc9_holes_nurbs
-  note NURBS twin of arc9_holes: The 4 hole corners: V = th times the integral of |x - rp| over the filleted section (tests/swept.rs rounds_along_an_arc) = 1706.815946. The pin counts the tip past the axis negative. Allowance: scx's bands are up to 4.7e-6 mm off the exact tori, inside the 1e-5 resolution.
+  note NURBS twin of arc9_holes: The 4 hole corners: V = th times the integral of |x - rp| over the filleted section (tests/swept.rs rounds_along_an_arc) = 1706.815946. The pin counts the tip past the axis negative. Failure: scx refuses the images of faces it rounds.
   row PF7160
   mode sample
   param L 10.0
@@ -872,7 +872,7 @@ point arc12_along
   expect match
 
 point arc12_along_nurbs
-  note NURBS twin of arc12_along: The section clear of the bend's axis, the 16 edges along the path rounded: 2271.654407 by the integral of |x - rp| over the filleted section (tests/swept.rs rounds_along_an_arc).
+  note NURBS twin of arc12_along: The section clear of the bend's axis, the 16 edges along the path rounded: 2271.654407 by the integral of |x - rp| over the filleted section (tests/swept.rs rounds_along_an_arc). Failure: scx refuses the images of faces it rounds.
   row PF7160
   mode sample
   param L 10.0
@@ -900,7 +900,7 @@ point arc12_along_nurbs
   equivalence required the images are the same faces, so the rounded body is one solid: scx builds it from the analytic faces and refuses the images
 
 point arc30_root_vertex
-  note The three edges at a root of the end cap: both kernels build them, scx 5686.817786 and the pin 5686.817945, 1.6e-4 apart. Which is right is not known.
+  note The three edges at a root of the end cap: both kernels build them, scx 5686.817786 and the pin 5686.817945, 1.6e-4 apart. Open question: which is right is not known.
   row PF7124
   mode sample
   param L 10.0
@@ -926,7 +926,7 @@ point arc30_root_vertex
   scx {"area":3881.940150416354,"edges":58,"faces":22,"outcome":"warned","rank":3,"vertices":38,"volume":5686.8177857035325}
 
 point arc30_root_vertex_nurbs
-  note NURBS twin of arc30_root_vertex: The three edges at a root of the end cap: both kernels build them, scx 5686.817786 and the pin 5686.817945, 1.6e-4 apart. Which is right is not known.
+  note NURBS twin of arc30_root_vertex: The three edges at a root of the end cap: both kernels build them, scx 5686.817786 and the pin 5686.817945, 1.6e-4 apart. Failure: scx refuses the images of faces it rounds.
   row PF7124
   mode sample
   param L 10.0
@@ -954,7 +954,7 @@ point arc30_root_vertex_nurbs
   equivalence required the images are the same faces, so the rounded body is one solid: scx builds it from the analytic faces and refuses the images
 
 point arc9_caps
-  note Brett's report (PF7090): rounds on the 36 cap edges where the tip passes the bend's axis. Neither kernel builds them.
+  note Brett's report (PF7090): rounds on the 36 cap edges where the tip passes the bend's axis. Neither kernel builds them. Failure: scx refuses.
   row PF7124
   mode sample
   param L 10.0
@@ -980,7 +980,7 @@ point arc9_caps
   scx {"area":null,"kind":"refused","name":"trace_offset_collapses","node":1,"outcome":"trace_offset_collapses","rank":0,"volume":null}
 
 point arc9_caps_nurbs
-  note NURBS twin of arc9_caps: Brett's report (PF7090): rounds on the 36 cap edges where the tip passes the bend's axis. Neither kernel builds them.
+  note NURBS twin of arc9_caps: Brett's report (PF7090): rounds on the 36 cap edges where the tip passes the bend's axis. Neither kernel builds them. Failure: scx refuses.
   row PF7124
   mode sample
   param L 10.0
@@ -1006,7 +1006,7 @@ point arc9_caps_nurbs
   scx {"area":null,"kind":"refused","name":"trace_too_tight","node":1,"outcome":"trace_too_tight","rank":0,"volume":null}
 
 point arc9_cap1
-  note Brett's report (PF7090): rounds on the end cap's 18 edges where the tip passes the bend's axis. Neither kernel builds them.
+  note Brett's report (PF7090): rounds on the end cap's 18 edges where the tip passes the bend's axis. Neither kernel builds them. Failure: scx refuses.
   row PF7124
   mode sample
   param L 10.0
@@ -1032,7 +1032,7 @@ point arc9_cap1
   scx {"area":null,"kind":"refused","name":"trace_not_two_faces","node":1,"outcome":"trace_not_two_faces","rank":0,"volume":null}
 
 point arc9_cap1_nurbs
-  note NURBS twin of arc9_cap1: Brett's report (PF7090): rounds on the end cap's 18 edges where the tip passes the bend's axis. Neither kernel builds them.
+  note NURBS twin of arc9_cap1: Brett's report (PF7090): rounds on the end cap's 18 edges where the tip passes the bend's axis. Neither kernel builds them. Failure: scx refuses.
   row PF7124
   mode sample
   param L 10.0
@@ -1058,7 +1058,7 @@ point arc9_cap1_nurbs
   scx {"area":null,"kind":"refused","name":"trace_too_tight","node":1,"outcome":"trace_too_tight","rank":0,"volume":null}
 
 point arc9_root_vertex
-  note Brett's report (PF7090): the three edges at a root of the end cap, the tip past the bend's axis. Neither kernel builds them.
+  note Brett's report (PF7090): the three edges at a root of the end cap, the tip past the bend's axis. Neither kernel builds them. Failure: scx refuses.
   row PF7124
   mode sample
   param L 10.0
@@ -1084,7 +1084,7 @@ point arc9_root_vertex
   scx {"area":null,"kind":"unsupported","name":"trace_undecided","node":1,"outcome":"trace_undecided","rank":0,"volume":null}
 
 point arc9_root_vertex_nurbs
-  note NURBS twin of arc9_root_vertex: Brett's report (PF7090): the three edges at a root of the end cap, the tip past the bend's axis. Neither kernel builds them.
+  note NURBS twin of arc9_root_vertex: Brett's report (PF7090): the three edges at a root of the end cap, the tip past the bend's axis. Neither kernel builds them. Failure: scx refuses.
   row PF7124
   mode sample
   param L 10.0
@@ -1110,7 +1110,7 @@ point arc9_root_vertex_nurbs
   scx {"area":null,"kind":"unsupported","name":"geom_rib_trace","node":1,"outcome":"geom_rib_trace","rank":0,"volume":null}
 
 point arc9_hole_vertex
-  note Brett's report (PF7090): the three edges at a hole corner of the end cap, the tip past the bend's axis. The pin builds them on a body that counts the tip's part negative.
+  note Brett's report (PF7090): the three edges at a hole corner of the end cap, the tip past the bend's axis. The pin builds them on a body that counts the tip's part negative. Failure: scx refuses.
   row PF7124
   mode sample
   param L 10.0
@@ -1136,7 +1136,7 @@ point arc9_hole_vertex
   scx {"area":null,"kind":"unsupported","name":"trace_undecided","node":1,"outcome":"trace_undecided","rank":0,"volume":null}
 
 point arc9_hole_vertex_nurbs
-  note NURBS twin of arc9_hole_vertex: Brett's report (PF7090): the three edges at a hole corner of the end cap, the tip past the bend's axis. The pin builds them on a body that counts the tip's part negative.
+  note NURBS twin of arc9_hole_vertex: Brett's report (PF7090): the three edges at a hole corner of the end cap, the tip past the bend's axis. The pin builds them on a body that counts the tip's part negative. Failure: scx refuses.
   row PF7124
   mode sample
   param L 10.0
@@ -1162,7 +1162,7 @@ point arc9_hole_vertex_nurbs
   scx {"area":null,"kind":"unsupported","name":"trace_undecided","node":1,"outcome":"trace_undecided","rank":0,"volume":null}
 
 point arc9_all
-  note Brett's report (PF7090): every edge along the path and on the caps, the tip past the bend's axis. Neither kernel builds them.
+  note Brett's report (PF7090): every edge along the path and on the caps, the tip past the bend's axis. Neither kernel builds them. Failure: scx refuses.
   row PF7124
   mode sample
   param L 10.0
@@ -1188,7 +1188,7 @@ point arc9_all
   scx {"area":null,"kind":"refused","name":"trace_offset_collapses","node":1,"outcome":"trace_offset_collapses","rank":0,"volume":null}
 
 point arc9_all_nurbs
-  note NURBS twin of arc9_all: Brett's report (PF7090): every edge along the path and on the caps, the tip past the bend's axis. Neither kernel builds them.
+  note NURBS twin of arc9_all: Brett's report (PF7090): every edge along the path and on the caps, the tip past the bend's axis. Neither kernel builds them. Failure: scx refuses.
   row PF7124
   mode sample
   param L 10.0
@@ -1214,7 +1214,7 @@ point arc9_all_nurbs
   scx {"area":null,"kind":"refused","name":"trace_too_tight","node":1,"outcome":"trace_too_tight","rank":0,"volume":null}
 
 point arc30_caps
-  note Rounds on the 32 cap edges of the star round an arc clear of its axis: the pin builds them, scx refuses.
+  note Rounds on the 32 cap edges of the star round an arc clear of its axis: the pin builds them, scx refuses. Failure: scx refuses.
   row PF7124
   mode sample
   param L 10.0
@@ -1240,7 +1240,7 @@ point arc30_caps
   scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":1,"outcome":"blend_corner_solve","rank":0,"volume":null}
 
 point arc30_caps_nurbs
-  note NURBS twin of arc30_caps: Rounds on the 32 cap edges of the star round an arc clear of its axis: the pin builds them, scx refuses.
+  note NURBS twin of arc30_caps: Rounds on the 32 cap edges of the star round an arc clear of its axis: the pin builds them, scx refuses. Failure: scx refuses.
   row PF7124
   mode sample
   param L 10.0
@@ -1266,7 +1266,7 @@ point arc30_caps_nurbs
   scx {"area":null,"kind":"refused","name":"trace_too_tight","node":1,"outcome":"trace_too_tight","rank":0,"volume":null}
 
 point arc30_cap1
-  note Rounds on the end cap's 16 edges, the bend clear of the section: the pin builds them, scx refuses.
+  note Rounds on the end cap's 16 edges, the bend clear of the section: the pin builds them, scx refuses. Failure: scx refuses.
   row PF7124
   mode sample
   param L 10.0
@@ -1292,7 +1292,7 @@ point arc30_cap1
   scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":1,"outcome":"blend_corner_solve","rank":0,"volume":null}
 
 point arc30_cap1_nurbs
-  note NURBS twin of arc30_cap1: Rounds on the end cap's 16 edges, the bend clear of the section: the pin builds them, scx refuses.
+  note NURBS twin of arc30_cap1: Rounds on the end cap's 16 edges, the bend clear of the section: the pin builds them, scx refuses. Failure: scx refuses.
   row PF7124
   mode sample
   param L 10.0
@@ -1318,7 +1318,7 @@ point arc30_cap1_nurbs
   scx {"area":null,"kind":"refused","name":"trace_too_tight","node":1,"outcome":"trace_too_tight","rank":0,"volume":null}
 
 point arc30_hole_vertex
-  note The three edges at a hole corner of the end cap: the pin builds them, scx refuses.
+  note The three edges at a hole corner of the end cap: the pin builds them, scx refuses. Failure: scx refuses.
   row PF7124
   mode sample
   param L 10.0
@@ -1344,7 +1344,7 @@ point arc30_hole_vertex
   scx {"area":null,"kind":"defect","name":"blend_finish","node":1,"outcome":"blend_finish","rank":0,"volume":null}
 
 point arc30_hole_vertex_nurbs
-  note NURBS twin of arc30_hole_vertex: The three edges at a hole corner of the end cap: the pin builds them, scx refuses.
+  note NURBS twin of arc30_hole_vertex: The three edges at a hole corner of the end cap: the pin builds them, scx refuses. Failure: scx refuses.
   row PF7124
   mode sample
   param L 10.0
@@ -1370,7 +1370,7 @@ point arc30_hole_vertex_nurbs
   scx {"area":null,"kind":"unsupported","name":"trace_undecided","node":1,"outcome":"trace_undecided","rank":0,"volume":null}
 
 point arc30_all
-  note Every edge along the path and on the caps, the bend clear of the section: the pin builds them, scx refuses.
+  note Every edge along the path and on the caps, the bend clear of the section: the pin builds them, scx refuses. Failure: scx refuses.
   row PF7124
   mode sample
   param L 10.0
@@ -1396,7 +1396,7 @@ point arc30_all
   scx {"area":null,"kind":"unsupported","name":"trace_undecided","node":1,"outcome":"trace_undecided","rank":0,"volume":null}
 
 point arc30_all_nurbs
-  note NURBS twin of arc30_all: Every edge along the path and on the caps, the bend clear of the section: the pin builds them, scx refuses.
+  note NURBS twin of arc30_all: Every edge along the path and on the caps, the bend clear of the section: the pin builds them, scx refuses. Failure: scx refuses.
   row PF7124
   mode sample
   param L 10.0
