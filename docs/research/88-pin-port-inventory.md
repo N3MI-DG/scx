@@ -144854,11 +144854,13 @@ Slow-downs: none.
 - Left, before this row as well: at a knot of the spine where its curvature jumps, the station's plane starts to turn, and a varying
   ball's touch circle jumps though its feet and centre do not (0.03 on `a_touch_circle_where_the_spine_starts_to_bend_is_its_own_sides`).
   `one_branch` compares the feet and the centre only, so a round is still called clear there.
-- Cost, `balls_fold` alone (release, instructions), main | now: the analytic arc 2 -> 3 1.813 G | 1.898 G, 1 -> 5 4.537 G |
-  4.749 G; its twin (refused on main) 2.069 G, 4.654 G. Away from a knot line a join costs one value of the system
-  (`station::root_by`, from the Jacobian the span before enclosed); a Newton root and a point box for each made it 2.471 G.
-  A straight spine with 200 knots, 400 mm: 0.211 G | 0.369 G (its two sides differ by rounding, so each knot is solved on both).
-  The whole op in Sample, main | now | pin: bump 2 -> 3 -> 2 3.295 G | 3.427 G | 1.862 G; its twin refused | 4.220 G | 2.075 G.
+- Cost, the op alone (release, instructions), main | now | pin 6fc7c8262c. Sample: the analytic arc 2 -> 3 2.837 G | 2.956 G | refused,
+  1 -> 5 7.778 G | 8.133 G | refused, 2 -> 3 -> 2 3.115 G | 3.245 G | 1.848 G, 1 -> 2 1.379 G | 1.426 G | 1.663 G. Their twins, refused on main:
+  2 -> 3 3.864 G and 1 -> 5 12.335 G (the pin refuses both), 2 -> 3 -> 2 4.034 G (pin 2.075 G). Prove, twin against analytic: 34.4 G and 22.8 G,
+  245.0 G and 36.4 G (1 -> 5), 29.7 G and 22.3 G.
+- Away from a knot line a join of two spans costs one value of the system (`station::root_by`, from the Jacobian the span before enclosed). At a knot of
+  the spine whose two sides read apart, by rounding or by a turn, each side is solved: 200 such knots once took `balls_fold` from 0.211 G to 0.369 G
+  (an earlier form of this row, not measured again).
 - Left: a station past a sharp jump of curvature can stop at the wrong feet (`station::solve_from` ends at the first step that
   does not shrink); the span is then undecided and the round refused, on a hollow of 3.3 for a ball of 3.
 - Not so proved (a bend past the points' rounding, at any accuracy), a line whose rows' weights keep no one ratio (a torus or a
