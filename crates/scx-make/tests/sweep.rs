@@ -9605,12 +9605,15 @@ fn about_line(p: &[[f64; 2]], at: f64) -> [f64; 3] {
 /// by 2e-6, its cut end one vertex with the profile's corner past it (turned on a leg by the
 /// resolution or less). Rising by no more than the resolution it turns as a plane, at its middle
 /// height, which every edge of the face records its distance from; above it, as its own cone. The
-/// flattening moves the volume by at most half the rise over the sector the side turns.
+/// flattening moves the volume by at most half the rise over the sector the side turns. So too a
+/// side that passes the axis by 1, far away, where the part of it that turns rises by less than the
+/// path's own coordinates round by.
 #[test]
 fn a_nearly_square_side_cut_at_a_mitred_bends_axis_records_its_plane() {
-    let (radius, theta, e) = (2.0, 1.0, 2e-6);
+    let (radius, theta) = (2.0, 1.0);
     let mut faults = Vec::new();
-    for rise in [1e-9, 5e-6, 9.9e-6, 1.01e-5, 2e-5, 1e-3] {
+    let near = [1e-9, 5e-6, 9.9e-6, 1.01e-5, 2e-5, 1e-3].map(|rise| (rise, 2e-6, 0.0));
+    for (rise, e, x) in near.into_iter().chain([(1e-7, 1.0, 2e7)]) {
         let points = [
             [-4.0, -3.0],
             [radius + e, -3.0],
@@ -9618,12 +9621,11 @@ fn a_nearly_square_side_cut_at_a_mitred_bends_axis_records_its_plane() {
             [radius - 1.0, rise],
             [-4.0, -1.0],
         ];
-        let made =
-            bend_between_legs_at(&region(&[polygon(&points)]), radius, theta, [10.0; 2], 0.0);
+        let made = bend_between_legs_at(&region(&[polygon(&points)]), radius, theta, [10.0; 2], x);
         let m = match made {
             Ok(m) => m,
             Err(e) => {
-                faults.push(format!("{rise:e}: {e:?}"));
+                faults.push(format!("{rise:e} at {x:e}: {e:?}"));
                 continue;
             }
         };
@@ -9631,7 +9633,8 @@ fn a_nearly_square_side_cut_at_a_mitred_bends_axis_records_its_plane() {
         let truth = mitred_volume(area, near, far, theta, 20.0);
         let volume = measure_to(&m.body, 1e-13).unwrap().volume;
         let flat = rise <= 1e-5;
-        let allowed = 1e-9 + if flat { 0.25 * rise * theta } else { 0.0 };
+        // (the body's points round by `x * EPSILON`, over at most 1000 of area)
+        let allowed = 1e-9 + if flat { 0.25 * rise * theta } else { 0.0 } + 1e3 * x * f64::EPSILON;
         let full = scx_check::check(
             &m.body,
             &mut PlainCx::new().cx(&doc()),
@@ -9659,19 +9662,24 @@ fn a_nearly_square_side_cut_at_a_mitred_bends_axis_records_its_plane() {
                     continue;
                 };
                 let n = plane.frame().z().as_vec();
+                // the planes nearly square to the axis, whose heights do not round with `x`
+                if n.y.abs() < 0.9 {
+                    continue;
+                }
                 let off = (0..=8)
                     .map(|k| along.min() + (along.max() - along.min()) * f64::from(k) / 8.0)
                     .map(|t| (curve.point(t) - plane.frame().origin()).dot(n).abs())
                     .fold(0.0, f64::max);
                 let bound = u.bound().map_or(0.0, |b| b.acc.length().mm());
                 most = most.max(off);
-                if off > bound + 1e-12 {
+                // (to the rounding of a coordinate there)
+                if off > bound + 1e-12 + x * f64::EPSILON {
                     short.push((off, bound));
                 }
             }
         }
-        // the plane at the middle height is half the rise off its ends
-        let flattened = (most - 0.5 * rise).abs() <= 1e-3 * rise + 1e-12;
+        // the plane at the middle height is half the rise of what turns off its ends
+        let flattened = (most - 0.5 * rise / (1.0 + e)).abs() <= 1e-3 * rise + 1e-12;
         if !clean
             || !bad.is_empty()
             || (volume - truth).abs() > allowed
@@ -9679,7 +9687,7 @@ fn a_nearly_square_side_cut_at_a_mitred_bends_axis_records_its_plane() {
             || (flat && !flattened)
         {
             faults.push(format!(
-                "{rise:e}: clean {clean}, {bad:?}, volume off {:e} of {allowed:e}, uses {short:?}, off a plane by {most:e}",
+                "{rise:e} at {x:e}: clean {clean}, {bad:?}, volume off {:e} of {allowed:e}, uses {short:?}, off a plane by {most:e}",
                 volume - truth
             ));
         }

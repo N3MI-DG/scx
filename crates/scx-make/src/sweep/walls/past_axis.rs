@@ -60,8 +60,6 @@ pub(super) struct Sector {
     bits: Vec<usize>,
     circle: Option<Arc2>,
     surface: Surface,
-    /// Whether it is the plane that stands for a line rising along the axis.
-    flattened: bool,
     /// A cone's or a revolution's `v` at the segment's start and end.
     v: Option<[f64; 2]>,
 }
@@ -638,8 +636,6 @@ impl Bent {
                 Ok(Sector {
                     bits: group,
                     circle,
-                    flattened: matches!(surface, Surface::Plane(_))
-                        && !self.square(Some(&a.segment)),
                     surface,
                     v,
                 })
@@ -1078,10 +1074,8 @@ impl Build<'_, '_> {
             let Surface::Plane(plane) = &s.surface else {
                 return self.asm.face_between(s.surface.clone(), &[uses], sides);
             };
-            if !s.flattened {
-                return self.asm.face_between(s.surface.clone(), &[uses], sides);
-            }
-            // the plane stands for a line that rises: each edge says how far off it runs
+            // the plane stands for a line that is not square to the axis, whatever its own bit
+            // rises by: each edge says how far off it runs
             let mut bounds = Vec::with_capacity(uses.len());
             for &(e, _) in &uses {
                 let (curve, along) = self
