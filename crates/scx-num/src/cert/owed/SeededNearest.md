@@ -13,13 +13,15 @@ towards their nearest pair; a face point off its face is dropped. A pair with a 
 a cone is searched instead by moving both its points at once (`contact/sampled/joint.rs`, row
 PF6726, no pin method: the pin's rounds read too far there): half the squared distance is
 minimised over both features' parameters by damped Newton steps, at most 128 of them, from the
-seed and, between two faces, from the middles of at most 128 pairs of their spans, the nearest
-boxes first. The nearest kept pair is the witness and its distance the answer. A minimum no seed
-or span's middle leads to is missed, a search may stop at a pair only locally nearest, and an edge
-fitted to its faces has the rounds alone: a `d` above 0 does not show that the bodies are clear of
-each other. The
-bracket is `[0, d]`: the witness's points are boundary points, so `d` bounds the gap above;
-nothing is proved below it.
+seed and, between two faces, from the middles of at most 128 pairs of their spans whose boxes are
+nearer than the nearest pair kept, the nearest boxes first, then the nearest box middles, then the
+spans' order. That iteration may stall, or reach its cap, before even a local minimum (past a pole
+it looks along eight meridians only); the pair it ends at is kept as an upper bound like any
+other. The nearest kept pair is the witness and its distance the answer. A minimum no seed or
+span's middle leads to is missed, and an edge fitted to its faces has the rounds alone: a `d`
+above 0 does not show that the bodies are clear of each other. Work that runs out and a stop end
+the search with the nearest pair kept so far, told apart. The bracket is `[0, d]`: the witness's
+points are boundary points, so `d` bounds the gap above; nothing is proved below it.
 Arms prove+sample: `scx_bodyq::faces_contact`'s certified best-first search is the Prove arm
 and runs under `Proofs::Prove` and `Proofs::Defer`. A decision site (class `decision`): the
 caller reads the distance as the bodies' least distance (SolidCraft's clearance and stand-off

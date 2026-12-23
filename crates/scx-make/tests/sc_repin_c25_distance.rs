@@ -6,7 +6,8 @@
 //! points onto the faces in turn hardly moves them towards the line the bodies face each other
 //! along; the sampled arm finds it from the features' axes (row PF6542). Every distance is
 //! derived by hand from the makers' values. The same bodies with faces written as their exact
-//! NURBS forms read the same (row PF6726), never further than the projection rounds alone; the
+//! NURBS forms read the same (row PF6726), never further than the projection rounds alone by
+//! more than 1e-9 of the size; the
 //! certified arm's bracket holds the same distances.
 
 #![allow(
@@ -417,7 +418,10 @@ fn classes(gap: f64) -> Vec<(&'static str, Brep, Brep, f64)> {
 
 /// The same bodies with the faces of one, the other or both written as NURBS surfaces. No kind
 /// is recognised: both points are moved at once over the two surfaces' own parameters (row
-/// PF6726). The projection rounds alone read up to 0.0088 for a ball touching a plate.
+/// PF6726). Each distance is held to the derived one within 1e-9 of the size, and by itself to
+/// the projection rounds' plus the same 1e-9 of the size: at a gap where both are right either
+/// may be the longer by a rounding. The rounds alone read up to 0.0088 for a ball touching a
+/// plate.
 #[test]
 fn bodies_written_as_nurbs_are_never_read_further_than_by_the_rounds() {
     let mut failed = Vec::new();

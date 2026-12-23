@@ -62,15 +62,15 @@ impl Place {
     }
 }
 
-/// The spline sheet of degrees 2 and 1 with rows `(x, z)` along `u` on `knots`, straight in `y`
-/// between `ys`.
+/// The spline sheet with rows `(x, z)` along `u` on `knots`, of the degree their counts give,
+/// straight in `y` between `ys`.
 fn swept(place: Place, knots: Vec<f64>, rows: &[[f64; 2]], ys: [f64; 2]) -> Brep {
     let points = rows
         .iter()
         .flat_map(|&[x, z]| ys.map(|y| place.point([x, y, z])))
         .collect();
     let surface = NurbsSurface::new(
-        KnotVector::new(2, knots).unwrap(),
+        KnotVector::new(knots.len() - rows.len() - 1, knots).unwrap(),
         KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
         Net::new(rows.len(), 2, points).unwrap(),
         None,
@@ -221,6 +221,68 @@ fn a_seed_in_one_valley_does_not_hide_a_deeper_one() {
         );
     }
     none(&failed);
+}
+
+/// The quartic `z(x)` over `x` in `[0, 4]`, of one span, with `z'` nought at `x` = 1, 5/4 and 2:
+/// low at 1, where it is 1/32, and at 2, where it touches the flat sheet `z = 0`. Seeded at 1,
+/// in either order: the span pair that holds that low place holds the contact too.
+#[test]
+fn a_low_place_does_not_hide_a_contact_in_the_same_spans() {
+    let mut failed = Vec::new();
+    let z = [5.0, -10.0, 21.0, -38.0, 61.0].map(|z| z / 8.0);
+    let rows: Vec<_> = z.iter().zip(0..).map(|(&z, i)| [f64::from(i), z]).collect();
+    let knots = [[0.0; 5], [1.0; 5]].concat();
+    for place in Place::ALL {
+        let a = swept(place, knots.clone(), &rows, [-1.0, 1.0]);
+        let s = flat(place, [0.0, -1.0, 0.0], [4.0, 0.0, 0.0], [0.0, 2.0, 0.0]);
+        let b = with_cx(|cx| scx_make::nurbs_sheet(s, None, cx).unwrap().body);
+        let on_a = (only_face(&a), place.at([1.0, 0.0, 1.0 / 32.0]));
+        let on_b = (only_face(&b), place.at([1.0, 0.0, 0.0]));
+        for (x, y, a, b, order) in [
+            (&a, &b, on_a, on_b, "quartic first"),
+            (&b, &a, on_b, on_a, "flat first"),
+        ] {
+            let what = format!("{place:?}, {order}");
+            reads(&mut failed, (x, y), &[NearSeed { a, b }], 0.02, 0.0, &what);
+        }
+    }
+    none(&failed);
+}
+
+/// Two flat unit squares 2 apart, each a spline of 24 by 24 spans: every one of the 576 by 576
+/// pairs of spans is within reach, and is paid for. With work enough for the seed and the two
+/// lists of spans but for few of the pairs the search ends short, and still has the seed's pair.
+#[test]
+fn span_pairs_past_the_work_given_leave_the_pair_found() {
+    const SIDE: usize = 24;
+    let at = |i: usize| i as f64 / SIDE as f64;
+    let sheet = |z: f64| {
+        let knots = || {
+            let inner = (0..=SIDE).map(at);
+            let knots = [0.0].into_iter().chain(inner).chain([1.0]).collect();
+            KnotVector::new(1, knots).unwrap()
+        };
+        let points = (0..=SIDE)
+            .flat_map(|i| (0..=SIDE).map(move |j| Point3::new(at(i), at(j), z).to_array()))
+            .collect();
+        let net = Net::new(SIDE + 1, SIDE + 1, points).unwrap();
+        let s = NurbsSurface::new(knots(), knots(), net, None).unwrap();
+        with_cx(|cx| scx_make::nurbs_sheet(s, None, cx).unwrap().body)
+    };
+    let (a, b) = (sheet(0.0), sheet(2.0));
+    let seed = [NearSeed {
+        a: (only_face(&a), Point3::new(0.5, 0.5, 0.0)),
+        b: (only_face(&b), Point3::new(0.5, 0.5, 2.0)),
+    }];
+    let (spans, pairs) = (2 * 576, 576 * 576);
+    let (g, whole, work) = sampled((&a, &b), &seed, 1e-3, true, 1 << 28);
+    assert!(whole && work > pairs, "{work} units");
+    assert!((between(&g).unwrap() - 2.0).abs() < 1e-9);
+    let given = 4 * spans;
+    let (g, whole, work) = sampled((&a, &b), &seed, 1e-3, true, given);
+    println!("{work} units of {given}");
+    assert!(!whole, "{work} units");
+    assert!((between(&g).unwrap() - 2.0).abs() < 1e-9);
 }
 
 /// The horizontal way for `g` between walls that lean 3 in 20.

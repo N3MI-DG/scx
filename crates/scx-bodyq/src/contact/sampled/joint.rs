@@ -9,8 +9,8 @@
 //! ([`super::facing`]). So half the squared distance is minimised over the parameters of both
 //! features together, by Newton's step on its own second derivatives, damped until it goes
 //! down (Levenberg): where the features touch, and that second derivative vanishes, each step
-//! still takes a third of what is left; where they are apart it closes as a square. A step is taken along the faces' tangent planes and each
-//! point put back on its face ([`Sheet::landed`]), with the faces' curvature for second
+//! still takes a third of what is left; where they are apart it closes as a square. A step is
+//! taken along the faces' tangent planes and each point put back on its face ([`Sheet::landed`]), with the faces' curvature for second
 //! derivatives, not the parameters': beside a pole, where a straight way in `u` and `v` is a
 //! tight arc on the face, a step in the parameters pulls the two points apart sideways, and was
 //! refused until it hardly moved (1e-4 too far a hair from a ball's pole).
@@ -24,14 +24,17 @@
 //! edge it is. A step that ends on a seam or at a pole goes on from its other side, or along
 //! the meridian that goes down fastest ([`Joint::across`]).
 //!
-//! One search finds one low place. Two faces may have several, and the seeds give one start a
-//! pair of faces, so a search also starts at the middles of each pair of the faces' spans (the
-//! pieces between a NURBS face's knots, a quarter turn of a cone) whose boxes are nearer than
-//! the nearest pair found, the nearest boxes first ([`spans`]).
+//! One search finds one low place, or stalls short of one; either way its pair of points lies
+//! on the features and is an upper bound. Two faces may have several low places, and the seeds
+//! give one start a pair of faces, so a search also starts at the middles of pairs of the
+//! faces' spans (the pieces between a NURBS face's knots, a quarter turn of a cone) whose boxes
+//! are nearer than the nearest pair kept: the [`MAX_STARTS`] nearest boxes, in the order of
+//! [`Start`], whether or not a search has been in those spans before ([`spans`],
+//! [`shortlist`]).
 
 use core::ops::ControlFlow;
 
-use scx_algo::box_tree::BoxTree;
+use scx_algo::box_tree::{BoxTree, Overlaps};
 use scx_brep::{EdgeShape, Face, UvSide};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
@@ -62,9 +65,12 @@ const DAMPINGS: usize = 40;
 /// The least sine between a face's two partials that gives it a normal.
 const LEAST_SQUARE: f64 = 1e-9;
 
-/// Meridians looked along from a pole: the slope along them is a cosine of the turn, so one of
-/// eight goes down wherever any does by more than a rounding.
+/// Meridians looked along from a pole. A sample: on a cone the slope along them is a constant
+/// and a cosine of the turn, which may go down over a range too narrow for any of these.
 const MERIDIANS: usize = 8;
+
+/// Most pairs of spans a search of two faces starts from, and most kept while they are listed.
+const MAX_STARTS: usize = MAX_FACE_PAIRS;
 
 /// The parameters of a pair: the first feature's two, then the second's.
 type Params = [f64; 4];
@@ -336,7 +342,8 @@ impl<'a> Joint<'a> {
         })
     }
 
-    /// The low place reached from `w`: its parameters. A unit of `budget` a step.
+    /// The parameters reached from `start`, no farther apart than there: a low place, or where
+    /// no step went down any more or [`STEPS`] ran out. A unit of `budget` a step.
     pub(super) fn descend(
         &self,
         _: &Licence<'_>,
@@ -494,10 +501,13 @@ impl<'a> Joint<'a> {
                     to
                 };
                 let is_here = |uv| sheet.point(uv).is_some_and(|p| p.distance(here) <= same);
+                // Two samples, not a proof that the whole row is one point: the meridian gone to
+                // is asked as well.
                 if is_here(with(0.5 * (lo + hi))) && is_here(with(0.75 * lo + 0.25 * hi)) {
                     let step = (hi - lo) / MERIDIANS as f64;
                     let least = (0..MERIDIANS)
                         .map(|i| with(lo + step * (i as f64 + 0.5)))
+                        .filter(|&to| is_here(to))
                         .filter_map(|to| Some((inward(to, other)?, to)))
                         .min_by(|x, y| x.0.total_cmp(&y.0));
                     if let Some((slope, to)) = least
@@ -614,8 +624,9 @@ struct Span {
 }
 
 /// The pieces of `sheet`'s face that may hold a point of it: a NURBS face's between its knots,
-/// another's by quarters of a turn, or of the box, in each direction. None for an edge.
-fn spans(sheet: &Sheet<'_>, budget: &mut Budget) -> Result<Vec<Span>, BodyqError> {
+/// another's by quarters of a turn, or of the box, in each direction. None for an edge. A unit
+/// of `budget` a piece.
+fn spans(sheet: &Sheet<'_>, budget: &mut Budget, stop: &Stop) -> Result<Vec<Span>, BodyqError> {
     let Feature::Face(face) = sheet.of else {
         return Ok(Vec::new());
     };
@@ -653,6 +664,7 @@ fn spans(sheet: &Sheet<'_>, budget: &mut Budget) -> Result<Vec<Span>, BodyqError
             let (&[u0, u1], &[v0, v1]) = (u, v) else {
                 continue;
             };
+            stop.check()?;
             budget.charge(1)?;
             let Some(uv) = Extent2d::from_bounds(u0, v0, u1, v1) else {
                 continue;
@@ -668,12 +680,73 @@ fn spans(sheet: &Sheet<'_>, budget: &mut Budget) -> Result<Vec<Span>, BodyqError
     Ok(out)
 }
 
-/// Gives `take` the low places of the distance between the features of `joint`: the one the
-/// seed point `pb` near the second leads to, and for two faces those the pairs of their spans
-/// lead to whose boxes are nearer than the nearest pair kept, until it breaks off. `take`
+/// A pair of spans to start from: the distance of their boxes, that of the boxes' middles, and
+/// the spans' places in their lists. Nearer comes first by those four in turn.
+#[derive(Clone, Copy, Debug)]
+struct Start {
+    gap: f64,
+    middles: f64,
+    spans: (usize, usize),
+}
+
+impl Start {
+    fn before(&self, other: &Self) -> bool {
+        self.gap
+            .total_cmp(&other.gap)
+            .then(self.middles.total_cmp(&other.middles))
+            .then(self.spans.cmp(&other.spans))
+            .is_lt()
+    }
+}
+
+/// The first [`MAX_STARTS`] of the pairs of a span of `sa` and one of `sb` whose boxes are
+/// nearer than `least`, in the order of [`Start`]. No more are ever held: the pairs are read one
+/// by one, a unit of `budget` each and one a span of `sa`.
+fn shortlist(
+    sa: &[Span],
+    sb: &[Span],
+    least: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Start>, BodyqError> {
+    let mut unit = || -> Result<(), BodyqError> {
+        stop.check()?;
+        Ok(budget.charge(1)?)
+    };
+    let tree = BoxTree::new(&sb.iter().map(|s| s.bx).collect::<Vec<_>>());
+    let mut space = Overlaps::new();
+    let mut kept: Vec<Start> = Vec::with_capacity(MAX_STARTS + 1);
+    for (i, x) in sa.iter().enumerate() {
+        unit()?;
+        let end = tree.visit(&x.bx, least, &mut space, |j, bx| {
+            if let Err(e) = unit() {
+                return ControlFlow::Break(e);
+            }
+            let start = Start {
+                gap: boxes_apart(&x.bx, bx),
+                middles: x.bx.mid().distance(bx.mid()),
+                spans: (i, j),
+            };
+            let full = kept.len() == MAX_STARTS;
+            if start.gap < least && !(full && kept.last().is_some_and(|l| l.before(&start))) {
+                kept.insert(kept.partition_point(|k| k.before(&start)), start);
+                kept.truncate(MAX_STARTS);
+            }
+            ControlFlow::Continue(())
+        });
+        if let ControlFlow::Break(e) = end {
+            return Err(e);
+        }
+    }
+    Ok(kept)
+}
+
+/// Gives `take` the pairs of points that searches of `joint` end at: from the seed point `pb`
+/// near the second feature, and for two faces from the middles of the pairs of their spans in
+/// [`shortlist`] whose boxes are nearer than the nearest pair kept, until it breaks off. `take`
 /// answers with the nearest distance kept, and `seeded` is how far apart the features may be
-/// by their seed. A place is given as soon as it is found, so a budget that ends here loses
-/// none.
+/// by their seed. A pair is given as soon as it is found, so a budget that ends or a stop
+/// loses none.
 pub(super) fn nearest(
     licence: &Licence<'_>,
     joint: &Joint<'_>,
@@ -683,13 +756,11 @@ pub(super) fn nearest(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<ControlFlow<()>, BodyqError> {
-    let mut found: Vec<Params> = Vec::new();
     let mut least = seeded;
-    let mut run = |w: Params, found: &mut Vec<Params>, least: &mut f64, budget: &mut Budget| {
+    let mut run = |w: Params, least: &mut f64, budget: &mut Budget| {
         let Some(w) = joint.descend(licence, w, budget, stop)? else {
             return Ok(ControlFlow::Continue(()));
         };
-        found.push(w);
         let Some((p, q)) = joint.pair(licence, w, budget, stop)? else {
             return Ok(ControlFlow::Continue(()));
         };
@@ -703,7 +774,7 @@ pub(super) fn nearest(
     };
     if let Some((q, [s, t])) = joint.b.start(licence, pb, budget, stop)?
         && let Some((_, [u, v])) = joint.a.start(licence, q, budget, stop)?
-        && run([u, v, s, t], &mut found, &mut least, budget)?.is_break()
+        && run([u, v, s, t], &mut least, budget)?.is_break()
     {
         return Ok(ControlFlow::Break(()));
     }
@@ -716,34 +787,88 @@ pub(super) fn nearest(
     {
         return Ok(ControlFlow::Continue(()));
     }
-    let (sa, sb) = (spans(&joint.a, budget)?, spans(&joint.b, budget)?);
-    let tree = |s: &[Span]| BoxTree::new(&s.iter().map(|s| s.bx).collect::<Vec<_>>());
-    let mut pairs = Vec::new();
-    for (i, j) in tree(&sa).pairs(&tree(&sb), least) {
-        if let (Some(x), Some(y)) = (sa.get(i), sb.get(j)) {
-            let gap = boxes_apart(&x.bx, &y.bx);
-            pairs.push((gap, x.bx.mid().distance(y.bx.mid()), x, y));
-        }
-    }
-    pairs.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.total_cmp(&y.1)));
-    let mut starts = 0;
-    for (gap, _, x, y) in pairs {
-        if gap >= least || starts == MAX_FACE_PAIRS {
+    let (sa, sb) = (
+        spans(&joint.a, budget, stop)?,
+        spans(&joint.b, budget, stop)?,
+    );
+    for start in shortlist(&sa, &sb, least, budget, stop)? {
+        if start.gap >= least {
             break;
         }
-        // A pair of spans a low place was found in is taken to have no other.
-        let held = found.iter().any(|&[u, v, s, t]| {
-            x.uv.contains_point(Point2::new(u, v), 0.0)
-                && y.uv.contains_point(Point2::new(s, t), 0.0)
-        });
-        if held {
+        let (i, j) = start.spans;
+        let (Some(x), Some(y)) = (sa.get(i), sb.get(j)) else {
             continue;
-        }
-        starts += 1;
+        };
         let (m, n) = (x.uv.mid(), y.uv.mid());
-        if run([m.x, m.y, n.x, n.y], &mut found, &mut least, budget)?.is_break() {
+        if run([m.x, m.y, n.x, n.y], &mut least, budget)?.is_break() {
             return Ok(ControlFlow::Break(()));
         }
     }
     Ok(ControlFlow::Continue(()))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    const SIDE: usize = 12;
+
+    /// The boxes of a flat unit square at `z` cut into [`SIDE`] by [`SIDE`].
+    fn grid(z: f64) -> Vec<Span> {
+        let at = |i: usize| i as f64 / SIDE as f64;
+        (0..SIDE * SIDE)
+            .map(|k| {
+                let (i, j) = (k / SIDE, k % SIDE);
+                let (x0, y0, x1, y1) = (at(i), at(j), at(i + 1), at(j + 1));
+                Span {
+                    uv: Extent2d::from_bounds(x0, y0, x1, y1).unwrap(),
+                    bx: Extent3d::from_corners(Point3::new(x0, y0, z), Point3::new(x1, y1, z))
+                        .unwrap(),
+                }
+            })
+            .collect()
+    }
+
+    /// Two squares 2 apart with a bound of 2.5: every pair of pieces is nearer than that, and
+    /// the first of them all in the order of [`Start`] are given.
+    #[test]
+    fn the_shortlist_is_the_first_of_every_pair() {
+        let (a, b, least) = (grid(0.0), grid(2.0), 2.5);
+        let mut budget = Budget::new(1 << 20);
+        let kept = shortlist(&a, &b, least, &mut budget, &Stop::new()).unwrap();
+        let mut every: Vec<Start> = Vec::new();
+        for (i, x) in a.iter().enumerate() {
+            for (j, y) in b.iter().enumerate() {
+                every.push(Start {
+                    gap: boxes_apart(&x.bx, &y.bx),
+                    middles: x.bx.mid().distance(y.bx.mid()),
+                    spans: (i, j),
+                });
+            }
+        }
+        assert!(every.iter().all(|s| s.gap < least));
+        every.sort_by(|x, y| {
+            (x.gap.total_cmp(&y.gap))
+                .then(x.middles.total_cmp(&y.middles))
+                .then(x.spans.cmp(&y.spans))
+        });
+        let spans = |s: &[Start]| s.iter().map(|s| s.spans).collect::<Vec<_>>();
+        assert_eq!(kept.len(), MAX_STARTS);
+        assert_eq!(spans(&kept), spans(every.get(..MAX_STARTS).unwrap()));
+        assert_eq!(budget.used(), (a.len() + a.len() * b.len()) as u64);
+    }
+
+    #[test]
+    fn a_shortlist_ends_with_its_budget_and_when_stopped() {
+        let (a, b) = (grid(0.0), grid(2.0));
+        let mut budget = Budget::new(100);
+        let short = shortlist(&a, &b, 2.5, &mut budget, &Stop::new());
+        assert!(matches!(short, Err(BodyqError::Exhausted { limit: 100 })));
+        let stop = Stop::new();
+        stop.set();
+        let stopped = shortlist(&a, &b, 2.5, &mut Budget::new(100), &stop);
+        assert!(matches!(stopped, Err(BodyqError::Cancelled)));
+    }
 }
