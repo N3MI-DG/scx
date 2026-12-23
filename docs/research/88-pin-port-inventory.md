@@ -148442,6 +148442,9 @@ nothing is united.
 - **Faces.** A line square to the axis sweeps one face over the leg, the bend and the leg, a hole's too. Up to the resolution past the
   axis it is three faces, as on a bend the profile only touches (the pin's quarter disc, 1.3e-10 past). A wall past the axis has no
   face of the bend (`Wall::Buried` there) and one on each leg.
+- **A side cut at the axis** turns as a plane where it rises along the axis by no more than the resolution, at its middle height, and
+  every edge of that face records how far off it runs; the plane has no pole. Any other turns as its own cone, whose apex is the cut:
+  the cylinder a side nearly along the axis takes elsewhere does not reach the axis.
 - **Which bends** (`sweep/mitred.rs`, from the path and the profile, before anything is built): a turn under a half turn, a line either
   side joined smoothly, no hole reaching the axis, the outer loop one stretch at every height past it, and each leg longer than the
   mitres at its ends by over the resolution and holding the other leg's corner beside the bend, `e sin T` along it (past a
