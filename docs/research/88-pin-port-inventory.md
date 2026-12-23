@@ -148092,4 +148092,5 @@ What is left over the first column is 1.6 to 1.9 % in Sample, 0.6 to 0.8 % in Pr
   stays exact; one past by 5e-10 is `Near`.
 - Tests: scx-blend `a_rail_run_past_its_knots_is_read_between_the_samples` (whole and split; recorded, refused, none); scx-surface
   `a_row_run_on_past_its_generators_end_is_bounded_there_too` (either end).
+- An extended rail that lies on its pcurve may now record a bound of up to a 64th of the zone, where it recorded nothing: the search ends there.
 - sampled: none added. retries: none. slow-downs: a gap search for each use newly read on a plane, none for the ordinary rail.

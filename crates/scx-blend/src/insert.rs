@@ -27467,10 +27467,14 @@ mod tests {
             let large = read(30.0 * zone, over);
             assert!(matches!(large, Between::Off(_)), "{over:?}: {large:?}");
         }
-        // clear of the excursion, or with none, there is nothing to state
+        // clear of the excursion, or with none, the search ends once it is known to within a 64th of
+        // the zone past a thousandth of it
         for (high, over) in [(30.0 * zone, span(0.7, 1.01)), (0.0, whole)] {
             let clear = read(high, over);
-            assert!(matches!(clear, Between::Exact(_)), "{over:?}: {clear:?}");
+            let (Between::Exact(gap) | Between::Within(gap)) = clear else {
+                panic!("{over:?}: {clear:?}");
+            };
+            assert!(gap.mm() <= zone / 32.0, "{over:?}: {gap:?}");
         }
         // a net's curve was proved over its knots, and no farther
         let on = rail(0.0).on_support().clone();
