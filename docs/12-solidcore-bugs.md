@@ -6582,3 +6582,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF6861): the range is cut where the normal turns over; every area is within its stated error.
 - Evidence: scx-mass `tests/turned.rs`; research 88, "PF6861 as built".
 - Row: PF6861 (scx had the same fault). Seen: pin 6fc7c8262c.
+
+
+
+### `pin-round-at-a-cone-rim-s-touch-rolled`
+
+**solidcore rolls the ball over the point where a flat just touches a cone's top rim, where the rounds of the rim and of the flat's outline should meet in a sharp line; a flat a little nearer or farther it refuses.**
+- Input (row PF6586, SolidCraft #26813's body): the cone of radius 100 at z 0 and 50 at z 100, cut by the upright flat y = d; the rim and the flat's outline rounded 5 together. At d = 50 the flat touches the rim at (0, 50, 100) alone.
+- Wanted (Brett's decision D97, 12-22: rounds that run into each other are each cut where they meet, continuous through the touch): 1595947.324257, 1601342.766550 and 1606677.580648 at d = 49.5, 50 and 50.5. Two sources agree to 1e-6: solidcore's own Booleans on the two rounds made apart, and an integral of the body between the two rounds' surfaces (Gauss's rule over height and width).
+- The same at the touch, round 1 to 20: 1602038.865470, 1601952.087246, 1601807.310106, 1601604.300182, 1601342.766550, 1601022.369700, 1600642.724462, 1600203.400572, 1599703.921927, 1599143.765014, 1598522.356686, 1597839.071402, 1597093.227974, 1596284.085815, 1595410.840686, 1594472.619912, 1593468.477004, 1592397.385658, 1591258.233036, 1590049.812246 (the integral; its rounds 1 to 11, 14 also from the Booleans, the outline's round made on the cone carried 40 below its base for 11 and 14: carried 10 only, a round wider than that takes more off).
+- solidcore (pin 784a872481, Sample): 1601254.641119 at d = 50, 12 faces, 88.13 mm3 under the one wanted; `ContinuesInto` at 49.5 and `BlendFailed` at 50.5.
+- With the faces given as exact NURBS (the case's twins, pin 6fc7c8262c) solidcore refuses the touch too, `CornerUnsupported` at rounds 1, 5 and 20; scx refuses there by its old route (PF7026).
+- scx (PF6586): builds the wanted body at the touch at round 0.5 and every whole round 1 to 20, in both modes, to 1.7e-3 mm3 or better; round 0.25 there it refuses (`blend_crease`: the two rounds' section ends off the crossing of their rails; the pin and scx before it built the rolled body, 1602065.932; PF7109). Beside it, d 45 to 60 at rounds 0.5 to 20 (108 sizes), it builds all in Sample but d 49.9 at 7 and 15 and d 52 at 7, and in Prove also not d 49 at 5 (PF6453); solidcore builds 43 of the 108. Row: PF6586 (scx rolled the ball too, fixed). Evidence: crates/scx-blend/tests/touching_flat.rs, case lab `cone_flat_rim`. Seen: pin 784a872481, the sizes on pin 4ea5c83307, the lab's points on 6fc7c8262c.

@@ -96,6 +96,7 @@ mod split_faces;
 pub mod stop;
 mod strip_crossing;
 mod tangent_along;
+mod tangent_ball;
 mod trim;
 mod trim_dropped;
 mod twin_faces;
@@ -110,7 +111,7 @@ pub use boolean::{
 };
 pub use cells::{Faces, Membership, Rule};
 pub use error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported, NurbsSite};
-pub use given::{Fact, Incidences, boolean_given};
+pub use given::{Fact, Incidences, Standing, boolean_given};
 pub use imprint_curves::{Cut, CutRefusal, CutRegion, CutUnsupported, Imprinted, imprint_curves};
 pub use imprint_op::{Imprint, imprint};
 pub use interference::{

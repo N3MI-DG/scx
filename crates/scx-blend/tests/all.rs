@@ -75,6 +75,7 @@ mod closed_tangent_rim;
 mod closing_on_a_seam;
 mod concave_rim_cliff;
 mod cone_chamfer;
+mod cone_contact;
 mod cone_rim_beside_seam;
 mod cone_wall;
 mod conic_root_round;

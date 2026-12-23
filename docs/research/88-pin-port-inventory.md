@@ -148030,3 +148030,76 @@ volumes of the three builds agree to every digit printed:
 | 6 x 4 turned 40, r 1 | 2887 / 29327 | 4249 / 38777 | 2934 / 29501 |
 
 What is left over the first column is 1.6 to 1.9 % in Sample, 0.6 to 0.8 % in Prove.
+
+
+
+## PF6586 as built (12-22): the rounds of a cone's rim and of a flat's outline on it meet in a sharp line
+
+- Case: the cone of radius 100 to 50 over 100, cut by the upright flat y = d, its top rim and the flat's outline rounded
+  together (SolidCraft #26813's body at d = 50, where the flat touches the rim at one point). The pin rolls the ball over
+  the touch and refuses the sizes beside it (docs/12 `pin-round-at-a-cone-rim-s-touch-rolled`). Decision D97: rounds that
+  run into each other are each cut where they meet, at the exact touch too.
+- `scx_blend::cone_flat::first`: the body less what each round takes off alone, decided in closed form from the cone, the
+  planes and the sizes. Asked before `touching_faces::first` (PF2208), which keeps the asks this one does not take.
+- The rounds touch the cone along their rails, stated to the Boolean (`Fact::TangentAlong`, now against a cone too:
+  `scx_boolean::tangent_ball`): the ball of the round's definition meets the cone at the rail alone, proved. The net is read
+  as near that definition as its sampled distance says, so the pair owes `Owed::TangentContact`.
+- Where the two rails cross on the cone (`contact::on_rails`): an edge that bounds the support of a stated contact can meet
+  the round only on its contact line, so stage 2 solves the crossing of the two curves, seen along the support's normal or
+  axis. Read against the round's net, 6e-7 off its cone, the edge crossed up to 2.4e-3 from the rail, and the rail's own span
+  ended at no merged point (`LooseSpan`). A rail is used only once proved to lie on its support; a false fact is refused by stage 2.
+- Which edges are the contact line (`given::covering`): the contact's own proof names the end row of the round's whole
+  surface that is the line (the support's own end of the section, `tangent_ball::rail_row`; the net's rim on a plane,
+  `tangent_along::rim_met`). The stated edges on that row, within their own accuracy in space, are the rails; every other
+  edge must be proved to leave it at its own ends, or the pair is read as any other. A face trimmed short of the row holds
+  no rail. Scanned once a face and support, charged and polled. A round cut square across its rail leaves a sliver of the
+  section, 2e-4 mm long, on the cone beside the rail's end, which is no rail.
+- The proof's strip (`tangent_ball::strip`): the net and the cone stand within `2 e` of each other between the rail and any
+  point they share where the ball is at most half the size of the one touching the cone all round (derived in the module
+  docs), else within `e / k + e`. `e / k + e` everywhere is too wide a bound: it refuses touch rounds 11 and 15 in Prove.
+- The node (`general::RimCrossing::Node`, `faceface::stated_nodes`): the two rounds' section ends where the rim's circle and
+  the round's rail cross. The Boolean proves that crossing on its edges and states it; the intersector takes it only where
+  it proves the two surfaces touch there, crossing, within the resolution of it (`touch_end`, row PF1102), before it traces.
+  Without it, at d 49 round 7, the section stopped 5.3e-5 mm short on the circle and turned there with a radius of 3.4e-5
+  (`TrimShape`, `CurveShape` in Prove; the same sliver in Sample).
+- `scx_curve::circle_gap::one_hyperbola`: the flat's outline is an edge of the body and of what its round takes off, and the
+  search for a crossing of the two along each other is not made, as for two arcs of one circle: 2.7 G of 8.8.
+- PF6453 has the same kind of node between two tori, inside one surface pair: scx-ssi places it there. Here the node lies on
+  edges of both operands, and stage 2 names it.
+- Truth: an integral with no net or Boolean in it, at each height and depth the width left by the balls that fit between the
+  cone and the flat, or the rim's round where less. Faces: 6, or 7 inside the touch where the rim's round meets the flat below
+  the top of the outline's round and parts it.
+- Tests: scx-blend `touching_flat.rs` (rounds 1 to 20 at the touch; d 49 to 51 at rounds 2, 5, 10; a slot, a bar, a pocket),
+  `cone_contact.rs` (the contact, on wrong cones too); scx-boolean `given.rs`
+  `a_tangent_fact_on_an_edge_off_the_face_is_refused` (a rail that is seen as a point).
+- Sizes (cone 100 to 50 over 100; both modes; main 91ed5bf980, pin 4ea5c83307): touch, rounds 0.5 and 1 to 20: all built at the truth
+  within 1.7e-3 mm3, where main and the pin build the rolled body, 0.28 to 2743.6 mm3 under it. Beside, 108 sizes a mode:
+  105 in Sample and 104 in Prove, main and the pin 43. Refused: d 49.9 at 7 and 15, d 52 at 7, d 49 at 5 in Prove, and the
+  touch at 0.25, which main builds rolled.
+- Prove's Full check leaves 11 bodies of right volume undecided (PF7024), with no finding on any of the 260 runs (main: 3). The undecided
+  pairs looked at (seven, of the 13 there were before the last rebases) are the torus and the round where they touch (depth up to 1.0000061e-5 against 1.00000004e-5
+  allowed) and the cone and the round along the rail (`SsiRefused`).
+- One gap for both checks of a stated contact: `tangent_along` (a plane, from the net) and `tangent_ball` (a cone, from the
+  round's definition) read the face through one `NetRead` (PF6977). What a point of the face may stray from the net's points is
+  in the ball's proof too (`NetRead::strayed`), and so is how far the cones' own points stand off the cones about their stored
+  axes (`tangent_ball::leaning`, as PF6987 has it for a plane).
+- The volume's stated bound at d 49.5 rounds 1 and 7 and d 49.9 round 1 is up to 2.3e-3 mm3 since PF6816 (1e-5 before): the crossing
+  beside an end vertex is that vertex now, two edges fewer, the volume the same within 1.3e-8. Why the bound
+  grows with it: not traced.
+- Touch 0.25 (PF7109): stage 2 states the section's right end, `touch_end` proves no contact there, and the trace ends 3.13e-3
+  short of it.
+- Not known: why d 49 round 5 (Prove) and d 49.9 rounds 7 and 15 are refused. Each is `SsiPair` Torus/Procedural, `Unresolved`; the
+  stated node does not change them.
+- Case lab `cone_flat_rim`: 11 points and their NURBS twins. The rounds' twins are refused (PF7026); the unrounded body's at d 50
+  and 49.5 has 5 faces for 4 (PF7110, main the same).
+- The cone is read of the surface the ball rolls on, not of one that surface stands for (`tangent_ball::stands_inside`, for the
+  contact and for its row alike): a stand-in is proved within a distance and to the same side, which bounds neither the ball's
+  angle to it at the foot nor where its parameters are (t2, 1222sD). The 11 lab points and their twins are unchanged by it.
+- NURBS twins (13 distances, rounds 1, 2, 5, 7, 10, 20, both modes): the same answers as main at every size, 26 right, 52 refused and
+  none wrong a mode; read before the node and the rail's row were changed.
+- Costs (instructions:u, release, blend alone, one reading, pin 6fc7c8262c; this / pin, Sample then Prove): touch at round 5
+  6.16 / 2.89 G, 7.12 / 11.49 G; at round 1 5.78 / 2.22 G, 8.35 / 14.77 G. Main and the pin build the other body at the touch.
+- sampled: `Owed::TangentContact` at the cone contact, pending. retries: none. slow-downs: Sample at the touch, 2.1 (round 5) and 2.6
+  times (round 1) the pin: two rounds on plain bodies and four Booleans where the pin's roll takes one Boolean and one blend;
+  what is left is the two rounds' own section and the uv fits. One edge-surface test and one contact proof per stated tangent
+  contact, for every caller of `boolean_given` that states one.

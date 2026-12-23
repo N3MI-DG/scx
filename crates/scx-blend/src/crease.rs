@@ -7508,7 +7508,9 @@ fn less_foot(w: Brep, p: &Brep, cx: &mut Cx<'_>) -> Result<Brep, CreaseError> {
         .body)
 }
 
-fn keep_side(
+/// `w` cut to the side of the plane through `foot` that `n` points to, `e1` a unit direction in
+/// the plane and `big` past the size of `w`.
+pub(crate) fn keep_side(
     w: &Brep,
     foot: Point3,
     n: Vec3,
