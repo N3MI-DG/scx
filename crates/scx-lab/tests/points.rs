@@ -115,8 +115,10 @@ fn every_point_of_every_published_case_holds() {
             })
             .collect();
         for h in handles {
-            // a thread that died leaves its point unanswered, which is named below
-            let _ = h.join();
+            // a point that panicked fails the test with its own message
+            if let Err(why) = h.join() {
+                std::panic::resume_unwind(why);
+            }
         }
     });
     let mut bad = Vec::new();

@@ -223,7 +223,7 @@ pub use geom::{
 pub use groove_tip::GrooveTipError;
 pub use insert::{
     Blended, CornerPickWhy, EdgeRoll, FitSite, InsertError, MadeBlend, MadeFace, MadeFill, NoItems,
-    OverOpeningWhy, RunOutWhy, SwallowedWhy, blend, blend_with,
+    OverOpeningWhy, RollRefusedWhy, RunOutWhy, SwallowedWhy, blend, blend_with,
 };
 pub use keep_features::KeepError;
 pub use kept::kept;
