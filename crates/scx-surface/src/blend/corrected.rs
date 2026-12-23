@@ -142,7 +142,11 @@ pub(super) fn corrected(n: &NurbsSurface<3>) -> Option<Corrected> {
     let most = stored.iter().fold([0.0_f64; 3], |[x, y, z], p| {
         [x.max(p[0].abs()), y.max(p[1].abs()), z.max(p[2].abs())]
     });
-    let room = most.map(|m| m * ROUNDINGS * 0.5 * f64::EPSILON);
+    // the constants first: `m` times them all is finite for every finite `m`
+    let room = most.map(|m| m * (ROUNDINGS * 0.5 * f64::EPSILON));
+    if !room.iter().all(|r| r.is_finite()) {
+        return None;
+    }
     let still = [Ivl::from(0.0); 3];
     let mut moves = vec![still; rows * cols];
     let mut smooth = [Vec::new(), Vec::new()];
@@ -162,7 +166,9 @@ pub(super) fn corrected(n: &NurbsSurface<3>) -> Option<Corrected> {
             let put: Option<Vec<[Ivl; 3]>> = (0..along)
                 .map(|j| {
                     let e = net.put(of(j), s, &moves)?;
-                    (e.iter().zip(room)).all(|(e, r)| e.mag() <= r).then_some(e)
+                    (e.iter().zip(room))
+                        .all(|(e, r)| e.is_finite() && e.mag() <= r)
+                        .then_some(e)
                 })
                 .collect();
             let Some(put) = put else {

@@ -2403,6 +2403,23 @@ fn a_move_under_the_least_subnormal_is_not_nought() {
     }
 }
 
+/// Row PF6407 (t2 1222xJ): the allowance of a coordinate near the end of the range is its share
+/// all the same. The last row's `y` stands `2^1019` up, a bend, and is not put back to nought.
+#[test]
+fn a_bend_near_the_end_of_the_range_is_a_bend() {
+    let high = f64::from_bits((1019 + 1023) << 52);
+    let points: Vec<[f64; 3]> = [(0.0, 0.0), (2.0, 0.0), (3.0, high)]
+        .iter()
+        .flat_map(|&(x, y)| [0.0, 1.0].map(|z| [x, y, z]))
+        .collect();
+    let along = [0.0, 0.0, 1.0, 2.0, 2.0];
+    let Surface::Nurbs(n) = standing_wall(1, &along, &[0.0, 0.0, 1.0, 1.0], &points) else {
+        unreachable!("a NURBS wall")
+    };
+    let c = super::super::corrected::corrected(&n);
+    assert!(c.is_none(), "{c:?}");
+}
+
 /// Truth row (PF6407, t2 1222aQ): a touch circle at a spine's knot where the spine starts to
 /// bend is its own side's. The spine is `x = t` to 10 and `y = 0.04 (t - 10)^2` past it, the
 /// supports `z = 0` and `y = 0`, the radius 2.5 there and growing by `r' = 0.05`. The centre's
