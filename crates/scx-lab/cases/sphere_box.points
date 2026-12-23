@@ -408,7 +408,7 @@ point edges_both
   expect truth 4734.264041871 tol 0.000005 bug pin-sphere-box-mixed-corner-not-rolled
 
 point edges_both_nurbs
-  note NURBS twin of edges_both: the 10 mm box's junction and vertical edges rounded 3: one convex and two concave rounds at a corner. Truth 4734.264041871, built by scx on the analytic input and, promotion disabled, on the NURBS images (PF6609). The pin's corner patch is 7.9 over (docs/12). Known until the lab can expect a truth (PF6093).
+  note NURBS twin of edges_both: the 10 mm box's junction and vertical edges rounded 3: one convex and two concave rounds at a corner. Truth 4734.264041871, built by scx on the analytic input and, promotion disabled, on the NURBS images (PF6609). The pin's corner patch is 7.9 over (docs/12). Allowance: the fit 1e-5 over about 100 mm2 of rolled faces.
   row PF6609
   mode sample
   param angle 0.0
@@ -425,8 +425,7 @@ point edges_both_nurbs
   param top_fillet 0.5
   param w 10.0
   pin {"area":1472.2939546944087,"edges":50,"faces":21,"outcome":"valid","rank":4,"vertices":31,"volume":4742.171148788819}
-  expect known
-  scx {"area":1472.170163579718,"edges":44,"faces":18,"outcome":"warned","rank":3,"vertices":27,"volume":4734.26402867}
+  expect truth 4734.264041871 tol 0.001 bug pin-sphere-box-mixed-corner-not-rolled
   equivalence required the shape exists on either input: the pin builds the same body both ways; scx builds the truth both ways (PF6609)
 
 point edges_all
@@ -450,7 +449,7 @@ point edges_all
   expect truth 4675.087043517724 tol 0.000005 bug pin-sphere-box-mixed-corner-not-rolled
 
 point edges_all_nurbs
-  note NURBS twin of edges_all: every edge of the 10 mm box rounded 3, the top edges in the same blend. Truth 4675.087043517724, built by scx on the analytic input and, promotion disabled, on the NURBS images (PF6609). The pin's corner patch is 7.9 over (docs/12). Known until the lab can expect a truth (PF6093).
+  note NURBS twin of edges_all: every edge of the 10 mm box rounded 3, the top edges in the same blend. Truth 4675.087043517724, built by scx on the analytic input and, promotion disabled, on the NURBS images (PF6609). The pin's corner patch is 7.9 over (docs/12). Allowance: the fit 1e-5 over about 100 mm2 of rolled faces.
   row PF6609
   mode sample
   param angle 0.0
@@ -467,12 +466,11 @@ point edges_all_nurbs
   param top_fillet 0.5
   param w 10.0
   pin {"area":1423.4180476258327,"edges":62,"faces":29,"outcome":"valid","rank":4,"vertices":35,"volume":4682.9941504187545}
-  expect known
-  scx {"area":1423.2940541482017,"edges":56,"faces":26,"outcome":"warned","rank":3,"vertices":31,"volume":4675.087030317}
+  expect truth 4675.087043517724 tol 0.001 bug pin-sphere-box-mixed-corner-not-rolled
   equivalence required the shape exists on either input: the pin builds the same body both ways; scx builds the truth both ways (PF6609)
 
 point edges_both_small
-  note Junction and vertical edges, fillet 1 on a 6 mm square box (was sphere_box_corner both_small): scx rolls the junction round the upright rounds, the truth 4376.818077141; the pin's corner patch is 0.1155 over, inside the lab's measure gap (docs/12 pin-sphere-box-mixed-corner-not-rolled).
+  note Junction and vertical edges, fillet 1 on a 6 mm square box (was sphere_box_corner both_small): scx rolls the junction round the upright rounds, the truth 4376.818077141; the pin's corner patch is 0.1155 over (docs/12 pin-sphere-box-mixed-corner-not-rolled).
   row PF5932
   mode sample
   param angle 0.0
@@ -489,10 +487,10 @@ point edges_both_small
   param top_fillet 0.5
   param w 6.0
   pin {"area":1376.3840733223424,"edges":50,"faces":21,"outcome":"valid","rank":4,"vertices":31,"volume":4376.933583196024}
-  expect match
+  expect truth 4376.818077141 tol 0.000005 bug pin-sphere-box-mixed-corner-not-rolled
 
 point edges_both_small_nurbs
-  note NURBS twin of edges_both_small: junction and vertical edges of the 6 mm box rounded 1. Truth 4376.818077141, built by scx on the analytic input and, promotion disabled, on the NURBS images (PF6609). The pin's corner patch is 0.1155 over, inside the lab's measure gap (docs/12 pin-sphere-box-mixed-corner-not-rolled).
+  note NURBS twin of edges_both_small: junction and vertical edges of the 6 mm box rounded 1. Truth 4376.818077141, built by scx on the analytic input and, promotion disabled, on the NURBS images (PF6609). The pin's corner patch is 0.1155 over (docs/12 pin-sphere-box-mixed-corner-not-rolled). Allowance: the fit 1e-5 over about 100 mm2 of rolled faces.
   mode sample
   param angle 0.0
   param base sphere
@@ -508,7 +506,7 @@ point edges_both_small_nurbs
   param top_fillet 0.5
   param w 6.0
   pin {"area":1376.3840370382495,"edges":50,"faces":21,"outcome":"valid","rank":4,"vertices":31,"volume":4376.933567905189}
-  expect match
+  expect truth 4376.818077141 tol 0.001 bug pin-sphere-box-mixed-corner-not-rolled
   twin pin pin-sphere-box-mixed-corner-not-rolled shape right=undecided
   equivalence required the shape exists on either input: the pin builds the same body both ways; scx builds the truth both ways (PF6609)
 
@@ -1183,7 +1181,7 @@ point seam_turned_fillet2_nurbs
   equivalence required the sphere and box are the same solid in either form, so both forms must round to one body face for face
 
 point edges_all_seam_corner
-  note Brett's report 59771d78: 6 mm square box turned 45, the seam through an upright edge, every edge rounded 1. scx rolls the junction round the box's rounds, the truth 4302.054064896564 (an independent integral; both kernels' two-step body). The pin builds 4302.169557, 0.115 over it (4302.305 at 201c9b5c48), inside the measure gap (bug:pin-sphere-box-mixed-corner-not-rolled).
+  note Brett's report 59771d78: 6 mm square box turned 45, the seam through an upright edge, every edge rounded 1. scx rolls the junction round the box's rounds, the truth 4302.054064896564 (an independent integral; both kernels' two-step body). The pin builds 4302.169557, 0.115 over it (4302.305 at 201c9b5c48) (bug:pin-sphere-box-mixed-corner-not-rolled).
   row PF6218
   mode sample
   param angle 45.0
@@ -1200,10 +1198,10 @@ point edges_all_seam_corner
   param top_fillet 0.5
   param w 6.0
   pin {"area":1321.8088828883717,"edges":62,"faces":29,"outcome":"valid","rank":4,"vertices":35,"volume":4302.169557357756}
-  expect match
+  expect truth 4302.054064896564 tol 0.000005 bug pin-sphere-box-mixed-corner-not-rolled
 
 point edges_all_seam_corner_nurbs
-  note NURBS twin of edges_all_seam_corner: Brett's report 59771d78, the 6 mm box turned 45, every edge rounded 1. Truth 4302.054064896564, built by scx on the analytic input and, promotion disabled, on the NURBS images (PF6609). The pin builds 4302.305, a V notch at the seam corner, inside the measure gap (bug:pin-sphere-box-mixed-corner-not-rolled).
+  note NURBS twin of edges_all_seam_corner: Brett's report 59771d78, the 6 mm box turned 45, every edge rounded 1. Truth 4302.054064896564, built by scx on the analytic input and, promotion disabled, on the NURBS images (PF6609). The pin builds 4302.305, a V notch at the seam corner (bug:pin-sphere-box-mixed-corner-not-rolled). Allowance: the fit 1e-5 over about 100 mm2 of rolled faces.
   row PF6609
   mode sample
   param angle 45.0
@@ -1220,7 +1218,7 @@ point edges_all_seam_corner_nurbs
   param top_fillet 0.5
   param w 6.0
   pin {"area":1321.8237653145661,"edges":58,"faces":28,"outcome":"valid","rank":4,"vertices":32,"volume":4302.304984656824}
-  expect match
+  expect truth 4302.054064896564 tol 0.001 bug pin-sphere-box-mixed-corner-not-rolled
   twin pin pin-sphere-box-mixed-corner-not-rolled volume,shape right=undecided
   equivalence required the solid is the same whatever the faces are made of: the truth (4302.054064896564) both ways; the pin is over it both ways (4302.304985 here, 4302.169557 on the analytic input); scx builds the truth both ways (PF6609)
 
@@ -1262,6 +1260,7 @@ point edges_all_seam_short_link_nurbs
   param top_fillet 0.5
   param w 6.0
   pin {"area":1321.823768442735,"edges":58,"faces":28,"outcome":"valid","rank":4,"vertices":32,"volume":4302.304984652603}
+  pin_wrong pin-sphere-box-mixed-corner-not-rolled truth 4302.054064896564
   expect known
   scx {"area":null,"kind":"unsupported","name":"geom_rib_needs_general","node":3,"outcome":"geom_rib_needs_general","rank":0,"volume":null}
   twin scx PF6099 verdict right=analytic

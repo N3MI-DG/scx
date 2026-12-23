@@ -68,7 +68,7 @@ point curves_chamfer
   param nurbs off
   param r 1.0
   pin {"area":1868.7821831589495,"edges":32,"faces":13,"outcome":"valid","rank":4,"vertices":21,"volume":2807.9324068621704}
-  pin_wrong chamfer-section-chord-setback
+  pin_wrong chamfer-section-chord-setback truth 2807.935693
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":7,"outcome":"blend_unrolled","rank":0,"volume":null}
 

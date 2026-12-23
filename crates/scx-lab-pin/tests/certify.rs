@@ -112,7 +112,7 @@ fn a_refresh_stops_where_a_wrong_pin_body_changed() {
     let (source, _) = script("torus_box_corner");
     let file = |mode: &str, pin: &str| {
         let text = format!(
-            "points 1\npin 0000000000\n\npoint corner\n  note n\n  row PF1\n  mode {mode}\n  param edges corner\n  param half 16.0\n  param nurbs off\n  param r 1.0\n  pin {pin}\n  pin_wrong a-slug\n  expect known\n  scx {{\"area\":null,\"kind\":\"refused\",\"name\":\"n\",\"node\":0,\"outcome\":\"n\",\"rank\":0,\"volume\":null}}\n"
+            "points 1\npin 0000000000\n\npoint corner\n  note n\n  row PF1\n  mode {mode}\n  param edges corner\n  param half 16.0\n  param nurbs off\n  param r 1.0\n  pin {pin}\n  pin_wrong a-slug truth 7001\n  expect known\n  scx {{\"area\":null,\"kind\":\"refused\",\"name\":\"n\",\"node\":0,\"outcome\":\"n\",\"rank\":0,\"volume\":null}}\n"
         );
         scx_lab::points::PointFile::parse(&text).unwrap()
     };
@@ -136,6 +136,6 @@ fn a_refresh_stops_where_a_wrong_pin_body_changed() {
     assert_eq!(out.points, same.points);
     assert_eq!(lines, ["corner unchanged"]);
     let text = out.to_text();
-    assert!(text.contains("  pin_wrong a-slug\n"), "{text}");
+    assert!(text.contains("  pin_wrong a-slug truth 7001\n"), "{text}");
     assert_eq!(scx_lab::points::PointFile::parse(&text), Ok(out));
 }

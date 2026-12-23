@@ -886,6 +886,7 @@ point arc_whole_linear_nurbs
   param t_mid 0.5
   param t_mid2 0.75
   pin {"area":791.5482394499829,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":1530.6411116155975}
+  pin_wrong linear-law-on-an-arc-off truth 1530.62121
   expect known
   scx {"area":null,"kind":"refused","name":"trace_blend","node":3,"outcome":"trace_blend","rank":0,"volume":null}
   twin scx PF6407 verdict right=analytic

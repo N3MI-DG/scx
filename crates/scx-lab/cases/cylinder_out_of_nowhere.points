@@ -543,7 +543,7 @@ point union_f2_9
   param nurbs off
   param t 10.0
   pin {"area":17780.12257061625,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":135353.91190736293}
-  pin_wrong pin-round-end-follows-nose-cylinder
+  pin_wrong pin-round-end-follows-nose-cylinder truth 135360.308292653
   expect known
   scx {"area":null,"kind":"unsupported","name":"geom_crossing","node":6,"outcome":"geom_crossing","rank":0,"volume":null}
 
@@ -754,6 +754,7 @@ point spline_f2_3
   param nurbs off
   param t 10.0
   pin {"area":17830.014751857463,"edges":117,"faces":41,"outcome":"valid","rank":4,"vertices":78,"volume":135669.24545017577}
+  pin_wrong pin-round-end-follows-nose-cylinder truth 135669.292057
   expect known
   scx {"area":null,"kind":"unsupported","name":"geom_rib_needs_general","node":4,"outcome":"geom_rib_needs_general","rank":0,"volume":null}
 
@@ -770,6 +771,7 @@ point spline_f2_3_nurbs
   param nurbs on
   param t 10.0
   pin {"area":17830.014701748387,"edges":117,"faces":41,"outcome":"valid","rank":4,"vertices":78,"volume":135669.24545017577}
+  pin_wrong pin-round-end-follows-nose-cylinder truth 135669.292057
   expect known
   scx {"area":null,"kind":"unsupported","name":"geom_rib_trace","node":4,"outcome":"geom_rib_trace","rank":0,"volume":null}
 
@@ -786,6 +788,7 @@ point spline_f2_9
   param nurbs off
   param t 10.0
   pin {"area":17779.260118311013,"edges":117,"faces":41,"outcome":"valid","rank":4,"vertices":78,"volume":135356.49200248992}
+  pin_wrong pin-round-end-follows-nose-cylinder truth 135360.350562
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":4,"outcome":"blend_unrolled","rank":0,"volume":null}
 
@@ -802,6 +805,7 @@ point spline_f2_9_nurbs
   param nurbs on
   param t 10.0
   pin {"area":17779.259956430033,"edges":117,"faces":41,"outcome":"valid","rank":4,"vertices":78,"volume":135356.49200248992}
+  pin_wrong pin-round-end-follows-nose-cylinder truth 135360.350562
   expect known
   scx {"area":null,"kind":"unsupported","name":"geom_rib_trace","node":4,"outcome":"geom_rib_trace","rank":0,"volume":null}
 
@@ -978,6 +982,7 @@ point drafted_f2_3
   param nurbs off
   param t 10.0
   pin {"area":17634.09917310797,"edges":19,"faces":8,"outcome":"valid","rank":4,"vertices":13,"volume":134035.3762357208}
+  pin_wrong pin-round-end-follows-nose-cylinder truth 134035.450234
   expect known
   scx {"area":17634.099112604454,"edges":18,"faces":8,"outcome":"warned","rank":3,"vertices":12,"volume":134035.37623572067}
 
