@@ -101,12 +101,16 @@ pub fn distance_range(curve: &Curve, t: Extent1d, o: Point3, n: Vec3) -> Option<
 /// [`AXIS_TOLERANCE`], which moves a point of either by that much of its radius, past what the rounding of
 /// copies leaves. So what they are off by is read ([`Skew`]) and counted: `ra^2` and `rb^2` in
 /// `rho^2 - rb^2` each by its own plane's part, and `h` by the lean and length of `b`'s z axis. Axes that
-/// are exact add nothing.
+/// are exact add nothing. Two circles with one stored image are 0 apart ([`one_image`]): the height already
+/// holds the lean, which a second count of it would part from itself. Infinite where a term overflows.
 #[must_use]
 pub fn arc_gap(a: &Circle, t: Extent1d, b: &Circle) -> f64 {
     const U: f64 = f64::EPSILON / 2.0;
     let (ca, cb) = (a.frame().origin(), b.frame().origin());
     let (ra, rb) = (a.radius().mm(), b.radius().mm());
+    if one_image(a, b) {
+        return 0.0;
+    }
     let d = ca - cb;
     let piece = Curve::Circle(*a);
     let (Some((h0, h1)), Some((w0, w1))) = (
@@ -139,7 +143,7 @@ pub fn arc_gap(a: &Circle, t: Extent1d, b: &Circle) -> f64 {
     let rb = rb * (1.0 - sb.plane.size);
     let off = |e: f64| {
         let rho2 = rb * rb + e;
-        if rho2 > 0.0 {
+        if rho2 > 0.0 && rho2.is_finite() {
             e.abs() / (rho2.sqrt() + rb)
         } else {
             f64::INFINITY
@@ -148,6 +152,17 @@ pub fn arc_gap(a: &Circle, t: Extent1d, b: &Circle) -> f64 {
     let off =
         off(base + 2.0 * w0 - far * far - (err - less)).max(off(base + 2.0 * w1 + (err + more)));
     fmath::hypot(far, off * (1.0 + 8.0 * U)) * (1.0 + 4.0 * U)
+}
+
+/// Whether the two circles are one set of points as they are stored, to the bit: one centre and radius, and
+/// each axis the other's or its reverse, which reverses y at most. Either sense.
+fn one_image(a: &Circle, b: &Circle) -> bool {
+    let along = |p: Vec3, q: Vec3| p == q || p == -q;
+    let (f, g) = (a.frame(), b.frame());
+    f.origin() == g.origin()
+        && a.radius() == b.radius()
+        && along(*f.x(), *g.x())
+        && along(*f.z(), *g.z())
 }
 
 /// A lower bound on how far every point of `a` over `t` is from the circle `b` (row PF2921):
@@ -346,7 +361,9 @@ pub fn circle_on_arc(a: &Circle, t: Extent1d, b: &Circle, interval: Extent1d, re
         return false;
     }
     let gap = arc_gap(a, t, b);
-    if gap > reach {
+    // (written so that a bound that is not a number refuses)
+    let within = gap <= reach;
+    if !within {
         return false;
     }
     if interval.max() - interval.min() >= TAU {
@@ -520,9 +537,11 @@ impl Arc<'_> {
 /// sign is that of `((a - cb) x a') . zb = ra^2 (za . zb) + (a - ca) . ((zb x D) x za)`, a
 /// sinusoid of `a`'s angle.
 ///
-/// The rate is off by at most `8` [`AXIS_TOLERANCE`] (`128u`) of `ra (ra + |D|)`: the stored axes for exact
-/// ones, `80u` of the first term (`x x y` for `za` at most `36u`, `za`'s and `zb`'s own length and turn the
-/// rest), and `56u` of the second beside its rounding, under `50u`. A sign it does not settle is no proof.
+/// The stored axes put each coefficient off apart. That of `ra^2` is `(xa x ya) . (xb x yb)` in the stored
+/// planes, and each product is off its z axis by about `31u` at most, by the length and square checks together
+/// (`y` the rounded product): about `62u`. That of `ra |D|` is off by the same `31u` for `b`, and by at most
+/// `32u` for `a`, whose tangent is read as `za` across the radius. Within the `128u` (8 [`AXIS_TOLERANCE`])
+/// allowed of each, the rest is for the arithmetic. A sign it does not settle is no proof.
 fn turns_one_way(a: &Circle, t: Extent1d, b: &Circle) -> bool {
     let (za, zb) = (a.frame().z().as_vec(), b.frame().z().as_vec());
     let (ca, ra) = (a.frame().origin(), a.radius().mm());
