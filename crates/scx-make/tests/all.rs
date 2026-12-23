@@ -143,6 +143,7 @@ mod revolve_options;
 mod revolve_outline;
 mod revolve_runs;
 mod revolve_sheet_tp;
+mod revolved_cup_contact;
 mod rim_line_direction;
 mod rod_into_thread;
 mod round;

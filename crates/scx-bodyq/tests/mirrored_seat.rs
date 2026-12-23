@@ -1,7 +1,9 @@
 // Written for solidcorex. Apache-2.0.
 //! The certified distance in a mirrored round cavity (row PF7298). A mirrored sphere's `v` runs
 //! against its frame's axis; read along it, the cavity's wall was taken for the other half of its
-//! ball, and a post that touches it was proved clear.
+//! ball. The distance here came out right even so, as the search met the nearest pair first; the
+//! bound itself is tested in `contact/profile.rs`, and what it lost in scx-make's
+//! `revolved_cup_contact`.
 #![allow(clippy::unwrap_used, clippy::panic, missing_docs)]
 
 use scx_bodyq::faces_contact;
