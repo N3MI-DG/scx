@@ -956,7 +956,7 @@ point slot_mouth
   expect match
 
 point slot_mouth_nurbs
-  note NURBS twin of slot_mouth: derived 5915.471934 (the ball rolled round the back's uprights, as the analytic body); scx gives 5916.083081, 0.611 over, and states an error of 0.26 (PF7233); the pin's 5915.430786 is the same mouth mitred.
+  note NURBS twin of slot_mouth: derived 5915.471934 (the ball rolled round the back's uprights, as the analytic body). Failure: scx gives 5916.083081, 0.611 over, and states an error of 0.26 (PF7233). The pin's 5915.430786 is the same mouth mitred, also derived.
   row PF7233
   mode sample
   param blend round
@@ -988,7 +988,7 @@ point slot_mouth_seam_on_floor
   expect match
 
 point slot_mouth_seam_on_floor_nurbs
-  note NURBS twin of slot_mouth_seam_on_floor: derived 5915.471934 (the ball rolled round the back's uprights, as the analytic body); scx gives 5916.083081, 0.611 over, and states an error of 0.26 (PF7233); the pin's 5915.430786 is the same mouth mitred.
+  note NURBS twin of slot_mouth_seam_on_floor: derived 5915.471934 (the ball rolled round the back's uprights, as the analytic body). Failure: scx gives 5916.083081, 0.611 over, and states an error of 0.26 (PF7233). The pin's 5915.430786 is the same mouth mitred, also derived.
   row PF7233
   mode sample
   param blend round
