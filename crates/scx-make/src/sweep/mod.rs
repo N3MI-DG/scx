@@ -69,6 +69,7 @@ mod bridges;
 mod clear;
 mod cornered;
 mod merged;
+mod mitred;
 pub(crate) use cornered::stitched_face;
 mod gap;
 mod in_plane;

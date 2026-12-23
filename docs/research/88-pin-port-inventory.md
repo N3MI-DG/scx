@@ -148630,3 +148630,35 @@ sampled: none new. retries: none.
   main: the size it names is one that builds, and is built once to show it. Any other refusal costs what it did.
   Sizing the wall that stopped the rail in the one search, needed or not, is up to 8.8 of it (the windows at 3.2 were 31.1 and 90.3
   before that).
+## PF5371 as built (2026-12-22): a bend's legs mitred past its axis, one boundary
+
+Rows `PF5371`, `PF6903`, `PF6904`. A profile that reaches `e` past the axis of a bend of turn `T` between two straight legs. Past
+the axis the bend sweeps nothing the legs do not cover, so the legs are met there on the plane through the axis that halves the
+turn, `e tan(T / 2)` along each. The walls module writes this at once (`sweep/walls/past_axis.rs`); no part is built apart and
+nothing is united.
+- **Vertices.** A profile vertex past the axis has one place for both of the bend's sections, where its two rails meet. A segment
+  crossing the axis is cut there at those two sections only; its leg wall stays one face. A crossing within the resolution of the
+  segment's far end is made one with that vertex, and the vertex, the edge, its use on the turned wall and the pole's there record
+  how far they stand apart: the greatest gap between the points the body holds (the vertex, the edge's ends, the wall at the uses' own
+  parameters), each enclosed in interval arithmetic (`Bent::stands_off`). The wall's apex is rebuilt from its frame and slope, so
+  under a profile 100001 tall it is 1.5e-11 beside the cut's point.
+- **Faces.** A line square to the axis sweeps one face over the leg, the bend and the leg, a hole's too. Up to the resolution past the
+  axis it is three faces, as on a bend the profile only touches (the pin's quarter disc, 1.3e-10 past). A wall past the axis has no
+  face of the bend (`Wall::Buried` there) and one on each leg.
+- **A side cut at the axis** turns as a plane where it rises along the axis by no more than the resolution, at its middle height, and
+  every edge of that face records how far off it runs; the plane has no pole. Any other turns as its own cone, whose apex is the cut:
+  the cylinder a side nearly along the axis takes elsewhere does not reach the axis.
+- **Which bends** (`sweep/mitred.rs`, from the path and the profile, before anything is built): a turn under a half turn, a line either
+  side joined smoothly, no hole reaching the axis, the outer loop one stretch at every height past it, and each leg longer than the
+  mitres at its ends by over the resolution and holding the other leg's corner beside the bend, `e sin T` along it (past a
+  shorter leg's end that corner is swept too, and stands out behind the first profile: 1.0e-4 mm3 over the mitre's at radius 2, turn 1,
+  `e` 0.01, both legs 1e-4 past it). Past a quarter turn hole and stretch are read from `-e cos T` short of the axis: a leg's
+  strip past the axis runs that far into the other leg, and fills a hole there (volume 0.2288 over the mitre's at radius 2, turn 2,
+  `e` 0.5, the pin's too); those keep the union. Any reach over rounding; the band in which the pin turns the edge in place is not used
+  for these. Others keep their route: a free curve across the axis, shorter legs, a bend the path starts in.
+- **Truth**: `A (L1 + L2) + T I_near - 2 tan(T / 2) I_far`, with `I` the integral of the distance to the axis on each side of it.
+  816 cases (square and pointed; 8 radius and turn pairs; `e` 1e-9 to 0.1; at the origin, at x 2000, turned the other way) are
+  within 1e-9 mm3 of it, Full and testkit clean, with nothing left out.
+- **Cost** of the sweep alone, instructions, before and after: square (2, 1, 1e-2) 56.1 M and 1.3 M; pointed (2, 1, 1e-2) 66.8 M and
+  3.1 M; square (1000, 0.3, 1e-4), turned in place before, 1.39 M and 1.28 M. A bend short of its axis 2.011 M and 2.026 M.
+- sampled: none. retries: none.

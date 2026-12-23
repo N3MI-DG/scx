@@ -6653,3 +6653,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF6779): built, to the closed form, clean.
 - Evidence: scx-plastic `tests/emboss.rs` `sunk_text_goes_down_past_the_edge_to_the_foot`, `text_sunk_over_a_rounded_edge_has_a_flat_floor`.
 - Row: none (scx right). Seen: SolidCraft 4ea5c83307, `crates/feature-plastic`.
+### `mitred-bend-flat-sides-near-the-resolution`
+
+**Not a bug: where a square bar passes a bend's axis by about the resolution, solidcore and scx count its flat sides differently.**
+- Input: the 6 x 6 square reaching `e` past the axis of a bend between two legs of 10 (row PF5371).
+- Truth: the same solid either way; each of the two sides square to the axis is one plane over the leg, the bend and the leg.
+- solidcore (run): 13 faces at `e` 1.3e-10, 9 at 1e-5 (each flat side one face).
+- scx: 13 up to and at the resolution, 1e-5, as on a bend the bar only touches; 9 past it. The change is made at the resolution, not below it.
+- Evidence: scx-make `tests/sweep.rs` `a_bends_legs_are_mitred_past_its_axis`; research 88, "PF5371 as built".
+- Row: none.
