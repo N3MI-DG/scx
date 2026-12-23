@@ -148149,3 +148149,25 @@ Not covered (PF6988): a rim's contact from a shared vertex on curved nets.
 Tests: `shells_touch.rs` (an edge on the skin and one leaving it from a shared corner, planes and nets; bowed faces). Sampled: none. Retries: none.
 Cost of one Full check (instructions, release, before and after both rows): the void from a shared corner on planes 17.9 M and 13.5 M; with every
 face a net 689 M and 800 M (+16%); a block and a cavity of nets, no change.
+## PF7168 as built (12-22, area-lab-end-plane-1): a round between steep walls ends on its side edges
+
+- Case: the case lab's `six_edge_vertex` with the tower drafted 9 degrees in and wing x 10 in, all six edges rounded: refused
+  `geom_end_plane`, at any radius, where 8 and 10 beside 10 build. The pin fails there too (`BlendFailed`).
+- Cause: at the outer end (5, -5, 10) of the round between the tower and wing x the two end faces both lean in over it.
+  `free_cap::end_plane` (row PF922, the pin's rule for two cliffs) puts the cap on the squarer end face's plane where each side
+  edge leaves the other end face's plane by more than the pin's tangency, 10 degrees. With wing x at 10 the smaller of the two
+  angles is 9.98 at tower 8.7 and 10.09 at 8.8. Equal drafts have no squarer face, so they never asked for it.
+- The rail on the other support runs off that support across its side edge before it reaches the plane, so the plane could
+  close nothing.
+- Rule: the squarer end face's plane is taken only where the other side edge ends beyond it, read from the directions at the vertex
+  before anything is built. Where it ends short, no end face's plane closes the end: with faces between the two end faces the cap is on
+  the plane through both side edges (PF6385), as below 10 degrees; with one edge between them the round is cut by both (row
+  BL14h), each rail on its own side edge.
+- What still changes at 10 degrees: where both side edges end beyond the planes (walls that lean out over the round), the cap goes from the side
+  edges' plane to the squarer wall's, as PF922 has it from the pin. `six_edge_vertex` reaches that only with both pieces
+  drafted out by some 15 degrees, past its limit of 10.
+- Tests: scx-blend `wing_cap.rs`: 8.7, 8.8, 9, 9.5 and 10 beside 10, and 10 beside 9, r 1 and 3, against the closed form, both proof modes,
+  on planes and on their NURBS twin; `two_end_faces_leaning_in_beside_each_other_both_cut` for one shared edge. A wall that is reached keeps its cap:
+  `cap_on_end_face.rs`, unchanged. Lab point `tower_9_wing_10_in`.
+- Result: 33 faces, 3790.123894 in both modes, clean under Prove; summed outside the kernel from the recorded faces and edges, the same.
+- sampled: none new. retries: none. slow-downs: none. pin-shape: none. solidcore bugs: none new; the pin refuses.

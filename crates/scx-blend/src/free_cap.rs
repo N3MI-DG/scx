@@ -1601,6 +1601,13 @@ fn tangent_outward_by(
 /// two end faces, one side a cliff and the other sharp and bending as the round does: the
 /// cliff's end face ([`cliff_and_same`], the pin's choice), however the side edges leave.
 ///
+/// **Reached on the face** (row PF7168). The face is taken only where the rail on the other
+/// support reaches its plane on that support: where the other side edge ends beyond the plane.
+/// Where it ends short of the plane (both end faces lean in over the round), the rail leaves its
+/// support across that edge first and the plane closes nothing. Then no end face's plane closes
+/// the end: with faces between the two the cap is on the plane through both side edges
+/// ([`side_lines`]), as where a side edge leaves by less than the tangency.
+///
 /// **A tie** has no squarer face, and is row `BL14h`'s cut by both, which treats the two
 /// alike. Two measures tie where they differ by no more than their rounding. The directions
 /// are differences of points of coordinates up to `c` over edges of length `l` or more, each
@@ -1699,11 +1706,16 @@ pub(crate) fn end_plane(
         )?,
         [false, false] => return None,
     };
-    let (face, n, along) = if on_first {
-        (f0, normals[0], a)
+    let (face, n, along, other) = if on_first {
+        (f0, normals[0], a, taus[1])
     } else {
-        (f1, normals[1], b)
+        (f1, normals[1], b, taus[0])
     };
+    // the other side edge ends short of the plane: the rail leaves its support before it. The
+    // sign is no rounding's, for the edge leaves the plane by more than the tangency (`leaves`)
+    if (n.dot(other) > 0.0) != (along > 0.0) {
+        return None;
+    }
     Some(EndPlane {
         face,
         out: if along < 0.0 { -n } else { n },
