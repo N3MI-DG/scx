@@ -144832,9 +144832,11 @@ Slow-downs: none.
   stored one (`blend/corrected.rs`): the same knots and weights, the row after each full knot put straight on from the two before it,
   `P+ = P0 + s (P0 - P-)` with one `s` for the line. Where the three rows' weights keep one ratio, the unit normals are then the same
   all along the line, whatever its curve.
-- No coordinate of a point may move by more than 64 half units in the last place of the net's largest value of that coordinate, in all: the
-  rounding of making a turned conic and moving it twice. A real bend moves a point further, however small it is, and the line is then
-  not crossed. An allowance in one coordinate gives none to another. Lines in a row add their moves.
+- No coordinate of a point may move by more than 32 epsilon times the net's largest value of that coordinate, in all: the
+  rounding of making a turned conic and moving it twice. A line that asks for more is a bend and is not crossed. A real bend within the
+  allowance is crossed on the corrected wall, its distance from the stored one charged as below. An allowance in one coordinate gives none to another. Lines in a row add their moves.
+- A move is worked out in rationals. It is nought only where the rational is, and is otherwise enclosed by ends compared with it without
+  rounding; a line with a move that cannot be enclosed is not crossed (t2 1222wJ: half the least subnormal rounded to nought).
 - The corrected wall is never written in `f64`. The support gives each proof (stations, sections, progress, joints, net) the stored
   wall's partials widened by the moved points' own, from their Taylor form, exact over any box; such an enclosure holds both walls.
 - `Blend::new` chooses the wall once, by the size: a varying law's blend reads the corrected one everywhere, any other the stored one, as before.
@@ -144843,8 +144845,8 @@ Slow-downs: none.
 - On the corrected wall the pieces crossed are one continuous system. It has at most one root over the hull of their boxes
   (`station::one_root`), so at every station one piece holds its own foot; the progress is proved on each.
 - How far the corrected wall's ball, its centre and both feet, stands from the stored wall's is bounded through the station's Jacobian
-  (`station::beside`: the wall's move and the size times its normal's), added once to the net's recorded bound and so taken once from
-  its accuracy. The fold test holds it to the accuracy too: a line beside a short handle can fit by its position and not by its turn.
+  (`station::beside`: the wall's move and the size times its normal's), added once to the net's recorded bound on the spans it certifies, and
+  so taken once from its accuracy. A span only sampled is measured against the stored wall and stays sampled. The fold test holds it to the accuracy too: a line beside a short handle can fit by its position and not by its turn.
 - Two spans that meet are proved to follow the same balls (`one_branch`): at a hollow bend a ball stands on each wall at one
   station, and each span's proof about its own middle station would clear a round that jumps from one to the other. At a knot
   of the spine the two spans read two pieces of it: the feet are enclosed from both sides and compared there.
@@ -144854,10 +144856,12 @@ Slow-downs: none.
 - Left, before this row as well: at a knot of the spine where its curvature jumps, the station's plane starts to turn, and a varying
   ball's touch circle jumps though its feet and centre do not (0.03 on `a_touch_circle_where_the_spine_starts_to_bend_is_its_own_sides`).
   `one_branch` compares the feet and the centre only, so a round is still called clear there.
-- Cost, the op alone (release, instructions), main | now | pin 6fc7c8262c. Sample: the analytic arc 2 -> 3 2.837 G | 2.956 G | refused,
+- Cost, the op alone (release, instructions; measured on 79e053ef76 before two rebases and the enclosure of small moves, not again since),
+  main 9ff90a952d | now | pin 6fc7c8262c. Sample: the analytic arc 2 -> 3 2.837 G | 2.956 G | refused,
   1 -> 5 7.778 G | 8.133 G | refused, 2 -> 3 -> 2 3.115 G | 3.245 G | 1.848 G, 1 -> 2 1.379 G | 1.426 G | 1.663 G. Their twins, refused on main:
   2 -> 3 3.864 G and 1 -> 5 12.335 G (the pin refuses both), 2 -> 3 -> 2 4.034 G (pin 2.075 G). Prove, twin against analytic: 34.4 G and 22.8 G,
-  245.0 G and 36.4 G (1 -> 5), 29.7 G and 22.3 G.
+  245.0 G and 36.4 G (1 -> 5), 29.7 G and 22.3 G. Slow: the twin of 2 -> 3 -> 2 takes 1.9 times the pin in Sample; the 245 G in Prove
+  (refused on main) is row PF7274.
 - Away from a knot line a join of two spans costs one value of the system (`station::root_by`, from the Jacobian the span before enclosed). At a knot of
   the spine whose two sides read apart, by rounding or by a turn, each side is solved: 200 such knots once took `balls_fold` from 0.211 G to 0.369 G
   (an earlier form of this row, not measured again).

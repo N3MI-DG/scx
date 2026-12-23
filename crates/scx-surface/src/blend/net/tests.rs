@@ -2373,6 +2373,36 @@ fn a_correction_is_held_to_the_stored_points_rounding() {
     }
 }
 
+/// Row PF6407 (t2 1222wJ): a move too small for `f64` is a move. The step in `x` is one half, so
+/// the last row's `y` moves by half the least subnormal, which rounds to nought. Where `y` has no
+/// room the line is a bend; where the other column's `y` gives it some, the move is enclosed.
+#[test]
+fn a_move_under_the_least_subnormal_is_not_nought() {
+    let least = f64::from_bits(1);
+    for (y, smooth) in [(0.0, 0), (1.0, 1)] {
+        let points: Vec<[f64; 3]> = [(0.0, -least), (2.0, 0.0), (3.0, 0.0)]
+            .iter()
+            .flat_map(|&(x, low)| [[x, low, 0.0], [x, if y > 0.0 { y } else { low }, 1.0]])
+            .collect();
+        let Surface::Nurbs(n) = standing_wall(
+            1,
+            &[0.0, 0.0, 1.0, 2.0, 2.0],
+            &[0.0, 0.0, 1.0, 1.0],
+            &points,
+        ) else {
+            unreachable!("a NURBS wall")
+        };
+        let c = corrected(&n);
+        assert_eq!(c.smooth[0].len(), smooth, "{y}");
+        if smooth > 0 {
+            // the last row's first point
+            let [x, up, z] = c.moved[4];
+            assert!(up > 0.0 && up <= 1e-299, "{up:e}");
+            assert_eq!([x, z], [0.0; 2]);
+        }
+    }
+}
+
 /// Truth row (PF6407, t2 1222aQ): a touch circle at a spine's knot where the spine starts to
 /// bend is its own side's. The spine is `x = t` to 10 and `y = 0.04 (t - 10)^2` past it, the
 /// supports `z = 0` and `y = 0`, the radius 2.5 there and growing by `r' = 0.05`. The centre's

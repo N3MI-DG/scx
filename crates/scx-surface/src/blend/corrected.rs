@@ -124,7 +124,10 @@ fn full_knots(n: &NurbsSurface<3>, axis: ParamAxis) -> Vec<(f64, usize)> {
 /// lines in a row do not add up the points' own.
 ///
 /// A line is left as stored, and not smooth, where some point would stand from its stored
-/// place by more than [`ROUNDINGS`] allows in some coordinate: a real bend, however small.
+/// place by more than [`ROUNDINGS`] allows in some coordinate: a bend its points' rounding does
+/// not explain. A real bend within that allowance is crossed too, on the corrected wall, and
+/// the distance between the two walls is charged where a proof is of the stored one. A line some
+/// move of which cannot be enclosed is left as well.
 pub(super) fn corrected(n: &NurbsSurface<3>) -> Option<Corrected> {
     let lines = [ParamAxis::U, ParamAxis::V].map(|axis| (axis, full_knots(n, axis)));
     if lines.iter().all(|(_, l)| l.is_empty()) {
@@ -252,14 +255,7 @@ impl Net<'_> {
             let point = |p: &[f64; 3], w: f64| exact(*p.get(k)?)?.try_div(&exact(w)?).ok();
             let (a, b, c) = (point(&a, wa)?, point(&b, wb)?, point(&c, wc)?);
             let off = b.try_sub(&a).ok()?.try_mul(&step).ok()?;
-            let off = b.try_add(&off).ok()?.try_sub(&c).ok()?.to_f64_approx();
-            // read from the leading bits of both its parts: a few roundings off at most; nought is
-            // nought, and an interval product of it would not be
-            let off = if off == 0.0 {
-                Ivl::from(0.0)
-            } else {
-                Ivl::from(off) * Ivl::new(1.0 - 8.0 * f64::EPSILON, 1.0 + 8.0 * f64::EPSILON)
-            };
+            let off = enclosed(&b.try_add(&off).ok()?.try_sub(&c).ok()?)?;
             let (ea, eb) = (*ea.get(k)?, *eb.get(k)?);
             *out = if [ea, eb].iter().all(|e| e.lo == 0.0 && e.hi == 0.0) {
                 off
@@ -269,6 +265,20 @@ impl Net<'_> {
         }
         Some(out)
     }
+}
+
+/// An interval in `f64` proved to hold `x`: nought for nought alone (a value under the least
+/// subnormal rounds to nought and is none). `None` where `x` is out of range or the ends, compared
+/// with it without rounding, do not hold it.
+fn enclosed(x: &Rational) -> Option<Ivl> {
+    if x.is_zero() {
+        return Some(Ivl::from(0.0));
+    }
+    // the value is read from the leading bits of both its parts, a few roundings off
+    let near = Ivl::new(1.0 - 8.0 * f64::EPSILON, 1.0 + 8.0 * f64::EPSILON);
+    let e = Ivl::from(x.to_f64_approx()) * near;
+    let end = |e: f64| Rational::from_f64(e).ok()?.try_cmp(x).ok();
+    (end(e.lo)?.is_le() && end(e.hi)?.is_ge()).then_some(e)
 }
 
 /// A support's patch as every proof of a blend reads it: the stored wall's, widened to hold
