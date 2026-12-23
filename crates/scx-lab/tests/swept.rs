@@ -455,6 +455,29 @@ fn a_half_turn_s_caps_are_told_apart_by_the_corners_that_move() {
     }
 }
 
+/// Without a corner that moves nothing tells a half turn's caps apart, and a path that comes back
+/// to its start has none to read (PF7090): both are refused by name. A quarter turn of the same
+/// disc is read by its planes.
+#[test]
+fn caps_that_nothing_tells_apart_are_unread() {
+    for (deg, want) in [
+        (90.0, Ok(1)),
+        (180.0, Err("lab_swept_unread".to_string())),
+        (360.0, Err("lab_swept_unread".to_string())),
+    ] {
+        let source = format!(
+            r#"describe("t", "t");
+            let b = swept(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]), disc([0.0, 0.0], 5.0), arc_path(20.0, {deg:?}));
+            show(round(b, sweep_edges(b, "end"), 0.2));"#
+        );
+        let case = load(&source, &Point::new()).unwrap_or_else(|e| panic!("{e:?}"));
+        let got = blend_targets(&case, case.nodes.len() - 1, Mode::Sample)
+            .map(|(_, e)| e.len())
+            .map_err(|e| e.name);
+        assert_eq!(got, want, "{deg}");
+    }
+}
+
 /// How many edges `part` takes at `corner` of a four-cornered plate swept round an arc of
 /// `radius`, `deg` degrees; its corner `[10, 0]` is on the axis of the arc of radius 10.
 fn plate_edges(radius: f64, deg: f64, part: &str, corner: &str) -> Result<usize, String> {
