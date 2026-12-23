@@ -148852,3 +148852,30 @@ The case lab only; no kernel code. `scx-lab/src/swept.rs` `pick` replaces a test
 - Cost of that sheet, instructions, release: pin 243.7 M; scx 5.21 M before, 5.19 M now.
 - Tests: the pin's `a_station_on_its_rails_stays_there_whichever_way_its_normal_leans`, and
   `a_slanted_section_along_three_curved_rails_sweeps_its_lines`, both red on the old fit. sampled: none. retries: none. slow-downs: none.
+
+## PF7308 as built (12-23): a fill on a concave edge has no ledge
+
+- Fault: a chamfer or round of a concave edge that ends on a cylinder tangent, along a support's side edge, to the plane
+  square to the edge stopped flat on that plane. The body was valid and short of the cylinder, with no refusal. The ledge
+  class (PF6133, `free_cap::tangent_class`) never asked the edge's bend; it is right only where material is taken away.
+- Case: the L of `carry_on::a_concave_blend_ending_on_a_curved_face_is_filled_up_to_it` (40 x 40 x 30 less 20 x 20), its
+  inner upright edge ending at z 28 on a cylinder of radius `r` along x. Chamfer 3 at `r` 10: scx 35635.496674, the truth
+  and the pin 35635.837287, 0.340613 short.
+- Which sizes, at scx 0a8af24cbf, Sample, the case lab program on both kernels, 40 blends: `r` 5, 10, 20, 100, chamfer and
+  round, 0.5 to 7. Every size whose foot is still on the cylinder (under 4 at `r` 5, under 6 at `r` 10, all tried at 20 and
+  100) was short by exactly the volume between the plane and the cylinder: at `r` 10 0.000260 (chamfer 0.5) to 5.243715
+  (chamfer 5.9), rounds 0.000057 to 1.134309. From the size whose foot reaches the top face on, scx was right.
+- Truth: the section's width integrated over the cylinder's height above the plane, by Simpson's rule, apart from both
+  kernels. The pin agrees with it to 1e-6 at all 40, so there is no docs/12 entry.
+- Fix: a concave edge is never of the ledge class; the end face cuts the fill.
+
+## PF5936, PF6137 as built (12-23): a round's end on a sphere, and on a one-face nose
+
+- PF5936: `crease::section_slack` bounds a turned round's side on a sphere, where the round's axis passes through the
+  sphere's centre, by the sagitta of its meridian arc. Two such ends on one plane are proved apart; they are never read as
+  halves of a full round (`EndSection::shares`). The lab's `wedge_dimple_notch` `curves_round` builds as the pin's,
+  2809.601056; `curves_chamfer` at the truth 2807.935693, the pin 2807.932407 (docs/12 `chamfer-section-chord-setback`).
+- PF6137: in `geom::ready` a ledge's cap comes before the end faces' chain, whatever face the rails run on to. The lab's
+  `cylinder_out_of_nowhere` `arc_f2_9` and `union_f2_9` build at the ledge, 135360.308293; the pin refuses the first and
+  builds 135353.911907 for the second (docs/12 `pin-round-end-follows-nose-cylinder`). One-face noses at Fillet2 3 to 30.
+- A sphere off the round's axis keeps its refusal.
