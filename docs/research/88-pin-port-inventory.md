@@ -148405,3 +148405,24 @@ right bodies. On #33403 scx differs from the pin: it builds on an operand whose 
 - Not run: the pin's `clean_body_boolean_failure_keeps_mains_error_unchanged` (#19680 at 1.5e-5), so whether the two refusals agree there
   is not known. scx has no probe that rewrites an error. #15700 stays a known difference (PF2248): scx builds the cut, the pin refuses it.
 - sampled: none. retries: none. slow-downs: none (no kernel change). solidcore bugs: none.
+
+## PF7043 as built (12-23): a revolved wall in pieces moves as the whole wall
+
+- A revolved wall written as nets, cut into two along its turn and both pieces moved by one distance, was refused at every
+  distance (`Section { Singular, DegenerateForm }` at the edge the pieces share). The pin builds it. The two offsets are one
+  surface along that meridian: they touch and have no section, and nothing carried a spline meridian of a net to its image.
+- `moved_meridian` (scx-offset `smooth.rs`), the pin's tangent sector (`EdgeuseOffset`): the image is a moved net's own row at
+  that turn. The offset of a net read as a revolution is on the same `uv` within a bound, over its continuation too, and
+  `Meet::Revolved` says so of its net (`same_uv`); the join carries that with the fit's basis, and drops it from a net moved
+  again. Both of the edge's faces need such a net, and both pcurves a line at exactly one turn. So at every parameter each net's
+  point on its pcurve is the offset of the edge's, and the edge is given only where one curve is both.
+- That is proved, not sampled: each net's row is tried on both nets, over all the two rows share, by `pcurve_edge_gap`, whose
+  bound holds between any two samples and counts the row's own rounding and its knots'. Within the zone the edge is given with that
+  bound recorded (`Claim::CurveOnSurfaces`), deferred where a fit is; else it is left to the section.
+- sampled: none new; a deferred meridian fit (`Owed::FitWithin`) makes the record deferred, and Prove takes none. retries: none.
+- tests: `a_revolved_wall_in_two_pieces_moves_as_the_whole_wall` (halves and an unequal cut, in and out by up to 0.5, on the whole net
+  or its parts, turning along either parameter, either piece first, Prove and Sample; closed-form volume, Full clean, both meridians
+  recorded), `a_revolved_wall_whose_pieces_part_is_not_carried` (unlike moves, one piece alone, a net lifted between two stations);
+  unit, `smooth::tests`: the edge's own parameter either way, a wave of 0.001 between two stations on either side and either order,
+  unlike moves and unlike margins, a deferred fit.
+- slow-downs: up to four gap bounds an edge, asked only of a tangent spline edge that nothing else carried, which was refused before.

@@ -125,6 +125,10 @@ pub(crate) enum Meet {
         /// for a thread flank's offset: the replacement cuts the net with a coaxial cylinder
         /// along the sweep's rows, as the pin's `thread_cylinder_section` (row `PF4280`).
         definition: Option<Arc<Procedural>>,
+        /// Whether `net` is a NURBS net on the `uv` of the face's own, read as a revolution
+        /// ([`Route::Revolved`]): at every `uv` of the two it is the face's offset to `bound`
+        /// (row `PF7043`, [`crate::smooth::moved_edges`]).
+        same_uv: bool,
     },
     /// The certified net (deferred under `Proofs::Defer`, module docs) that stands in for
     /// the face's offset: the face must end inside it.
@@ -555,6 +559,7 @@ pub(crate) fn meet_revolved(
             bound,
             deferred: made.deferred.is_some(),
             definition: None,
+            same_uv: false,
         }));
     }
     let (fb, margins) = match rest {
@@ -573,11 +578,14 @@ pub(crate) fn meet_revolved(
         ),
         _ => (net, bound, None),
     };
+    let same_uv = matches!((s, &net), (Surface::Nurbs(_), Surface::Nurbs(_)))
+        && matches!(made.route, Route::Revolved);
     Ok(Some(Meet::Revolved {
         net,
         bound,
         deferred: made.deferred.is_some(),
         definition,
+        same_uv,
     }))
 }
 
