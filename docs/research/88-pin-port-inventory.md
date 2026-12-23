@@ -148673,3 +148673,19 @@ nothing is united.
 - Only circle sections, which are a ball's: a chamfer's setback is no radius. On the pocket's fourth edge equal chamfers of 4.5 and 6 stay refused as before (without the guard they build; not checked). In Sample the crossings are `LeaveCross`'s and the cut vertices carry its basis (`law_on_round::a_rail_cut_where_it_was_sampled_says_so`).
 - Truth: the integral of the rounds' wedges (cones, each law carried on in a straight line), which reads neither kernel: loop 78441.573794(7), convex corner 63839.529959(6), concave 56079.090152(0). The pin's figures agree with it.
 - pin-shape: none. sampled: no new site (the crossing is `LeaveCross`'s). retries: none. splits: none. solidcore bugs: none.
+
+
+## PF6101 and PF7089 as built (2026-12-22): a circular side rail stops past its end
+
+- Cases: the junction loop of a box on a ball chamfered (`sphere_box` `chamfer_junction`), and a slot's whole mouth in a post rounded
+  (`post_cross_cut_seam` `slot_mouth`). Both were refused `blend_corner_solve`, two side rails apart (`CornerError::Apart`).
+- Why: at these corners the third edge bends the other way from the two blended ones (a box's convex upright between concave chamfers, a
+  slot's concave wall foot between convex rounds). The shallower blend's side rail then meets the deeper blend past its own end. The
+  search ran on past the end for lines and for a torus, not for a circle on a cone or on a cylinder.
+- Now: `turn::rail_stops` searches a circle over a whole turn (`turn::whole_turn`) and takes the meeting nearest the vertex, as the pin's
+  `rail_crossing_nearest` over the rail's `natural_interval`. A circle on a cylinder is no longer read at 64 steps: every meeting is
+  isolated, so its end owes `Owed::RailEnd` only where the face's box holds several.
+- Truth, by integration: the chamfer 4276.811306892513 (10 faces; the pin 4276.816053852, 13 faces, its chord law); the mouth
+  5915.471933920325 with the ball rolled round the back's uprights (scx's default) and 5915.430786018301 mitred (the pin's).
+- Tests: scx-blend `sphere_box_foot_chamfer`.
+- sampled: none new. retries: none. slow-downs: none known.

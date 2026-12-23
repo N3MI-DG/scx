@@ -551,8 +551,7 @@ point chamfer_vertical_nurbs
   expect match
 
 point chamfer_junction
-  note The default with the junction loop chamfered 1: the pin builds (4276.816054, 13 faces), scx refuses blend_corner_solve; truth not derived (the pin gives 4275.195694 on the NURBS images).
-  row PF6101
+  note The default with the junction loop chamfered 1: 4276.8113069 derived (cones of distance 1 along each face, integrated over the plan), scx on it; the pin's chord law gives 4276.816054, 13 faces.
   mode sample
   param angle 0.0
   param base sphere
@@ -568,11 +567,11 @@ point chamfer_junction
   param top_fillet 0.5
   param w 6.0
   pin {"area":1319.0069175777035,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4276.816053852446}
-  expect known
-  scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":3,"outcome":"blend_corner_solve","rank":0,"volume":null}
+  expect match
 
 point chamfer_junction_nurbs
-  note NURBS twin of chamfer_junction: The default with the junction loop chamfered 1: the pin builds (4276.816054, 13 faces), scx refuses blend_corner_solve; truth not derived (the pin gives 4275.195694 on the NURBS images).
+  note NURBS twin of chamfer_junction, the junction loop chamfered 1. Failure on both kernels: 4276.811307 derived (cones of distance 1 along each face, integrated over the plan), scx builds 4275.195666, 1.615641 under it, and the pin 4275.195694, 1.615613 under it. From the analytic faces scx is on the derived volume.
+  row PF6008
   mode sample
   param angle 0.0
   param base sphere
@@ -588,10 +587,11 @@ point chamfer_junction_nurbs
   param top_fillet 0.5
   param w 6.0
   pin {"area":1319.2446573514771,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4275.195693522075}
-  expect match
-  twin scx PF6101 verdict right=undecided
-  twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=undecided
-  equivalence required the same chamfer of the same solid: scx refuses the analytic input (PF6101) and builds the NURBS images at the pin nurbs-on volume; the pin moves 1.62 mm3 between its two inputs (docs/12 pin-chamfer-volume-changes-over-nurbs), the truth not derived
+  expect known
+  scx {"area":1319.2448553924287,"edges":31,"faces":10,"outcome":"warned","rank":3,"vertices":22,"volume":4275.195666310015}
+  twin scx PF6008 shape right=analytic
+  twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=analytic
+  equivalence required the images are the same faces, so the chamfer is one solid: nurbs off is at the volume derived by integration (each kernel by its own chamfer law, 0.005 mm3 apart), nurbs on is 1.62 mm3 under it on both (scx's gap is inside the gate's volume warning threshold), the pin's foot on the box's side 0.952 from the edge
 
 point edges_vertical_chamfer
   note The 10 mm square box (rise 5, sink 2) with its upright edges chamfered 3: scx builds the closed form 4655.0350413645; the pin refuses BlendFailed (docs/12 pin-sphere-box-upright-chamfer-refused) but builds the NURBS twin.
