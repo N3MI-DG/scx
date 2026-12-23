@@ -278,11 +278,13 @@ fn span_pairs_past_the_work_given_leave_the_pair_found() {
     let (g, whole, work) = sampled((&a, &b), &seed, 1e-3, true, 1 << 28);
     assert!(whole && work > pairs, "{work} units");
     assert!((between(&g).unwrap() - 2.0).abs() < 1e-9);
-    let given = 4 * spans;
-    let (g, whole, work) = sampled((&a, &b), &seed, 1e-3, true, given);
-    println!("{work} units of {given}");
-    assert!(!whole, "{work} units");
-    assert!((between(&g).unwrap() - 2.0).abs() < 1e-9);
+    // The seed's pair is found within `4 spans`, so `6 spans` pay for it, for both lists and for
+    // at least `spans` more, which only the pairs ask for.
+    for given in [4 * spans, 6 * spans] {
+        let (g, whole, work) = sampled((&a, &b), &seed, 1e-3, true, given);
+        assert!(!whole, "{work} units of {given}");
+        assert!((between(&g).unwrap() - 2.0).abs() < 1e-9);
+    }
 }
 
 /// The horizontal way for `g` between walls that lean 3 in 20.
