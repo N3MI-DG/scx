@@ -988,6 +988,10 @@ pub(crate) fn crease_shaped(body: &Brep, plan: &Plan, tol: f64) -> bool {
 struct EndSection {
     tri: [Point3; 3],
     slack: f64,
+    /// Whether [`full_round_halves`] may read a foot of this section as another's: not on a
+    /// sphere support, whose slack is mostly its sagitta. That bounds where the side runs
+    /// between its ends, never how near two ends are (row PF5936).
+    shares: bool,
 }
 
 /// The section of chain `chain`'s round of edge `e` at its run-out end `v` (the edge's point
@@ -1046,7 +1050,10 @@ fn end_section(
         law: law.as_ref(),
     };
     let slack = section_slack(curve, ends, tol, [s0, s1], p, d, n, rails)?;
-    Some(EndSection { tri, slack })
+    let shares = ![s0, s1]
+        .iter()
+        .any(|s| matches!(s.surface(), Surface::Sphere(_)));
+    Some(EndSection { tri, slack, shares })
 }
 
 /// Where a run-out section stands on its edge ([`section_slack`]): the edge's parameter `t`
@@ -1077,8 +1084,9 @@ enum Sweep {
 ///   straight side: zero on a plane, and on a cylinder about the line the sagitta of the
 ///   side's chord on the circle of its radius (the side spans the minor arc: a round's
 ///   contact runs less than a half turn round a cylinder), widened by `1 / |d.n|` where the
-///   plane cuts the prism aslant. A round of revolution takes only supports whose meridians
-///   are lines (planes square to the axis, coaxial cylinders and cones): no bulge;
+///   plane cuts the prism aslant. A round of revolution takes supports whose meridians are
+///   lines (planes square to the axis, coaxial cylinders and cones): no bulge; and a sphere
+///   centred on the axis, whose meridians are great circles: the side's sagitta (row PF5936);
 /// - the carry along the edge: none along a line (the rails are lines along it); about a
 ///   circle, a point carried a distance `s` along the tangent stands off its circle of
 ///   radius `rho` by at most `s^2 / (2 rho)`, which the plane, met at a sine of at least
@@ -1141,6 +1149,22 @@ fn section_slack(
             }
             (Sweep::Revolution(o, z), Surface::Cone(co)) => {
                 coaxial(co.frame(), o, z).then_some(0.0)?
+            }
+            // a sphere centred on the axis (row PF5936: a dimple's sphere, its round turned
+            // about the line through its centre square to a notch's wall): the edge's point
+            // and the rail's lie on one meridian half-plane, which cuts the sphere in half a
+            // great circle from pole to pole, so the side between them is a minor arc,
+            // standing off its chord by at most the sagitta. A sphere off the axis, or a rail
+            // off that half-plane, has no such bound here
+            (Sweep::Revolution(o, z), Surface::Sphere(sp)) => {
+                let c = sp.frame().origin();
+                let out = |q: Point3| (q - o) - z * (q - o).dot(z);
+                let aside = (r - p).dot(d).abs();
+                let held = (c - o).cross(z).length() <= rounding(c) + rounding(o)
+                    && aside <= tol
+                    && out(r).dot(out(p)) > 0.0;
+                let (rad, l) = (sp.radius().mm(), (r - p).length());
+                (held && l < 2.0 * rad).then(|| rad - (rad * rad - 0.25 * l * l).sqrt() + aside)?
             }
             _ => return None,
         };
@@ -1245,13 +1269,14 @@ fn apart_on(a: &EndSection, b: &EndSection, n: Vec3, gap: f64) -> bool {
 /// it builds the pair just below the full round, each end capped on its end face as a run-out
 /// alone (the face between taken whole, the concave edge each cut at the shared foot); so do
 /// the insert's ends, the same route on both sides of `t/2`. A pair past the full round
-/// overlaps by more and is not such.
+/// overlaps by more and is not such. Sections on a sphere are never read so
+/// ([`EndSection::shares`]).
 fn full_round_halves(a: &EndSection, b: &EndSection, n: Vec3, gap: f64) -> bool {
     let margin = gap + a.slack + b.slack;
     let foot = a.tri[1..]
         .iter()
         .any(|p| b.tri[1..].iter().any(|q| (*p - *q).length() <= margin));
-    foot && separated(a, b, n, -margin)
+    a.shares && b.shares && foot && separated(a, b, n, -margin)
 }
 
 /// Whether, on an axis in the plane (normal `n`) square to a side of either triangle, the two
@@ -10223,6 +10248,7 @@ mod tests {
                 Point3::new(0.0, 0.0, -0.5),
             ],
             slack,
+            shares: true,
         };
         let b = EndSection {
             tri: [
@@ -10231,6 +10257,7 @@ mod tests {
                 Point3::new(-1.05, 1.05, -0.5),
             ],
             slack: 0.0,
+            shares: true,
         };
         assert!(apart_on(&a(0.0), &b, n, gap));
         assert!(!apart_on(&a(carry), &b, n, gap));
@@ -10255,6 +10282,42 @@ mod tests {
         )
         .unwrap();
         assert_eq!(law_carry(&zero, 0.0, interval, 1.0, h, 0.0), None);
+    }
+
+    /// Row PF5936: material between `x = -2` and `x = 2` outside a sphere of radius 10 about
+    /// the origin, both its sphere/wall edges rounded `r`, in the plane `y = 0`. In `(x, z)`
+    /// a round's section has the edge `(2, sqrt 96)`, its foot on the wall `(2, W)`, `W` the
+    /// height of its centre `(2 - r, W)`, `10 + r` from the origin, and its foot on the
+    /// sphere at `10 / (10 + r)` of the centre. Past `r = 2` the feet on the sphere have
+    /// crossed, by 0.083 at 2.05, less than the two sagittas: the rounds overlap and are
+    /// neither apart nor two halves of a full round.
+    #[test]
+    fn rounds_whose_feet_cross_on_a_sphere_are_not_two_halves() {
+        let gap = scx_brep::Document::default().resolution().zone().mm();
+        let ends = |r: f64| {
+            let w = ((10.0 + r) * (10.0 + r) - (2.0 - r) * (2.0 - r)).sqrt();
+            let k = 10.0 / (10.0 + r);
+            let edge = Point3::new(2.0, 0.0, 96.0_f64.sqrt());
+            let foot = Point3::new((2.0 - r) * k, 0.0, w * k);
+            let l = (foot - edge).length();
+            let at = |s: f64| EndSection {
+                tri: [edge, Point3::new(2.0, 0.0, w), foot].map(|q| Point3::new(s * q.x, q.y, q.z)),
+                slack: 10.0 - (100.0 - 0.25 * l * l).sqrt(),
+                shares: false,
+            };
+            (at(1.0), at(-1.0))
+        };
+        let (a, b) = ends(1.8);
+        assert!(apart_on(&a, &b, Vec3::Y, gap));
+        for r in [2.0, 2.05, 2.2] {
+            let (a, b) = ends(r);
+            assert!(!apart_on(&a, &b, Vec3::Y, gap), "{r}");
+            assert!(!full_round_halves(&a, &b, Vec3::Y, gap), "{r}");
+        }
+        // read as shared feet, the overlap at 2.05 would pass as a full round's
+        let (a, b) = ends(2.05);
+        let shared = |s: EndSection| EndSection { shares: true, ..s };
+        assert!(full_round_halves(&shared(a), &shared(b), Vec3::Y, gap));
     }
 
     /// A block of `size` with its least corner at `lo`.
