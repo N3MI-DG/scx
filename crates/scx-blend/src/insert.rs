@@ -10357,7 +10357,7 @@ fn saddle_first(
         .iter()
         .flat_map(|s| s.corners.iter().map(|c| c.vertex))
         .collect();
-    // perf: two passes where the one pass's patch would be another solid (row PF6656): 1.4 to 4.5
+    // perf: two passes where the one pass's patch would be another solid (row PF6656): 1.4 to 4.1
     // times that patch under `Sample`, at most 0.64 of the pin's own work on it; under `Prove` up to 7.6
     // times (a leaning post on stored planes, 8 times the pin), on nets less than the patch. A refusal
     // for want of room comes after the first pass. The decision reads the whole plan, whose edges each pass
