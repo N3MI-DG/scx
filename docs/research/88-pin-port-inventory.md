@@ -148469,3 +148469,81 @@ right bodies. On #33403 scx differs from the pin: it builds on an operand whose 
   no link of its chain runs on. PF6158's order (the uprights first) does not reach them, nor do PF6656's two passes. Open (PF7282); a test holds the
   refusal by name.
 - No kernel code here.
+## PF6779 as built (12-22, area-emboss-wide-9): a face beside the wall no longer cuts an embossed letter
+
+The slab was the body with the wall moved out, less the body with it moved in. Moving a wall extends the faces beside it, so beside a 45 degree chamfer a
+6 x 4 letter raised 2, 0.1 from the edge and wholly on the top, added 40.78 and not 48, with no warning.
+
+As built (`scx-plastic` `emboss/slab.rs`):
+- The wall's faces are taken out as a sheet (`Brep::without_faces`) and thickened (`scx_offset::thicken`), as the pin does; the slab's sides are square to the wall.
+- The slab starts at the wall. The pin starts it 0.1 to 2 mm behind: docs/12 `emboss-overlap-leaves-the-body`.
+- A cylindrical wall that goes round whole between two circles about its axis takes the ring between two cylinders, the pin's own route.
+- A hole drilled through a flat or cylindrical wall (its neighbour a cylinder, the rim one closed curve round it) is closed in the slab and taken out again as that cylinder, so it stays
+  open and straight. The pin fills it under raised text (D105 is open). Volumes over such holes are main's to 1e-9.
+- pin-shape: under raised text, other openings of a curved wall (a slot, a hole across two faces of a partial wall) get sides square to the wall. A slot 1 x 2 at y = 7 through a
+  rod of radius 30, under a letter 20 x 3 raised 1: 59.040, main 59.076 (PF6890). Sunk 1 it is main's: -59.154379, no wedge beside the slot.
+
+**Text past the wall's edge.** Raised text is cut off square there. Sunk text takes what is under its outline down to its depth, past the edge too (`emboss/under.rs`):
+- A flat wall, one held as a spline too: the slab is the outline of the wall and of the faces that go down from it, seen square to the wall, sunk. On each way out it stops at the first foot, level ledge,
+  rise or opening, or where the side turns under. A round side that turns is parted at its lowest line and where it stands square, with `split_faces`.
+- What of the body is under the outline within the depth is cut where it is one piece, there, with the top or a face the text goes down over (`under::on_top`). Another layer of the body, one that
+  joins the top only outside the letter or below its depth, is left alone. A part under an overhang that joins the top by a web under the letter is cut with it, through the gap between them.
+- A flat wall held as a net is read as the plane it is recognized as, every point of it within the resolution of that plane (`scx_bodyq::face_plane_within`): the depth is measured from the plane and square
+  to it, not to the net's normal at one point. With geometry promotion off (PF6194) nothing is built from that plane, though the face is still asked whether it is flat, to refuse what follows: text that stays on the wall is built, text past a leaning edge is refused, `FlatUnread`, because
+  the way for a curved wall would carry a rounded edge down below the depth.
+- Any other wall: what the body loses when the wall is moved in with its neighbours carried on to it, under the profile, joined to the square slab. Chosen by the wall's surface, up front.
+- Only where a neighbour is not square to the wall within the resolution, over the stretch the letter covers and its whole depth.
+- What decides is proved: faces' heights enclosed, an edge's lowest and highest point (`Curve::ends_along`), and that the next face goes down square to the edge it is met at, over all of the edge the
+  letter's prism reaches (`scx_bodyq::descent_along`): heights alone let through a face that rises from a sloping edge and lies under its upper end (t2's control, 1222mA).
+  A plane is a level ledge where it goes less than the resolution down over all of it in the prism's box, not by an angle: a step that falls 2.5e-6 for each mm
+  falls 2.5e-5 under a letter 10 past its edge, and is cut (t2's control, 1222qA). What is claimed of a ledge is the drop going
+  straight away from the edge, not of every way across it. A curved face beyond a level edge is told by its heights: a ledge where its lowest is less than the resolution under the edge's
+  highest, so from any point of the edge. Not decided is refused:
+  `EmbossCause::Turns`, with the profile, the face and a point of it. That is a cylinder that turns with its axis not in the wall's plane, a sphere or torus that is a trough, a spline side that can be level.
+
+Volume removed by a letter 6 x 4, 2 past the edge. The pin refuses every one of these ("the sketch is not fitting the selected target face").
+
+| edge | depth | main | here |
+|---|---|---|---|
+| chamfer 1 x 1 | 2 | 38 | 38 |
+| two chamfers | 2 / 3 | 41.25 / 65 | the same |
+| draft 5 degrees | 2 | 32.699909 | the same |
+| chamfer 1 onto a ledge | 2 | 40 | 38: the ledge is not cut |
+| groove 2 deep | 2 / 3 | refused, `TopologyChanges` | 40 / 64 |
+| fillet, radius 1 | 0.5 / 1 / 2 | 10 / 20 / 40 | 9.228374 / 16 + pi / 36 + pi |
+
+Over the fillet main moved the round down with the wall, so its floor bent down past the edge and cut below the depth asked for. The floor is now flat.
+
+Cost, the emboss alone, 1e9 instructions (raised; sunk is within 18%):
+
+| case | main | here | pin |
+|---|---|---|---|
+| letter beside the chamfer | 0.037 | 0.012 | 0.123 |
+| disc of radius 10 on a rod of 30, wall in 2 faces | 1.92 | 2.55 | 0.65 |
+| the same, wall in 256 faces | 8.93 | 5.82 | 0.65 |
+| the same over a hole of radius 2 | 18.1 | 5.30 | 0.86 |
+| 4 letters 5 x 3, each over a hole | 81.5 | 8.39 | not run |
+| 4 letters, no holes | 0.145 | 0.110 | not run |
+
+A letter 6 x 4, 2 past the edge, sunk 2, and one 30 x 6 along a rod of radius 10 drilled through under it (release, the emboss alone, 1e9 instructions). The pin refuses the first six.
+
+| case | main | here |
+|---|---|---|
+| wholly on the top | 0.037 | 0.011 |
+| chamfer 1 / two chamfers | 0.037 / 0.043 | 0.020 / 0.023 |
+| draft / ledge | 0.031 / 0.047 | 0.017 / 0.025 |
+| groove | 0.0004 (refused) | 0.024 (built) |
+| fillet | 0.056 | 0.027 |
+| rod, no hole, sunk 2 | 0.070 | 0.030 |
+| rod, 1 / 4 / 16 holes, sunk 2 | 5.54 / 21.7 / 86.6 | 2.75 / 10.5 / 37.7 |
+| rod, 1 / 4 / 16 holes, raised 2 | 5.90 / 22.2 / 88.6 | 2.38 / 8.92 / 33.0 |
+
+**A leaning side on a hole's rim.** The boolean carries a span's open end along a circular edge it runs beside within the coincidence, for an ellipse as for a circle
+(`scx_curve::circle_gap::ellipse_on_arc`). Both read the piece in the rim's own frame with every rounding held, the stored axes' included, and its angles from the arc's middle: a piece whose place is
+lost to cancellation, or an arc whose parameters are so large that whole turns round the angle away, is not on the rim (t2's controls, 1222rI). `circle_on_arc` had the second fault on main (PF7180).
+A circle's distance from a rim (`arc_gap`, and `arc_apart` from below) is that of the stored circles. A frame's axis may have a squared length 8 epsilon off 1, so two such rims may stand 8 epsilon of
+their radius further apart than their radii say (t2's control, 1222tM). What the axes are off by is read from the exact products and counted; exact axes add nothing. Two circles stored with one image are 0 apart whatever their axes, and a bound that overflows is infinite (t2's controls, 1222vQ). A piece whose angle about the rim
+may turn back within rounding is not on the rim.
+
+slow-downs: the disc on a plain rod, 1.33 times main (sunk 1.35). Reading the axes: `arc_gap` 4270 instructions a call against 3040, `circle_on_arc` 15600 against 14350. Over holes the work is 2 to 10 times less than main's. How discs compare with the pin is PF6780: the time is in the general surface intersection.
+sampled: none new. retries: none.
