@@ -6201,8 +6201,8 @@ mod tests {
         };
         let generator = |k: f64| {
             let mut points = quartic(0.0, FIRST);
-            points[3][0] += k * FIRST.powi(3) * PAST / 4.0;
-            points[4][0] += k * FIRST.powi(3) * (FIRST + PAST);
+            points[3][0] += k * fmath::powi(FIRST, 3) * PAST / 4.0;
+            points[4][0] += k * fmath::powi(FIRST, 3) * (FIRST + PAST);
             points.extend_from_slice(&quartic(FIRST, 1.0)[1..]);
             let mut knots = vec![0.0; 5];
             knots.extend([FIRST; 4]);
@@ -6215,7 +6215,7 @@ mod tests {
             Surface::Procedural(Procedural::new(r).unwrap().into())
         };
         // the largest of `v^3 (v + PAST)` on [-PAST, 0] is 27/256 PAST^4
-        let k = 1e-6 / (27.0 / 256.0 * PAST.powi(4));
+        let k = 1e-6 / (27.0 / 256.0 * fmath::powi(PAST, 4));
         let (plain, bent) = (generator(0.0), generator(k));
         let c = curve(Sense::Forward);
         let at = -0.75 * PAST;
