@@ -1,0 +1,178 @@
+points 1
+pin 6fc7c8262c
+
+point design
+  note The SolidCraft design: spindles on z, x and y (chord 40, apothem 5), united, no blend: 6 spikes, 6 faces.
+  mode sample
+  param apothem_x 5.0
+  param apothem_y 5.0
+  param apothem_z 5.0
+  param blend none
+  param chord_x 40.0
+  param chord_y 40.0
+  param chord_z 40.0
+  param nurbs off
+  param seam_x 0.0
+  param seam_y 0.0
+  param seam_z 0.0
+  param size 1.0
+  param x 2.0
+  param y 2.0
+  param z1 1.0
+  param z2 1.0
+  pin {"area":1806.2599344786731,"edges":23,"faces":6,"outcome":"valid","rank":4,"vertices":19,"volume":3764.92977549973}
+  expect match
+
+point design_nurbs
+  note NURBS twin of design: The SolidCraft design: spindles on z, x and y (chord 40, apothem 5), united, no blend: 6 spikes, 6 faces.
+  mode sample
+  param apothem_x 5.0
+  param apothem_y 5.0
+  param apothem_z 5.0
+  param blend none
+  param chord_x 40.0
+  param chord_y 40.0
+  param chord_z 40.0
+  param nurbs on
+  param seam_x 0.0
+  param seam_y 0.0
+  param seam_z 0.0
+  param size 1.0
+  param x 2.0
+  param y 2.0
+  param z1 1.0
+  param z2 1.0
+  pin {"area":1806.2599347641994,"edges":23,"faces":6,"outcome":"valid","rank":4,"vertices":19,"volume":3764.9297754997315}
+  expect match
+
+point design_round
+  note The design with its concave edges rounded 1: scx builds 31 faces; the pin refuses (NotSolid).
+  mode sample
+  param apothem_x 5.0
+  param apothem_y 5.0
+  param apothem_z 5.0
+  param blend round
+  param chord_x 40.0
+  param chord_y 40.0
+  param chord_z 40.0
+  param nurbs off
+  param seam_x 0.0
+  param seam_y 0.0
+  param seam_z 0.0
+  param size 1.0
+  param x 2.0
+  param y 2.0
+  param z1 1.0
+  param z2 1.0
+  pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":5,"outcome":"NotSolidBecause","rank":0,"volume":null}
+  expect ahead
+
+point design_round_nurbs
+  note NURBS twin of design_round: The design with its concave edges rounded 1: scx builds 31 faces; the pin refuses (NotSolid).
+  mode sample
+  param apothem_x 5.0
+  param apothem_y 5.0
+  param apothem_z 5.0
+  param blend round
+  param chord_x 40.0
+  param chord_y 40.0
+  param chord_z 40.0
+  param nurbs on
+  param seam_x 0.0
+  param seam_y 0.0
+  param seam_z 0.0
+  param size 1.0
+  param x 2.0
+  param y 2.0
+  param z1 1.0
+  param z2 1.0
+  pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":5,"outcome":"NotSolidBecause","rank":0,"volume":null}
+  expect ahead
+
+point one_spindle
+  note One spindle on z: one revolved face, its volume the closed form in the script's header, 1705.131224.
+  mode sample
+  param apothem_x 5.0
+  param apothem_y 5.0
+  param apothem_z 5.0
+  param blend none
+  param chord_x 40.0
+  param chord_y 40.0
+  param chord_z 40.0
+  param nurbs off
+  param seam_x 0.0
+  param seam_y 0.0
+  param seam_z 0.0
+  param size 1.0
+  param x 1.0
+  param y 1.0
+  param z1 0.0
+  param z2 0.0
+  pin {"area":868.7196255438305,"edges":1,"faces":1,"outcome":"valid","rank":4,"vertices":2,"volume":1705.1312236608394}
+  expect match
+
+point one_spindle_nurbs
+  note NURBS twin of one_spindle: One spindle on z: one revolved face, its volume the closed form in the script's header, 1705.131224.
+  mode sample
+  param apothem_x 5.0
+  param apothem_y 5.0
+  param apothem_z 5.0
+  param blend none
+  param chord_x 40.0
+  param chord_y 40.0
+  param chord_z 40.0
+  param nurbs on
+  param seam_x 0.0
+  param seam_y 0.0
+  param seam_z 0.0
+  param size 1.0
+  param x 1.0
+  param y 1.0
+  param z1 0.0
+  param z2 0.0
+  pin {"area":868.7196255438305,"edges":1,"faces":1,"outcome":"valid","rank":4,"vertices":2,"volume":1705.1312236608394}
+  expect match
+
+point long_x
+  note The design with the x spindle longer and fatter (chord 60, apothem 8): unequal sizes, 5 faces.
+  mode sample
+  param apothem_x 8.0
+  param apothem_y 5.0
+  param apothem_z 5.0
+  param blend none
+  param chord_x 60.0
+  param chord_y 40.0
+  param chord_z 40.0
+  param nurbs off
+  param seam_x 0.0
+  param seam_y 0.0
+  param seam_z 0.0
+  param size 1.0
+  param x 2.0
+  param y 2.0
+  param z1 1.0
+  param z2 1.0
+  pin {"area":2702.308620283056,"edges":11,"faces":5,"outcome":"valid","rank":4,"vertices":11,"volume":7783.381219904448}
+  expect match
+
+point long_x_nurbs
+  note NURBS twin of long_x: The design with the x spindle longer and fatter (chord 60, apothem 8): unequal sizes, 5 faces.
+  mode sample
+  param apothem_x 8.0
+  param apothem_y 5.0
+  param apothem_z 5.0
+  param blend none
+  param chord_x 60.0
+  param chord_y 40.0
+  param chord_z 40.0
+  param nurbs on
+  param seam_x 0.0
+  param seam_y 0.0
+  param seam_z 0.0
+  param size 1.0
+  param x 2.0
+  param y 2.0
+  param z1 1.0
+  param z2 1.0
+  pin {"area":2702.3086202830564,"edges":11,"faces":5,"outcome":"valid","rank":4,"vertices":11,"volume":7783.381219904448}
+  expect match
