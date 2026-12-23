@@ -549,6 +549,7 @@ point hx_11_chamfer_8_1_nurbs
   param nurbs on
   param second chamfer
   pin {"area":6764.516019797632,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":21704.103853062148}
+  pin_wrong chamfer-held-at-feet-short-on-a-round
   expect known
   scx {"area":null,"kind":"refused","name":"blend_too_large","node":8,"outcome":"blend_too_large","rank":0,"volume":null}
   twin scx PF7096 verdict right=analytic

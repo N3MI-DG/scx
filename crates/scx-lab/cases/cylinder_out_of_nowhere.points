@@ -543,6 +543,7 @@ point union_f2_9
   param nurbs off
   param t 10.0
   pin {"area":17780.12257061625,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":135353.91190736293}
+  pin_wrong pin-round-end-follows-nose-cylinder
   expect known
   scx {"area":null,"kind":"unsupported","name":"geom_crossing","node":6,"outcome":"geom_crossing","rank":0,"volume":null}
 
