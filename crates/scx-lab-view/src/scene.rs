@@ -543,6 +543,11 @@ pub fn norm(a: [f64; 3]) -> f64 {
     dot(a, a).sqrt()
 }
 
+/// How far past a triangle's side, in parts of the triangle, a ray still meets it: above the
+/// rounding of its two parameters (a few 1e-16), so a ray along a side two triangles share
+/// meets one of them and never slips through the mesh between.
+const ON_SIDE: f64 = 1e-12;
+
 /// Where the ray meets the triangle, as a multiple of `dir` (Möller–Trumbore), either side.
 fn ray_triangle(o: [f64; 3], d: [f64; 3], [a, b, c]: [[f64; 3]; 3]) -> Option<f64> {
     let e1 = sub(b, a);
@@ -555,12 +560,12 @@ fn ray_triangle(o: [f64; 3], d: [f64; 3], [a, b, c]: [[f64; 3]; 3]) -> Option<f6
     let inv = 1.0 / det;
     let s = sub(o, a);
     let u = dot(s, p) * inv;
-    if !(0.0..=1.0).contains(&u) {
+    if !(-ON_SIDE..=1.0 + ON_SIDE).contains(&u) {
         return None;
     }
     let q = cross(s, e1);
     let v = dot(d, q) * inv;
-    if v < 0.0 || u + v > 1.0 {
+    if v < -ON_SIDE || u + v > 1.0 + ON_SIDE {
         return None;
     }
     let t = dot(e2, q) * inv;
@@ -616,6 +621,31 @@ mod tests {
             "{long}"
         );
         assert!(long.contains("pin face 5 and 3 more. "), "{long}");
+    }
+
+    /// The side from a cube's corner to the rim of its hole at 45 degrees, its end on the
+    /// diagonal or an ulp off it: a ray through the diagonal meets the triangle on either
+    /// side, whichever corner is listed first (unallowed for, rounding missed 8 of these 18,
+    /// with two on the diagonal itself, one in each triangle).
+    #[test]
+    fn a_ray_along_a_shared_side_meets_both_triangles() {
+        let at = 5.0 - std::f64::consts::SQRT_2;
+        let (o, x, y) = ([0.0; 3], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]);
+        for rim in [
+            [at, at, 0.0],
+            [at.next_up(), at, 0.0],
+            [at, at.next_up(), 0.0],
+        ] {
+            for [a, b, c] in [[o, x, rim], [o, rim, y]] {
+                for t in [[a, b, c], [b, c, a], [c, a, b]] {
+                    let hit = ray_triangle([0.7, 0.7, -100.0], [0.0, 0.0, 1.0], t);
+                    assert!(
+                        hit.is_some_and(|s| (s - 100.0).abs() < 1e-9),
+                        "{t:?}: {hit:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
