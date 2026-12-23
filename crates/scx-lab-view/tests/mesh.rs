@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
-//! The viewer's display mesh of each bundled case at its defaults, under both modes (row
-//! PF7146): closed but for a sheet's own free edges, and every drawn edge within the display chord of its curve, read off the
+//! The viewer's display mesh, under both modes, of each bundled case at its defaults and of two
+//! reported points (row PF7146), each body built once, under Sample: closed but for a sheet's
+//! own free edges, and every drawn edge within the display chord of its curve, read off the
 //! curve itself and not the mesher's own figures.
 
 use std::collections::BTreeMap;
@@ -35,8 +36,8 @@ fn off(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
     norm([ap[0] - ab[0] * t, ap[1] - ab[1] * t, ap[2] - ab[2] * t])
 }
 
-/// The farthest any edge's curve, read at 400 places, lies from its drawn polyline, less the
-/// edge's own recorded accuracy.
+/// The farthest any edge's curve, read at 401 places, lies from its drawn polyline: a reading,
+/// not a bound, with no allowance for the edge's own recorded accuracy.
 fn farthest(body: &Brep, s: &Scene) -> f64 {
     let mut far = 0.0_f64;
     for (e, drawn) in body.edges().zip(&s.edges) {
