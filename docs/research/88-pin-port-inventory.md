@@ -148246,13 +148246,25 @@ face a net 689 M and 800 M (+16%); a block and a cavity of nets, no change.
 - A step runs along the tangent planes and is put back on the faces, with the faces' curvature for second derivatives. Taken in the parameters it
   stalled 1e-4 off beside a ball's pole. A step past a side of the parameters' box is taken again with that parameter at the side; clamped
   alone it stopped a cone 5e-5 from a flat sheet that covers it.
-- Between two faces it also starts from the middles of at most 128 pairs of their spans whose boxes are nearer than the nearest pair found.
+- Between two faces it also starts from the middles of pairs of their spans whose boxes are nearer than the nearest pair kept: the first 128 by
+  the boxes' distance, then their middles' distance, then the spans' order. The pairs are read one by one and never more than 128 are held; each
+  span and each pair costs a unit of work and asks for a stop. A search that runs out or is stopped still gives the nearest pair kept, as short.
+- No pair of spans is skipped because a search ended in it: a quartic with two low places in its one span reads its contact, in both orders.
+- A search that stalls, or reaches its 128 steps, before a local minimum still gives its pair: it lies on both features, so it bounds the gap above.
 - The 15 NURBS twins that PF6542 left reading too far are right to 1e-9 of the size at gaps 0, 1e-5 and 1e-2.
 - No pin method: SolidCraft reads too far here too (docs/12 `near-contact-distance-too-far`).
 - Tests: scx-make `nearest_free_form` (closed forms at gaps 0, 1e-5 and 1e-2, each also 2000 away and turned: troughs from one seed and from
-  meshes, cut short of their lowest line, three valleys, cones stored and as NURBS, over a seam, against a flat sheet, past a pole);
-  `sc_repin_c25_distance` `bodies_written_as_nurbs_are_never_read_further_than_by_the_rounds`, no twin left open.
-- Op alone, instructions, Sample, one host, the rounds alone then now, at gaps 0 / 1e-5 / 1e-2: troughs 26.0M / 25.4M / 24.3M, 3.0M / 3.0M / 2.7M;
-  stored cones 10.5M each, 0.7M / 29.7M / 29.3M; cones as NURBS 126M / 123M / 134M, 4.2M / 40.3M / 35.5M. The pin's cost was not measured.
-- slow-downs: two stored cones a gap apart, about 2.8 times the rounds.
+  meshes, cut short of their lowest line, three valleys, cones stored and as NURBS, over a seam, against a flat sheet, past a pole,
+  two low places in one span pair, span pairs past the work given); scx-bodyq `joint` (the shortlist against every pair sorted, its budget and
+  its stop); `sc_repin_c25_distance` `bodies_written_as_nurbs_are_never_read_further_than_by_the_rounds`, no twin left open.
+- Op alone, millions of `instructions:u`, Sample, release, one pinned core, best of 3, chord 0.05, at gaps 0 / 1e-5 / 1e-2. The pin is SolidCraft's
+  `body_distance_from_mesh` at 6fc7c8262c on the same shapes (its troughs are the sides of closed prisms); its figure holds its own walk of the
+  meshes for seeds, which scx is given.
+
+  | case | rounds alone | now | pin |
+  |---|---|---|---|
+  | stored cones | 9.4 / 9.4 / 9.5 | 0.7 / 29.0 / 28.7 | 415 / 891 / 901 |
+  | troughs | 23.6 / 23.0 / 22.0 | 2.6 / 3.0 / 2.6 | 661 / 659 / 671 |
+  | cones as NURBS | 114 / 111 / 121 | 3.6 / 38.3 / 33.7 | not run |
+- slow-downs: two stored cones a gap apart cost 3.1 times the rounds, which read them 1.7e-3 and 2.9e-5 too far.
 - sampled: `joint` in the SeededNearest arm, prove+sample. A low place no seed or span's middle leads to is missed. retries: none.

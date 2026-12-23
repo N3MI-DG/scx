@@ -2506,7 +2506,7 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - What a user sees: parts that touch measured as 0.0005 apart.
 - scx (PF6726): `scx_bodyq::faces_nearest` moves both points at once: right to 1e-9 on these, and 2000 from the origin.
 - Evidence: scx-make `tests/nearest_free_form.rs`.
-- Row: none (scx right). Seen: SolidCraft 54472e42f5.
+- Row: none (scx right). Seen: SolidCraft 54472e42f5; the same at 6fc7c8262c with chord 0.05.
 
 ### `vertex-box-band`
 

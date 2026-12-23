@@ -205,8 +205,9 @@ fn search(
                 if !tried.insert((entity(licence, ka), entity(licence, kb))) {
                     continue;
                 }
-                // perf: two stored cones a hair apart cost about three times the rounds they
-                // replace, which read 1.7e-3 too far there; splines cost a third to a tenth.
+                // perf: two stored cones a hair apart cost 3.1 times the rounds they replace
+                // (29.0M instructions against 9.4M), which read 1.7e-3 too far there; splines cost
+                // a third to a tenth.
                 if how == Search::Whole && joint::takes(licence, ka, kb) {
                     let Some(pair) = joint::Joint::new(licence, ka, kb, body_scale, contact) else {
                         continue;
