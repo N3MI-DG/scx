@@ -6199,6 +6199,9 @@ impl Ctx<'_> {
         budget.charge(1)?;
         if let Ok((pc, standing)) = pcurve_standing(curve, s.surface(), over, self.res) {
             let gap = match standing {
+                // a spline off a net is so at samples alone: insert reads its use between them,
+                // under the caller's proofs, as it does every new spline edge with no gap recorded
+                // (`owe_between`, `BoundSite::PcurveEdgeGap`; row PF6835)
                 Standing::Exact => 0.0,
                 // the form of a curve near this one, within the approximation tolerance
                 // perf: one certified gap search, only where the samples show a gap past

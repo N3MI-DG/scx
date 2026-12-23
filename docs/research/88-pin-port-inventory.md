@@ -147402,6 +147402,7 @@ replaces and builds. Cut or fill is read from the body: whether its solid is on 
 - sampled: none added. retries: none.
 - slow-downs: the exact route adds two feet and two dot products a link. A refused equal cut adds some sixty halvings of a few dozen
   flops a link, and two points read on their faces.
+
 ## PF6889 as built (2026-12-22): a seam or a pole in the lens of two balls
 
 Two balls of radius 5 sunk 1e-5 into each other cross in one circle of radius 7.1e-3. Inside it each is within 1e-5 of the other, so a
@@ -148171,3 +148172,65 @@ face a net 689 M and 800 M (+16%); a block and a cavity of nets, no change.
   `cap_on_end_face.rs`, unchanged. Lab point `tower_9_wing_10_in`.
 - Result: 33 faces, 3790.123894 in both modes, clean under Prove; summed outside the kernel from the recorded faces and edges, the same.
 - sampled: none new. retries: none. slow-downs: none. pin-shape: none. solidcore bugs: none new; the pin refuses.
+## PF6835 as built (2026-12-22): on a net's iso curve by a bound, not by nine samples
+
+- Fault: `scx_surface::pcurve_standing` called a pcurve `Standing::Exact` where nine samples of its image met the curve to rounding. A line
+  beside a NURBS face's side row with a bump of 1e-7 between two samples was Exact, and a reader that trusts it records no gap.
+- Fix: every form on a NURBS surface is found by a distance from the net's own iso curve that is proved over the whole interval
+  (`scx_nurbs::deviation`). That distance was compared with the approximation tolerance and dropped. It is kept now (`Iso::apart`): past
+  twice what the same proof leaves for the iso curve and itself, and the samples' rounding, the form is `Near`, and its use's gap is measured by the routes `Near` has.
+- What the samples may still settle is told by the form of the miss (`samples_hold`), and where they do not hold it the form is `Near`:
+  - a line's is affine; a circle's or an ellipse's on its own form `P + A cos t + B sin t`, held to twice its longest sample
+    (`samples_bound_a_turn`, up to a turn and a third);
+  - a line's or a conic's through the chart of a cylinder, sphere or cone: the difference of the squares of the curve's distance from the axis
+    and the surface's radius is of the second degree. Five samples of the nine hold such a function to 7/4 of its largest at them, for gaps to
+    pi / 3 (a hyperbola's to 1). Derived: the sum of the interpolation products, bounded over boxes that cover every gap and place
+    (scx-surface `five_samples_bound_a_miss_of_the_second_degree` proves it each run). It replaces a factor of 1.89 computed at 33 places a
+    span on seven spans. Divided by the sum of the two radii it holds the miss to 7.04 roundings, so under eight, where a cone's radius along the curve
+    nowhere passes twice its least;
+  - through a torus's chart, never: the distance is of the fourth degree, and `sin 4t` is 0 at all nine samples of a whole turn.
+- A spline on another surface is still Exact at the samples. Readers: the writer searches between them (`between_samples`), as before; the blend's
+  rail on its support (scx-blend `on_support_exact`) states 0 there, no record, and insert reads the use of every new spline edge without one
+  between the samples (`owe_between`, by the site `PcurveEdgeGap`: searched under Prove and Defer, the pin's samples under Sample). A search in
+  `on_support_exact` too was tried and taken out: it is that same check, and cost fillets_pin_tests pt-98ed21e074eb3200#0 53% under Sample. scx-local `kept_record` and scx-step
+  `writer_reading` read only whether there is a form, and claim no distance by it.
+- A line or conic given with a spline pcurve, or on a net, and no bound (scx-brep `given_bound`) is searched as a spline edge is.
+- Tests: scx-surface `a_conic_through_a_chart_is_exact_only_where_its_samples_hold`; `a_line_beside_a_bump_no_sample_meets_is_near_its_iso_row`, the bump and the same row without it.
+- sampled: none added. retries: none. slow-downs: one gap search a use newly `Near`, or given without a bound; that search alone is not measured.
+  Operations, main before and after: 15858#4 0.238 -> 0.240 G Sample, 0.455 -> 0.457 G Prove; 22694#5 0.548 -> 0.549, 0.575 -> 0.576; 24642#9 the same
+  within 0.1%; pt-98ed21e074eb3200#0 3.437 and 4.888 G, unchanged.
+
+## PF6835, second slice as built (2026-12-22): a caller's pcurve is held by samples only where its image is of the edge's kind
+
+- Fault (review 1222mS): `standing_of` reads a caller's pcurve at nine samples, and the bound between them assumes the image is affine for a
+  line and `P + A cos t + B sin t` for a circle. A line of the uv need not lift to that: a row of an extruded spline with a bump of 1e-3 at 1/16
+  along a line edge, or a line wound eight turns between two samples of a cylinder's ruling. `given_bound` recorded nothing.
+- `scx_surface::lifts_in_kind` says it from what the pcurve and the surface are (rulings, parallels, tube circles, rims, conic generators carried
+  whole, a plane's own conics). `given_bound` searches the gap of every other line's or conic's pcurve; before, only a spline's or one on a net.
+- The forms `pcurve_standing` makes on a procedural surface ask it too. A conic matched to a revolved spline's row (a parabola, a hyperbola or an
+  arc on its own NURBS form) was Exact by samples. It is so by a bound now (`own_row`): the row is the generator turned rigidly, the conic is its
+  own spline on the row's parameter, and the two splines' distance is proved over the interval (`scx_nurbs::deviation`). Past rounding, or with no
+  bound, it is `Near`. Without that bound every such seam was searched under Prove: an arc's cost 1.2 G instructions, and a hyperbola's search
+  does not close, so its write was refused.
+- The cap of 1 on a hyperbola's gap is on the mean of the eight; one may be past it by the unevenness the proof allows. The cone's sagitta takes
+  the widest gap. The chart's bound is eight roundings (7.04), not seven.
+- Tests: scx-brep `a_given_row_of_an_extruded_spline_is_searched_between_the_samples` (refused, recorded, none; the straight ruling exact),
+  `a_seam_on_the_revolution_of_its_own_spline_is_exact`; scx-surface `a_pcurve_is_in_kind_by_what_its_image_is`,
+  `a_conic_is_on_the_revolution_of_its_own_spline_by_a_bound` (turned, in part, backwards; beside it, and with a bump between two samples, not).
+- sampled: none added. retries: none. slow-downs: one gap search for each such use, not measured by itself. A conic's seam on its revolved spline, two uses written:
+  an arc 69 -> 152 k instructions under Prove and 168 -> 252 k under Sample, a parabola 31 -> 60 and 86 -> 114, a hyperbola 56 -> 111 and 169 -> 224.
+
+## PF6835, third slice as built (2026-12-22): a rail run past its knots, and a row past its generator
+
+- Fault (review 1222sV): a spline rail on a plane that runs past its curve's knots is written on the curve continued, over the pcurve it had.
+  That is no projection of the written curve bit for bit, and `Insert::owe_between` passed over a use on a plane that was not: no search, no record.
+  It reads every spline edge's use on a plane without a record now, whatever the pcurve is (`unread`), and off a plane a spline pcurve's
+  use where it runs past the pcurve's knots. Having no record is the obligation, so it holds in each piece a rail is split in.
+- Fault (the same): `own_row` compared a revolved spline's row with a conic over the parameters both splines have, and `meridians` lets an end past
+  the generator's by 1e-9 of its range. The row runs on there along its end span, and may leave the conic between that end and the first knot. What
+  that adds is bounded in space (`past_end`): the highest speed of each curve there times the way run. An end past by a few roundings
+  stays exact; one past by 5e-10 is `Near`.
+- Tests: scx-blend `a_rail_run_past_its_knots_is_read_between_the_samples` (whole and split; recorded, refused, none); scx-surface
+  `a_row_run_on_past_its_generators_end_is_bounded_there_too` (either end).
+- An extended rail that lies on its pcurve may now record a bound of up to a 64th of the zone, where it recorded nothing: the search ends there.
+- sampled: none added. retries: none. slow-downs: a gap search for each use newly read on a plane, none for the ordinary rail.

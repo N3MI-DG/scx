@@ -101,7 +101,7 @@ use scx_surface::blend::Blend;
 use scx_surface::certificate::SpanBound;
 use scx_surface::{
     Aim, GapError, PcurveAim, PcurveError, PcurveFit, PcurveFitError, Short, Surface, SurfaceError,
-    curve_curve_gap, is_projection, pcurve_gap_under, pcurve_of, spline_pcurve, standing_rounding,
+    curve_curve_gap, pcurve_gap_under, pcurve_of, spline_pcurve, standing_rounding,
     vertex_curve_gap,
 };
 
@@ -20901,8 +20901,9 @@ impl Insert<'_> {
 
     /// Checks between the samples each new spline edge the body calls exact on its face
     /// ([`between_samples`]): one proved past the zone is refused, and one not decided owes
-    /// [`Owed::CurveOnSurface`] on that use. Only [`pcurve_of`]'s forms are looked at: a traced
-    /// or a fitted pcurve came with its own proof or its own tag. A gap proved inside the zone
+    /// [`Owed::CurveOnSurface`] on that use. A use with a record is passed over, a traced or a
+    /// fitted pcurve's own proof or tag among them; which of the others are read, [`unread`] says.
+    /// A gap proved inside the zone
     /// is recorded on the use, as any gap past rounding is (01 §2.1): the volume closes a face
     /// onto its edges only where a record says there is one (row PF6670, two rounds' crossing
     /// 1.7e-6 off both its faces).
@@ -20964,13 +20965,7 @@ impl Insert<'_> {
                 {
                     continue;
                 }
-                // a Join's line or conic section on a plane need not be the plane's projection
-                // of it: the second face's own section line is not
-                let own = match (face.surface(), pc) {
-                    (Surface::Plane(p), _) if spline => is_projection(curve, pc, p),
-                    (_, pc) => !matches!(pc, Curve2::Nurbs(_)),
-                };
-                if !own {
+                if !unread(face.surface(), pc, *on, spline) {
                     continue;
                 }
                 let reach = match shared {
@@ -25965,6 +25960,28 @@ fn written_end_excess(
         .fold(0.0, f64::max)
 }
 
+/// Whether a new edge's use with no record of its gap is still to be read between the samples
+/// ([`Insert::owe_between`]): every use but a spline pcurve's on a face that is no plane, which was
+/// proved where it was made ([`scx_surface::pcurve_standing`]'s curve of a net), and that one too
+/// where the use runs past the pcurve's knots, on which alone it was proved.
+///
+/// On a plane a spline edge is read whatever its pcurve is, not only where that is seen to be the
+/// edge's own projection. A rail run on past its curve's knots is written on the curve continued
+/// ([`crate::turn::run_curve`]) over the pcurve it had: no projection of it any more, in any piece it
+/// is split in, and with no record all the same (row PF6835, t2 1222sV). A line's or conic's use on
+/// a plane is a Join's, which need not be a projection: the second face's own section line is not.
+fn unread(surface: &Surface, pc: &Curve2, on: Extent1d, spline: bool) -> bool {
+    match pc {
+        Curve2::Nurbs(n) => {
+            let d = n.domain();
+            (spline && matches!(surface, Surface::Plane(_)))
+                || on.min() < d.min()
+                || on.max() > d.max()
+        }
+        _ => true,
+    }
+}
+
 /// How far in space the ends of `pc` over `over` may lie off `surface`'s domain: each
 /// end's overrun in parameter times the surface's larger partial there, the larger end's;
 /// `0` inside.
@@ -27374,6 +27391,106 @@ impl scx_brep::Located for SwallowedWhy {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use core::f64::consts::PI;
+
+    /// Row PF6835 (t2 1222sV): a rail on a plane, run on past both ends of its curve's knots and off
+    /// the plane by `high` between two of the nine samples it was called exact by. It is written on
+    /// the curve continued, which its pcurve is no projection of, whole or split at a crossing: each
+    /// piece is read all the same, and the one with the excursion states it or is refused.
+    #[test]
+    fn a_rail_run_past_its_knots_is_read_between_the_samples() {
+        use std::sync::Arc;
+
+        use super::{Between, between_samples, unread};
+        use crate::geom::FaceRail;
+        use scx_brep::FaceId;
+        use scx_curve::{Curve, Curve2, Line2};
+        use scx_num::extent1d::Extent1d;
+        use scx_num::frame::Frame;
+        use scx_num::units::Resolution;
+        use scx_num::vector2d::{Point2, Vec2};
+        use scx_num::vector3d::{Point3, Vec3};
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        use scx_surface::{Plane, Standing, Surface, is_projection, pcurve_standing};
+
+        let span = |a, b| Extent1d::new(a, b).unwrap();
+        let res = Resolution::default();
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let plane = Plane::new(frame);
+        let support = Surface::Plane(plane);
+        let rail = |high: f64| {
+            // the cubic `(10 t, 5 t^2, 0)`, one control point raised: over [0.52, 0.6] alone, and
+            // the samples nearest are at 0.5 and 0.625 of a run a little longer than [0, 1]
+            let knots = vec![0.0; 4].into_iter();
+            let knots: Vec<f64> = (knots.chain([0.52, 0.54, 0.56, 0.58, 0.6]))
+                .chain([1.0; 4])
+                .collect();
+            let points = (0..9)
+                .map(|i| {
+                    let w = &knots[i + 1..i + 4];
+                    let pairs = w[0] * w[1] + w[1] * w[2] + w[2] * w[0];
+                    let up = if i == 4 { high } else { 0.0 };
+                    [10.0 * (w[0] + w[1] + w[2]) / 3.0, 5.0 * pairs / 3.0, up]
+                })
+                .collect();
+            let n = NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points, None).unwrap();
+            let curve = Curve::Nurbs(Arc::new(n));
+            let over = span(-0.01, 1.01);
+            let (on, standing) = pcurve_standing(&curve, &support, over, res).unwrap();
+            assert_eq!(standing, Standing::Exact);
+            let line = Line2::new(Point2::ORIGIN, Vec2::new(1.0, 0.0)).unwrap();
+            FaceRail {
+                face: FaceId::from_raw(0),
+                curve,
+                over,
+                on_blend: Curve2::Line(line),
+                on_support: on,
+                closed_form: true,
+                bound: Some(0.0),
+                pole: false,
+            }
+        };
+        let read = |high: f64, over: Extent1d| {
+            let r = rail(high);
+            let written = crate::turn::run_curve(&r).unwrap().unwrap();
+            assert!(is_projection(r.curve(), r.on_support(), &plane));
+            assert!(!is_projection(&written, r.on_support(), &plane));
+            assert!(unread(&support, r.on_support(), over, true));
+            let zone = res.zone();
+            between_samples(&support, r.on_support(), &written, over, zone, zone)
+        };
+        let zone = res.zone().mm();
+        let whole = span(-0.01, 1.01);
+        for over in [whole, span(-0.01, 0.7), span(0.3, 0.8)] {
+            // the raised point's function is 2/3 at its middle knot; the search ends where it has
+            // proved the gap within the zone
+            let small = read(0.3 * zone, over);
+            let Between::Within(gap) = small else {
+                panic!("{over:?}: {small:?}");
+            };
+            assert!((0.2 * zone..=zone).contains(&gap.mm()), "{over:?}: {gap:?}");
+            let large = read(30.0 * zone, over);
+            assert!(matches!(large, Between::Off(_)), "{over:?}: {large:?}");
+        }
+        // clear of the excursion, or with none, the search ends once it is known to within a 64th of
+        // the zone past a thousandth of it
+        for (high, over) in [(30.0 * zone, span(0.7, 1.01)), (0.0, whole)] {
+            let clear = read(high, over);
+            let (Between::Exact(gap) | Between::Within(gap)) = clear else {
+                panic!("{over:?}: {clear:?}");
+            };
+            assert!(gap.mm() <= zone / 32.0, "{over:?}: {gap:?}");
+        }
+        // a net's curve was proved over its knots, and no farther
+        let on = rail(0.0).on_support().clone();
+        let side = || KnotVector::new(1, vec![0.0, 0.0, 9.0, 9.0]).unwrap();
+        let corners = [[0.0, 0.0], [0.0, 9.0], [9.0, 0.0], [9.0, 9.0]].map(|[x, y]| [x, y, 0.0]);
+        let corners = Net::new(2, 2, corners.to_vec()).unwrap();
+        let net = NurbsSurface::new(side(), side(), corners, None).unwrap();
+        let net = Surface::Nurbs(Arc::new(net));
+        assert!(!unread(&net, &on, span(0.0, 1.0), true));
+        assert!(unread(&net, &on, whole, true));
+    }
 
     /// Row PF6115 (t2 1222aU): the gate to the sheet trim takes the crease's refusal of a face that
     /// is no plane only for a face of the rim's own links stored as a NURBS surface. The rim
