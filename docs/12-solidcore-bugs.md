@@ -332,6 +332,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`groove-junction-round-refused-past-the-rim`](#groove-junction-round-refused-past-the-rim): the round where a ball sits in a ring groove is refused once its contact passes the groove's rim, though the ball can still roll on the rim.
 - [`groove-rim-and-junction-rounds-refused-where-they-meet`](#groove-rim-and-junction-rounds-refused-where-they-meet): a ring groove's rim round and the round where a ball sits in it are refused once their contacts meet on the wall, though the second can roll on the first.
 - [`wedge-tip-past-the-section-kept`](#wedge-tip-past-the-section-kept): a wedge's tip 2e-5 past the line where another body's leaning end cuts its top stays in the result, held by its vertex tolerance.
+- [`window-chamfer-names-the-corners-depth`](#window-chamfer-names-the-corners-depth): a window's top edge chamfered deeper than its wall is refused naming the depth of the window's filled corners, though solidcore builds sizes up to the wall's thickness.
+- [`window-chamfer-as-wide-as-its-wall-refused`](#window-chamfer-as-wide-as-its-wall-refused): a chamfer exactly as wide as the wall is refused where the window's inner corners are filled, and built where they are whole.
 
 **Suspected**
 
@@ -3155,6 +3157,23 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 - solidcore: `TooLarge` with the rim kept.
 - scx: builds both, the rim kept by default (ruled 12-22); past 25/14 refused naming it.
 - Evidence: scx-blend `tests/groove_ball_junction.rs`, scx-lab points `junction_round_1_1_keep_edges` and its neighbours. Row: none (scx right).
+### `window-chamfer-names-the-corners-depth`
+
+**A window's top edge chamfered deeper than its wall is refused with a size far under others that build.**
+- Input (`crates/scx-blend/tests/chamfer_past_slivers.rs`, after solidcore's `tangent_rollover.rs`): a wall 3 thick with a window whose sides run to depth 2.6, its inner corners filled from there by walls at 1.05 per unit. The outer top edge is chamfered 3.2, the sides square to the wall (slope 0) or narrowing (-0.2).
+- Truth: a chamfer d up to the wall's thickness takes the wedge between the sides' planes, `15 d^2 + m d^3 / 3`, whatever the corners are.
+- solidcore: names 2.59 (its test asserts it at slope 0). It builds 2.99 on the same bodies, valid, taking 134.1015 and 132.31944, the wedge. With sides leaning out (0.2) it names 2.99.
+- scx (PF4948): names 2.99 at every slope, the thickness less the fit margin, a size it has built (not the largest: 3.0 builds too): `a_window_chamfer_of_the_wall_s_thickness_or_more_names_a_size_that_fits`.
+- Row: none (scx right). Seen: pin 784a872481.
+
+### `window-chamfer-as-wide-as-its-wall-refused`
+
+**A chamfer exactly as wide as the wall is refused where the window's inner corners are filled.**
+- Input: the same wall and window, chamfer 3.0, slopes 0.2 and -0.2.
+- Truth: the same wedge at d = 3: 136.8 and 133.2. The ceiling is used up but for a flat shelf over each filled corner, so the body is one solid of 14 faces.
+- solidcore: refused, naming 2.99 (0.2) and 2.59 (-0.2). With whole corners it builds 3.0 and takes 133.2 at -0.2.
+- scx (PF4948): builds at slopes 0.2, 0 and -0.2: `a_window_chamfer_of_the_wall_s_thickness_builds_past_its_filled_corners`.
+- Row: none (scx right). Seen: pin 784a872481.
 
 ### `wedge-tip-past-the-section-kept`
 

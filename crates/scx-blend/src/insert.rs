@@ -2021,6 +2021,117 @@ pub fn blend_with(
     ordinary(body, asks, opts, cx)
 }
 
+/// The final refusal `refused` of a blend, naming the size that fits where there is one and,
+/// under [`NamedFit::Built`](crate::NamedFit::Built), it is shown to build. The advice is part
+/// of the operation, which `began` before the blend: it has what the blend left of the
+/// operation's budget, and a budget it runs out of or a stop is the answer. `opts` as the
+/// passes take them and as asked.
+fn sized_refusal(
+    body: &Brep,
+    asks: &[BlendAsk],
+    (opts, as_asked): (&BlendOptions, &BlendOptions),
+    refused: InsertError,
+    began: Began,
+    cx: &mut Cx<'_>,
+) -> InsertError {
+    if began.halted(&refused, cx) {
+        return of_operation(refused, cx);
+    }
+    let mut left = cx.budget();
+    left.record(worked(cx).saturating_sub(began.work));
+    let halts = |e: InsertError, cx: &Cx<'_>| {
+        if began.halted(&e, cx) {
+            of_operation(e, cx)
+        } else {
+            e
+        }
+    };
+    if matches!(
+        refused,
+        InsertError::Unrolled {
+            why: RollWhy::Concave | RollWhy::FarEdge { .. },
+            ..
+        }
+    ) {
+        let named = cx.metered(&mut left, |cx| {
+            concave_named(body, asks, as_asked, refused, cx)
+        });
+        return halts(named, cx);
+    }
+    let refused = cx.metered(&mut left, |cx| {
+        match named_past_side(body, asks, opts, refused, cx) {
+            Ok(refused) => cap_refused_as_too_large(body, asks, opts, refused, cx),
+            Err(stopped) => stopped,
+        }
+    });
+    if began.halted(&refused, cx) {
+        return of_operation(refused, cx);
+    }
+    let named = match opts.named_fit {
+        crate::NamedFit::Built => cx.metered(&mut left, |cx| {
+            fit_named_if_built(body, asks, opts, refused, cx)
+        }),
+        crate::NamedFit::Estimated => refused,
+    };
+    halts(named, cx)
+}
+
+/// The work of one operation, read from its context's scratch from where it began: what tells
+/// the operation's budget running out from a step's own limit.
+#[derive(Debug, Clone, Copy)]
+struct Began {
+    work: u64,
+    overruns: u64,
+}
+
+impl Began {
+    fn now(cx: &Cx<'_>) -> Self {
+        Self {
+            work: worked(cx),
+            overruns: cx.scratch.overruns(),
+        }
+    }
+
+    /// Whether the operation has spent more than its budget: a budget taken from its context was
+    /// overrun ([`scx_brep::op::Scratch::overruns`]), whether the step that met it failed or
+    /// went on, or the work noted is past the limit. One spent to its limit is not. Read once the
+    /// step's own budgets are dropped.
+    fn spent(self, cx: &Cx<'_>) -> bool {
+        cx.scratch.overruns() > self.overruns
+            || worked(cx).saturating_sub(self.work) > cx.budget().limit()
+    }
+
+    /// Whether the operation ends at `e`: it was stopped, or its budget is spent
+    /// ([`Began::spent`]), and then no more work is done and no size named, whatever refusal
+    /// followed. A step may also run out of a limit of its own (a share of work, a depth) and say
+    /// so by the same kind of error: with the budget not spent, that is the step's refusal. A
+    /// defect is kept as it is.
+    fn halted(self, e: &InsertError, cx: &Cx<'_>) -> bool {
+        match e.kind() {
+            ErrorKind::Cancelled => true,
+            ErrorKind::Exhausted | ErrorKind::Refused | ErrorKind::Unsupported => self.spent(cx),
+            ErrorKind::Defect => false,
+        }
+    }
+}
+
+/// The work noted in `cx`'s scratch so far, charged or in no report.
+fn worked(cx: &Cx<'_>) -> u64 {
+    let s = &*cx.scratch;
+    s.charged().saturating_add(s.unreported())
+}
+
+/// `e` ([`Began::halted`]) as the whole operation's answer: a stop, or its budget spent, naming
+/// the operation's own limit, not what a step of it had left.
+fn of_operation(e: InsertError, cx: &Cx<'_>) -> InsertError {
+    match e.kind() {
+        ErrorKind::Cancelled => e,
+        _ => InsertError::Exhausted(Exhausted {
+            limit: cx.budget().limit(),
+        }),
+    }
+}
+
 fn ordinary(
     body: &Brep,
     asks: &[BlendAsk],
@@ -2049,23 +2160,9 @@ fn ordinary(
     // the corner styles resolved on the body as given, before any pass splits it (row PF5508)
     corner_picks_checked(body, asks, opts)?;
     let doc = *cx.doc;
+    let began = Began::now(cx);
     blend_given(body, asks, opts, cx)
-        .map_err(|refused| {
-            if matches!(
-                refused,
-                InsertError::Unrolled {
-                    why: RollWhy::Concave | RollWhy::FarEdge { .. },
-                    ..
-                }
-            ) {
-                return concave_named(body, asks, as_asked, refused, cx);
-            }
-            let refused = cap_refused_as_too_large(body, asks, refused, cx);
-            match opts.named_fit {
-                crate::NamedFit::Built => fit_named_if_built(body, asks, opts, refused, cx),
-                crate::NamedFit::Estimated => refused,
-            }
-        })
+        .map_err(|refused| sized_refusal(body, asks, (opts, as_asked), refused, began, cx))
         .and_then(|mut made| {
             made.done.body = cut_off_flat_corners(body, made.done.body, doc)?;
             Ok(made)
@@ -2307,6 +2404,7 @@ fn scaled_to_unit_weight(
 fn cap_refused_as_too_large(
     body: &Brep,
     asks: &[BlendAsk],
+    opts: &BlendOptions,
     refused: InsertError,
     cx: &mut Cx<'_>,
 ) -> InsertError {
@@ -2319,8 +2417,9 @@ fn cap_refused_as_too_large(
     ) {
         return refused;
     }
-    match faces_fit(body, asks, cx, FitScope::All) {
-        Ok(Some(too_large)) => too_large,
+    let scope = FitScope::of(asks, opts, &refused);
+    match faces_fit_bounded(body, asks, cx, scope, Past::Refused) {
+        Ok(Some((too_large, _))) => too_large,
         Ok(None) => refused,
         Err(stopped) => stopped,
     }
@@ -2378,18 +2477,16 @@ fn fit_named_if_built(
     let Some(mut at) = NamedSize::of(asks, &refused) else {
         return refused;
     };
+    let began = Began::now(cx);
     let mut size = at.fits;
     for _ in 0..REFOLDS {
         let each = at.asks(asks, size);
-        let again = match blend_given(body, &each, opts, cx) {
-            Ok(_) => return at.name(refused, size),
-            Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => return e,
-            Err(e) => e,
+        let again = match blend_given(body, &each, opts, cx).map(drop) {
+            Err(e) if refolds(&refused, &e) && !began.halted(&e, cx) => e,
+            Ok(()) => return checked(Ok(()), at.name(refused, size), began, cx),
+            Err(e) => return checked(Err(e), refused, began, cx),
         };
-        let Some(next) = refolds(&refused, &again)
-            .then(|| NamedSize::of(&each, &again))
-            .flatten()
-        else {
+        let Some(next) = NamedSize::of(&each, &again) else {
             break;
         };
         let Some(met) = meeting([at.asked, at.fits], [next.asked, next.fits]) else {
@@ -2518,6 +2615,22 @@ impl NamedSize {
     }
 }
 
+/// `refused` once the build at the size it names, which `began` there, came to `built`: as it
+/// is where that is built, the operation's end where the build ran into it, and else no size.
+fn checked(
+    built: Result<(), InsertError>,
+    refused: InsertError,
+    began: Began,
+    cx: &Cx<'_>,
+) -> InsertError {
+    match built {
+        Ok(()) if began.spent(cx) => of_operation(refused, cx),
+        Ok(()) => refused,
+        Err(e) if began.halted(&e, cx) => of_operation(e, cx),
+        Err(_) => unnamed(refused),
+    }
+}
+
 /// `asks` at the size `refused` names; `None` where it names none under the size asked.
 ///
 /// A refusal of one ask's ball along its own edge ([`PlanError::Trace`]) names a size of that
@@ -2548,9 +2661,10 @@ fn concave_named(
     if opts.named_fit != crate::NamedFit::Built {
         return own;
     }
-    let named = cap_refused_as_too_large(body, asks, own.clone(), cx);
-    if matches!(named, InsertError::Exhausted(_) | InsertError::Stopped) {
-        return named;
+    let began = Began::now(cx);
+    let named = cap_refused_as_too_large(body, asks, opts, own.clone(), cx);
+    if began.halted(&named, cx) {
+        return of_operation(named, cx);
     }
     let Some(each) = at_named_fit(asks, &named) else {
         return own;
@@ -2561,8 +2675,9 @@ fn concave_named(
         ..opts.clone()
     };
     match blend_with(body, &each, &opts, cx) {
+        Ok(_) if began.spent(cx) => of_operation(named, cx),
         Ok(_) => named,
-        Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => e,
+        Err(e) if began.halted(&e, cx) => of_operation(e, cx),
         Err(_) => own,
     }
 }
@@ -5647,7 +5762,7 @@ fn blend_turned(
                 None => Err(
                     match bands_fit(body, asks, carry, cx).and_then(|b| match b {
                         Some(b) => Ok(Some(b)),
-                        None => faces_fit(body, asks, cx, FitScope::All),
+                        None => faces_fit(body, asks, cx, FitScope::of(asks, opts, &e)),
                     }) {
                         Ok(Some(refused)) => refused,
                         Ok(None) => e,
@@ -5674,11 +5789,13 @@ fn blend_turned(
                 _ => false,
             }) =>
         {
-            Err(match faces_fit(body, asks, cx, FitScope::All) {
-                Ok(Some(refused)) => refused,
-                Ok(None) => e,
-                Err(stopped) => stopped,
-            })
+            Err(
+                match faces_fit(body, asks, cx, FitScope::of(asks, opts, &e)) {
+                    Ok(Some(refused)) => refused,
+                    Ok(None) => e,
+                    Err(stopped) => stopped,
+                },
+            )
         }
         // an overflow the pin refuses by its class (`choose_cliff_overflow`, rows PF4427,
         // PF4488): refused naming the largest size whose rails stay on their faces where one
@@ -5693,26 +5810,18 @@ fn blend_turned(
                     ..a.clone()
                 })
                 .collect();
-            Err(match faces_fit(body, &only, cx, FitScope::All) {
-                Ok(Some(refused)) => refused,
-                Ok(None) => e,
-                Err(stopped) => stopped,
-            })
+            Err(
+                match faces_fit(body, &only, cx, FitScope::of(asks, opts, &e)) {
+                    Ok(Some(refused)) => refused,
+                    Ok(None) => e,
+                    Err(stopped) => stopped,
+                },
+            )
         }
-        // a round's rail into the material beyond a wall (the pin's `RoundIntoMaterial`,
-        // PF1375): refused naming the largest size whose rails stay on their faces, as the
-        // pin's `note_fit_on_its_faces` names it, else as it is
-        // (a chamfer's under [`WallFoot::Stop`] is no refusal of its size but the
-        // judgement that routes it into the wall, row PF5612: kept as it is)
+        // a chamfer's rail into the material beyond a wall under [`WallFoot::Stop`]: no refusal
+        // of its size but the judgement that routes it into the wall (row PF5612), kept as it is
         Err(e @ InsertError::IntoMaterial { .. }) if wall_stopped(asks, &e, opts).is_some() => {
             Err(e)
-        }
-        Err(e @ InsertError::IntoMaterial { .. }) => {
-            Err(match faces_fit(body, asks, cx, FitScope::All) {
-                Ok(Some(refused)) => refused,
-                Ok(None) => e,
-                Err(stopped) => stopped,
-            })
         }
         // a ball off the face it keeps where no asked edge rolls over (an L bracket's inside
         // bend past both its sharp-edged faces, PF3037): the pin's `RailLeavesFace`, named by
@@ -5734,7 +5843,8 @@ fn blend_turned(
         // crosses another edge of its support partway along (row `PF4241`, the pin's
         // `RailLeavesFace`) the same way; and a station along the edge that does not settle (row
         // PF5557: a screw blade's round past where its bore rail reaches the far edge, the
-        // pin's fit named on a failed blend)
+        // pin's fit named on a failed blend); and any other rail into the material beyond a wall
+        // (the pin's `RoundIntoMaterial`, PF1375), named by `note_fit_on_its_faces`
         Err(
             e @ (InsertError::Plan(PlanError::Trace {
                 cause: crate::TraceError::RollOn { .. } | crate::TraceError::Station { .. },
@@ -5744,12 +5854,15 @@ fn blend_turned(
                 cause: GeomError::MidRun { .. },
                 ..
             }
-            | InsertError::LeavesFace { .. }),
-        ) => Err(match faces_fit(body, asks, cx, FitScope::All) {
-            Ok(Some(refused)) => refused,
-            Ok(None) => e,
-            Err(stopped) => stopped,
-        }),
+            | InsertError::LeavesFace { .. }
+            | InsertError::IntoMaterial { .. }),
+        ) => Err(
+            match faces_fit(body, asks, cx, FitScope::of(asks, opts, &e)) {
+                Ok(Some(refused)) => refused,
+                Ok(None) => e,
+                Err(stopped) => stopped,
+            },
+        ),
         // a crest's cap with no thickness (row NG4, #23675): the pin refuses it as too large,
         // naming the radius whose rail the side edge reaches (`describe_end_edge_grazing_rail`)
         Err(InsertError::Geom {
@@ -5773,7 +5886,13 @@ fn blend_turned(
                 return Err(e);
             };
             Err(
-                match faces_fit_bounded(body, asks, cx, FitScope::OnFace { face, folds }) {
+                match faces_fit_bounded(
+                    body,
+                    asks,
+                    cx,
+                    FitScope::OnFace { face, folds },
+                    Past::Accuracy,
+                ) {
                     Ok(Some((refused, bound))) => {
                         match folds_past_fit(body, asks, &refused, bound, cx) {
                             Ok(true) => refused,
@@ -6245,26 +6364,46 @@ fn faces_fit(
     cx: &mut Cx<'_>,
     scope: FitScope,
 ) -> Result<Option<InsertError>, InsertError> {
-    Ok(faces_fit_bounded(body, asks, cx, scope)?.map(|(refused, _)| refused))
+    Ok(faces_fit_bounded(body, asks, cx, scope, Past::Accuracy)?.map(|(refused, _)| refused))
 }
 
 /// [`faces_fit`] with the refusal's bound itself, before any margin is taken off the size
 /// it names (row PF6138: [`folds_past_fit`] probes past the bound, not past the size shown).
+/// Its work is noted on the scratch however it ends, as a blend's is ([`blend_once`]).
 fn faces_fit_bounded(
     body: &Brep,
     asks: &[BlendAsk],
     cx: &mut Cx<'_>,
     scope: FitScope,
+    past: Past,
 ) -> Result<Option<(InsertError, f64)>, InsertError> {
     let mut budget = cx.budget();
+    let named = faces_fit_on(body, asks, (scope, past), &mut budget, cx);
+    cx.scratch.note_charged(budget.used());
+    named
+}
+
+/// [`faces_fit_bounded`] on the caller's `budget`. A wall a chamfer is cut under bounds none
+/// ([`FitScope::CutUnder`]), but where nothing else names a size the wall that stopped the
+/// refused rail does: the rail was not cut under it (row PF4948: a chamfer of two edges beside a
+/// wall, one past a ridge). Both are read in the one search.
+// perf: the walls that stopped the rail are sized though another bound may name the size: up to
+// 8.8M instructions on the windows of row PF4948 at 3.2 (31.1M -> 39.7M, 90.3M -> 99.1M)
+fn faces_fit_on(
+    body: &Brep,
+    asks: &[BlendAsk],
+    (scope, past): (FitScope, Past),
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<(InsertError, f64)>, InsertError> {
     let tolerance = cx.doc.resolution().approx();
     // every edge's sizing read first, then the searches (sizing reads no search's answer):
     // the balls' surfaces decide the route of their feet up front (row PF3745)
     let mut sized = Vec::new();
     for ask in asks {
         for &e in &ask.edges {
-            if let Some(sizing) = edge_sizing(body, e, ask, tolerance, scope, &mut budget, cx.stop)?
-            {
+            cx.stop.check().map_err(|_| InsertError::Stopped)?;
+            if let Some(sizing) = edge_sizing(body, e, ask, tolerance, scope, budget, cx.stop)? {
                 sized.push((e, sizing));
             }
         }
@@ -6281,23 +6420,30 @@ fn faces_fit_bounded(
     let zone = body.resolution().zone().mm();
     // the balls' feet through decision site FitFoot (row PF3745)
     crate::fit::fit_feet(cx, &balls, zone, |feet, cx| {
-        let mut least = LeastFit::default();
+        let new = || LeastFit {
+            past,
+            ..LeastFit::default()
+        };
+        // what bounds the rails, and what does with the walls that stopped the refused rail
+        let (mut least, mut walled) = (new(), new());
         for (e, sizing) in &searched {
-            let (Some((sized, own)), Some(edge)) = (
-                sizing.fit(feet, body, *e, &mut budget, cx.stop)?,
-                body.edge(*e),
-            ) else {
+            cx.stop.check().map_err(|_| InsertError::Stopped)?;
+            let on = sizing.fit(feet, body, *e, budget, cx.stop)?;
+            let Some(edge) = body.edge(*e) else {
                 continue;
             };
-            match sized {
-                crate::fit::Sized::Fit(fit, site, bound) => {
-                    let accuracy = crate::chain::accuracy(body, edge);
-                    least.offer(*e, own, fit, accuracy, site, bound);
+            for (to, sized) in [(&mut least, on.fit), (&mut walled, on.walled)] {
+                match sized {
+                    Some(crate::fit::Sized::Fit(fit, site, bound)) => {
+                        let accuracy = crate::chain::accuracy(body, edge);
+                        to.offer(*e, sizing.own, fit, accuracy, site, bound);
+                    }
+                    Some(crate::fit::Sized::Withheld(below)) => to.withhold(below),
+                    None => {}
                 }
-                crate::fit::Sized::Withheld(below) => least.withhold(below),
             }
         }
-        Ok(least.refused())
+        Ok(least.refused().or_else(|| walled.refused()))
     })
 }
 
@@ -6342,10 +6488,28 @@ fn rolled_ends_unbuilt(
     Ok(least.refusal())
 }
 
+/// How far past its bound a size is before the bound is named ([`LeastFit::offer`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Past {
+    /// By more than the edge's accuracy: within it the blend is at the bound, and what refused
+    /// it may be something else.
+    #[default]
+    Accuracy,
+    /// At its bound, to the edge's accuracy, or past it: the blend is refused for a rail off
+    /// its face, so an open bound is what refused it (row PF4948: a wall 3 thick chamfered at
+    /// 3.00001; the pin's `note_open_fit` asks no distance either). Read from the accuracy
+    /// under the bound on, so that its rounding does not decide whether a size is named. A bound
+    /// that builds itself ([`crate::fit::Bound::UsedUp`]) is named as under
+    /// [`Past::Accuracy`]: what refused a blend at it is something else.
+    Refused,
+}
+
 /// The least fit named over the edges sized ([`faces_fit`], [`corners_fit`]): the one path
 /// that turns a bound into the refusal's size.
 #[derive(Default)]
 struct LeastFit {
+    /// How far past its bound an ask is before it is named.
+    past: Past,
     /// The least fit named (less the margin where its bound is open), its bound, edge and
     /// site.
     least: Option<(f64, f64, EdgeId, FitSite)>,
@@ -6355,8 +6519,8 @@ struct LeastFit {
 
 impl LeastFit {
     /// Edge `e` asked at `own` against its bound `fit` at `site`: past the bound by more than
-    /// the edge's `accuracy` (within it the blend is at the bound, not past it), the bound
-    /// less the pin's fit margin ([`crate::plan::FIT_MARGIN`] accuracies) where the bound is
+    /// the edge's `accuracy` (within it the blend is at the bound, not past it), or as
+    /// [`LeastFit::past`] says, the bound less the pin's fit margin ([`crate::plan::FIT_MARGIN`] accuracies) where the bound is
     /// open, the bound itself where it builds (a face used up exactly,
     /// [`crate::fit::Bound::UsedUp`], row `PF6138`), kept where it is the least so far (an
     /// open bound named under a used-up one of the same size).
@@ -6369,7 +6533,11 @@ impl LeastFit {
         site: FitSite,
         bound: crate::fit::Bound,
     ) {
-        if !(own > fit + accuracy) {
+        let from = match (self.past, bound) {
+            (Past::Refused, crate::fit::Bound::Open) => fit - accuracy,
+            _ => fit + accuracy,
+        };
+        if !(own > from) {
             return;
         }
         let named = match bound {
@@ -6638,6 +6806,10 @@ fn folds_past_fit(
 enum FitScope {
     /// Every rail of every asked edge (the pin's `note_fit_on_its_faces`).
     All,
+    /// [`FitScope::All`], of chamfers cut under the walls that stand on their faces
+    /// ([`WallFoot::CutUnder`]): such a wall bounds none of them (row PF4948), but for the one
+    /// the refusal shows stopped its rail, where nothing else does ([`crate::fit::Stopped`]).
+    CutUnder(Option<crate::fit::Stopped>),
     /// After a ball refused off the face it keeps ([`RollWhy::OffFace`]): where some asked
     /// edge's rail rolls over onto the face beyond, only such edges
     /// (`refuse_rollover_past_its_fit`); where none does, every edge, as the pin names the fit
@@ -6658,6 +6830,37 @@ enum FitScope {
     /// pin's check at the blend's setup, before its roll-overs are decided
     /// (`check_conic_room`).
     Asked,
+}
+
+impl FitScope {
+    /// Every rail of `asks`, refused as `refused`, as `opts` has a chamfer take the walls on its
+    /// faces.
+    fn of(asks: &[BlendAsk], opts: &BlendOptions, refused: &InsertError) -> Self {
+        use scx_surface::blend::Section;
+        if opts.wall_foot == WallFoot::CutUnder && asks.iter().all(|a| a.section == Section::Chord)
+        {
+            Self::CutUnder(stopped_rail(refused))
+        } else {
+            Self::All
+        }
+    }
+}
+
+/// What `refused` itself shows stopped a rail: the face it is off, or the edge it leaves its face
+/// across. `None` for any other failure, which may have nothing to do with a wall.
+fn stopped_rail(refused: &InsertError) -> Option<crate::fit::Stopped> {
+    use crate::fit::Stopped;
+    match refused {
+        InsertError::Unrolled { overflow, .. } => match **overflow {
+            Overflow::Off { edge, face, .. } => Some(Stopped::Off { edge, face }),
+            Overflow::Leaves { leave, .. } => Some(Stopped::Across(leave.edge)),
+            _ => None,
+        },
+        InsertError::IntoMaterial { across, .. } | InsertError::LeavesFace { across, .. } => {
+            Some(Stopped::Across(*across))
+        }
+        _ => None,
+    }
 }
 
 /// The pin's `check_conic_room` (`session/two_offsets.rs`, #15243): the largest size of
@@ -6709,7 +6912,10 @@ fn edge_fit(
     stop: &Stop,
 ) -> Result<Option<(crate::fit::Sized, f64)>, InsertError> {
     match edge_sizing(body, e, ask, tolerance, scope, budget, stop)? {
-        Some(sizing) => sizing.fit(crate::fit::Feet::Proved, body, e, budget, stop),
+        Some(sizing) => {
+            let on = sizing.fit(crate::fit::Feet::Proved, body, e, budget, stop)?;
+            Ok(on.fit.map(|fit| (fit, sizing.own)))
+        }
         None => Ok(None),
     }
 }
@@ -6727,12 +6933,13 @@ struct EdgeSizing<'b> {
     own: f64,
     rolled: Option<crate::fit::Rolled>,
     only: Option<FaceId>,
+    /// How the walls standing on its faces are taken ([`FitScope::CutUnder`]).
+    walls: crate::fit::Walls,
 }
 
 impl EdgeSizing<'_> {
-    /// The search ([`crate::fit::largest_size_on_its_faces`]): the bound (or the size
-    /// withheld) and the ask's own size, both in the ask's scale; `None` where there is no
-    /// bound.
+    /// The search ([`crate::fit::largest_size_on_its_faces`]): the bounds (or the size
+    /// withheld) in the ask's scale.
     fn fit(
         &self,
         feet: crate::fit::Feet<'_, '_>,
@@ -6740,9 +6947,9 @@ impl EdgeSizing<'_> {
         e: EdgeId,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Option<(crate::fit::Sized, f64)>, InsertError> {
+    ) -> Result<crate::fit::OnFaces, InsertError> {
         use crate::fit::Sized;
-        Ok(crate::fit::largest_size_on_its_faces(
+        let on = crate::fit::largest_size_on_its_faces(
             feet,
             body,
             e,
@@ -6752,16 +6959,18 @@ impl EdgeSizing<'_> {
             self.ratio,
             self.rolled.as_ref(),
             self.only,
+            self.walls,
             budget,
             stop,
-        )?
-        .map(|sized| {
-            let sized = match sized {
-                Sized::Fit(fit, site, bound) => Sized::Fit(fit * self.named, site, bound),
-                Sized::Withheld(below) => Sized::Withheld(below * self.named),
-            };
-            (sized, self.own)
-        }))
+        )?;
+        let named = |sized: Sized| match sized {
+            Sized::Fit(fit, site, bound) => Sized::Fit(fit * self.named, site, bound),
+            Sized::Withheld(below) => Sized::Withheld(below * self.named),
+        };
+        Ok(crate::fit::OnFaces {
+            fit: on.fit.map(named),
+            walled: on.walled.map(named),
+        })
     }
 }
 
@@ -6891,7 +7100,7 @@ fn edge_sizing<'b>(
     });
     let only = match scope {
         FitScope::OnFace { face, .. } => Some(face),
-        FitScope::All | FitScope::OffKept | FitScope::Asked => None,
+        FitScope::All | FitScope::CutUnder(_) | FitScope::OffKept | FitScope::Asked => None,
     };
     Ok(Some(EdgeSizing {
         ball,
@@ -6902,6 +7111,10 @@ fn edge_sizing<'b>(
         own,
         rolled,
         only,
+        walls: match scope {
+            FitScope::CutUnder(by) => crate::fit::Walls::Under(by),
+            _ => crate::fit::Walls::Bound,
+        },
     }))
 }
 
@@ -12171,6 +12384,194 @@ fn wall_judged(ask: &BlendAsk, wall_foot: WallFoot) -> Option<f64> {
     }
 }
 
+/// Where a rail that runs off its face past the end of the face's side edge comes to
+/// ([`crate::crease::PastSide::at`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PastTo {
+    /// At the side edge's end, to the resolution, or on the wall past it: one place with the
+    /// face's corner, nothing over it to keep.
+    Corner,
+    /// In the material, or on the skin at its far side.
+    Material,
+    /// Out of the body.
+    Air,
+}
+
+/// [`PastTo`] of the rail `past`.
+fn past_to(
+    body: &Brep,
+    past: &crate::crease::PastSide,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<PastTo, InsertError> {
+    use scx_bodyq::{BodyqError, PointClass};
+    use scx_brep::Entity;
+    if (past.at - past.far).length() <= cx.doc.resolution().zone().mm() {
+        return Ok(PastTo::Corner);
+    }
+    let wall = |f: FaceId| {
+        f != past.face
+            && body
+                .edge(past.across)
+                .is_some_and(|e| e.fins().any(|x| x.face == f))
+    };
+    let on_wall = |e: scx_brep::Edge<'_>| e.fins().any(|x| wall(x.face));
+    match scx_bodyq::classify_point(body, past.at, budget, cx.stop) {
+        Ok(PointClass::In(r)) if body.region(r).is_some_and(scx_brep::Region::is_solid) => {
+            Ok(PastTo::Material)
+        }
+        Ok(PointClass::On(on)) => {
+            let over = match on {
+                Entity::Face(f) => wall(f),
+                Entity::Edge(e) => body.edge(e).is_some_and(on_wall),
+                Entity::Vertex(v) => body.vertex(v).is_some_and(|v| v.edges().any(on_wall)),
+                Entity::Region(_) | Entity::Shell(_) => false,
+            };
+            Ok(if over {
+                PastTo::Corner
+            } else {
+                PastTo::Material
+            })
+        }
+        Ok(_) => Ok(PastTo::Air),
+        Err(BodyqError::Cancelled) => Err(InsertError::Stopped),
+        Err(BodyqError::Exhausted { limit }) => Err(InsertError::Exhausted(Exhausted { limit })),
+        Err(cause) => Err(InsertError::Joint {
+            edge: past.edge,
+            across: past.across,
+            cause,
+        }),
+    }
+}
+
+/// Whether a blend whose rail comes `to` past the end of its face's side edge is built
+/// ([`once`]): a chamfer at the corner itself, or into the material, cut under the wall over
+/// the corner or stopping on it where it is a plane.
+fn past_built(
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    past: &crate::crease::PastSide,
+    to: PastTo,
+) -> bool {
+    asks.get(past.ask)
+        .is_some_and(|a| a.section == scx_surface::blend::Section::Chord)
+        && match to {
+            PastTo::Corner => true,
+            PastTo::Material => opts.wall_foot != WallFoot::Stop || past.stop.is_some(),
+            PastTo::Air => false,
+        }
+}
+
+/// The final refusal `refused` of a blend at an end that runs out, naming the size that fits
+/// (row PF4948, the pin's `size_reaching`, #30062): where the rail runs into the material past
+/// its face's side edge, the size at which it reaches that edge's far end, less the fit margin;
+/// else, or where the blend past that end is built ([`past_built`]), the largest whose rails
+/// stay on their faces. A blend at no such end is refused as it is. Read once the blend is
+/// refused, so it changes no route.
+fn named_past_side(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    refused: InsertError,
+    cx: &mut Cx<'_>,
+) -> Result<InsertError, InsertError> {
+    if !matches!(
+        refused,
+        InsertError::Corner {
+            kind: CornerKind::End(EndKind::RunsOut),
+            ..
+        }
+    ) {
+        return Ok(refused);
+    }
+    let mut budget = cx.budget();
+    let scope = FitScope::of(asks, opts, &refused);
+    let named = past_side_size(body, asks, opts, scope, &mut budget, cx);
+    cx.scratch.note_charged(budget.used());
+    Ok(named?.unwrap_or(refused))
+}
+
+/// [`named_past_side`]'s size, read on `budget`: `None` where it names none.
+fn past_side_size(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    scope: FitScope,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<InsertError>, InsertError> {
+    let tolerance = cx.doc.resolution().approx();
+    let plan =
+        match crate::plan::plan_under(body, asks, tolerance, budget, cx.stop, cx.settings.proofs) {
+            Ok(p) => p,
+            Err(PlanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(PlanError::Stopped) => return Err(InsertError::Stopped),
+            Err(e) if e.kind() == ErrorKind::Defect => return Err(InsertError::Plan(e)),
+            Err(_) => return Ok(None),
+        };
+    let pasts = crate::crease::past_sides(body, &plan, asks, budget, cx)?;
+    if pasts.is_empty() {
+        return Ok(None);
+    }
+    let mut least: Option<(f64, EdgeId, FitSite)> = None;
+    for past in pasts {
+        let (Some(part), Some(ask), Some(e)) =
+            (past.reaches, asks.get(past.ask), body.edge(past.edge))
+        else {
+            continue;
+        };
+        let to = past_to(body, &past, budget, cx)?;
+        if to == PastTo::Air || past_built(asks, opts, &past, to) {
+            continue;
+        }
+        let margin = crate::plan::FIT_MARGIN * crate::chain::accuracy(body, e);
+        let fits = part * ask.size.scale().mm() - margin;
+        if fits > 0.0 && least.is_none_or(|(l, ..)| fits < l) {
+            let site = FitSite {
+                face: past.face,
+                at: Some(past.far),
+            };
+            least = Some((fits, past.edge, site));
+        }
+    }
+    if let Some((fits, edge, site)) = least {
+        return Ok(Some(InsertError::TooLarge {
+            edge,
+            fits,
+            site: Some(site),
+        }));
+    }
+    let named = faces_fit_on(body, asks, (scope, Past::Refused), budget, cx)?;
+    Ok(named.map(|(refused, _)| refused))
+}
+
+/// Whether `route` is of an end that runs out and has no builder.
+const fn runs_out_unrouted(route: &CornerRoute) -> bool {
+    matches!(
+        route,
+        CornerRoute::Unsupported {
+            event: CornerEvent::End(EndKind::RunsOut),
+            ..
+        }
+    )
+}
+
+/// `routes` with the unrouted ends that run out at the vertices `ends` built, as the crease trim
+/// cuts them ([`once`], row PF4948). Every other route is as it was.
+fn with_ends_cut(
+    routes: &[(VertexId, CornerRoute)],
+    ends: &[VertexId],
+) -> Vec<(VertexId, CornerRoute)> {
+    routes
+        .iter()
+        .map(|(v, r)| {
+            let cut = runs_out_unrouted(r) && ends.contains(v);
+            let built = CornerRoute::Built(CornerEvent::End(EndKind::RunsOut));
+            (*v, if cut { built } else { r.clone() })
+        })
+        .collect()
+}
+
 /// Whether a convex ask's rail leaving its face across a concave edge is judged into the
 /// material ([`into_material`]): every section but a chord (the pin's `RoundIntoMaterial`), and
 /// under [`WallFoot::Stop`] every chamfer too (row PF5612, [`wall_judged`]).
@@ -12271,6 +12672,39 @@ fn once(
         let made = crate::groove_ring::write(body, plan, asks, keep, budget, cx)?;
         crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
         return Ok(made);
+    }
+    // a chamfer whose rail runs off its face into the material past the far end of the side
+    // edge the asked edge runs into (row PF4948, the pin's #30062: a window whose inner corners
+    // are filled, its ceiling short of its sides), decided from the section before the corners
+    // are refused: cut at the creases, its end on the wall's plane carried on, and under
+    // [`WallFoot::Stop`] kept on the open side of the wall over the corner. A round's is
+    // refused, naming its size ([`named_past_side`])
+    // perf: PF4948: where an end that runs out has no route, its section and side edge read
+    if routes.iter().any(|(_, r)| runs_out_unrouted(r)) {
+        let pasts = crate::crease::past_sides(body, plan, asks, budget, cx)?;
+        let mut into = !pasts.is_empty();
+        // the walls it stops on; at the corner itself there is nothing over it to keep
+        let mut stops = Vec::new();
+        for p in &pasts {
+            let to = past_to(body, p, budget, cx)?;
+            into = past_built(asks, opts, p, to);
+            if !into {
+                break;
+            }
+            if opts.wall_foot == WallFoot::Stop && to == PastTo::Material {
+                stops.extend(p.stop.map(|w| (p.edge, w)));
+            }
+        }
+        if into && let Some(first) = pasts.first() {
+            // these ends are the crease trim's; every other corner of the plan keeps its own
+            // answer, a refusal first
+            let ends: Vec<VertexId> = pasts.iter().map(|p| p.vertex).collect();
+            refuse_corners(body, plan, asks, opts, &with_ends_cut(routes, &ends))?;
+            let o = first.overflow;
+            let made = crate::crease::crease_stopped(body, plan, asks, o, &stops, budget, cx)?;
+            crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
+            return Ok(made);
+        }
     }
     refuse_corners(body, plan, asks, opts, routes)?;
     // a closed concave round at a tangent cliff whose rail on the wall is proved clear of the
@@ -29469,6 +29903,329 @@ mod fit_named {
                     ),
                 "{text}"
             );
+        }
+    }
+
+    /// A wall a chamfer of edge A is cut under names a size only where the refusal is of A's own
+    /// rail at that wall (row PF4948, t2 1222qU): after a failure on another edge B, a trim, a
+    /// loop or a rail of B's, none is named, whichever edge is asked first. The wall stands 1.5
+    /// in from A, and A and B are opposite edges of one face.
+    #[test]
+    fn a_wall_cut_under_names_a_size_only_for_the_rail_it_stopped() {
+        use super::FitScope;
+        use crate::{BlendAsk, BlendOptions, Chamfer, Size, WallFoot};
+        use scx_num::frame::Frame;
+        use scx_num::units::Length;
+        use scx_num::vector3d::Vec3;
+        use scx_surface::blend::Section;
+        let mm = Length::from_mm;
+        let doc = scx_brep::Document::default();
+        let mut own = scx_brep::op::PlainCx::new();
+        let mut cx = own.cx(&doc);
+        let mut block = |at: [f64; 3], size: [f64; 3]| {
+            let (z, x) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+            let f = Frame::new(Point3::new(at[0], at[1], at[2]), z, x).unwrap();
+            scx_make::block(&f, size.map(mm), &mut cx).unwrap().body
+        };
+        let base = block([0.0; 3], [100.0, 30.0, 10.0]);
+        let wall = block([5.0, 1.5, 10.0], [10.0, 8.5, 4.0]);
+        let body = scx_boolean::boolean(&base, &wall, scx_boolean::BooleanOp::Union, &mut cx)
+            .unwrap()
+            .body;
+        let along = |y: f64| {
+            let on = |p: Point3| (p.y - y).abs() < 1e-9 && (p.z - 10.0).abs() < 1e-9;
+            body.edges()
+                .find(|e| on(e.start().point()) && on(e.end().point()))
+                .unwrap()
+        };
+        let (a, b, foot) = (along(0.0), along(30.0), along(1.5).id());
+        let top = a
+            .fins()
+            .map(|f| f.face)
+            .find(|f| b.fins().any(|x| x.face == *f))
+            .unwrap();
+        let vertex = b.start().id();
+        let (a, b) = (a.id(), b.id());
+        let off = |edge| InsertError::Unrolled {
+            overflow: Box::new(Overflow::Off {
+                chain: 0,
+                edge,
+                face: top,
+            }),
+            why: RollWhy::Section,
+        };
+        let opts = BlendOptions {
+            wall_foot: WallFoot::CutUnder,
+            ..BlendOptions::default()
+        };
+        for edges in [vec![a, b], vec![b, a]] {
+            let asks = [BlendAsk {
+                edges,
+                size: Size::Chamfer(Chamfer::Equal(mm(3.0))),
+                section: Section::Chord,
+            }];
+            let mut named = |refused: &InsertError| {
+                let scope = FitScope::of(&asks, &opts, refused);
+                super::faces_fit(&body, &asks, &mut cx, scope).unwrap()
+            };
+            for elsewhere in [
+                InsertError::Trim { edge: b, vertex },
+                InsertError::Loop { face: top },
+                off(b),
+                InsertError::IntoMaterial {
+                    edge: b,
+                    across: b,
+                    face: top,
+                },
+            ] {
+                let got = named(&elsewhere);
+                assert!(got.is_none(), "{elsewhere:?}: {got:?}");
+            }
+            for at_wall in [
+                off(a),
+                InsertError::IntoMaterial {
+                    edge: a,
+                    across: foot,
+                    face: top,
+                },
+            ] {
+                let Some(InsertError::TooLarge { edge, fits, .. }) = named(&at_wall) else {
+                    panic!("{at_wall:?} names no size");
+                };
+                assert!(edge == a && (fits - 1.49).abs() < 1e-6, "{fits}");
+            }
+        }
+    }
+
+    /// The size advice of a refused window round polls the operation's stop at each of its
+    /// steps (row PF4948, t2 1222eN): the plan and the ends past their sides, the fit on the
+    /// faces, and the build at the size named; stopped there, the operation is stopped, never
+    /// refused with a size or without one.
+    #[test]
+    fn a_window_rounds_size_advice_stops_with_the_operation() {
+        use super::FitScope;
+        use crate::{BlendAsk, CornerKind, EndKind};
+        use scx_num::budget::Stop;
+        use scx_num::frame::Frame;
+        use scx_num::units::Length;
+        use scx_num::vector2d::Point2;
+        use scx_planar::{Region, Segment};
+        let mm = Length::from_mm;
+        let doc = scx_brep::Document::default();
+        let mut own = scx_brep::op::PlainCx::new();
+        let mut cx = own.cx(&doc);
+        let wall = scx_make::block(&Frame::WORLD, [mm(3.0), mm(60.0), mm(60.0)], &mut cx)
+            .unwrap()
+            .body;
+        // a window 30 wide, its sides leaning out by 0.2, its inner corners filled from x = 2.6
+        let plan = [
+            [-1.0, 15.2],
+            [2.6, 14.48],
+            [3.5, 15.425],
+            [3.5, 44.575],
+            [2.6, 45.52],
+            [-1.0, 44.8],
+        ]
+        .map(|[x, y]| Point2::new(x, y));
+        let sides = (0..6).map(|i| Segment::line(plan[i], plan[(i + 1) % 6]));
+        let region = Region::new(sides.collect(), Vec::new(), doc.resolution()).unwrap();
+        let span = scx_make::Span::new(mm(15.0), mm(45.0));
+        let window = scx_make::extrude(&region, &Frame::WORLD, span, &mut cx)
+            .unwrap()
+            .body;
+        let body = scx_boolean::boolean(&wall, &window, scx_boolean::BooleanOp::Subtract, &mut cx)
+            .unwrap()
+            .body;
+        let edge = body
+            .edges()
+            .find(|e| {
+                let ends = [e.start().point(), e.end().point()];
+                ends.iter()
+                    .all(|p| p.x.abs() < 1e-9 && (p.z - 45.0).abs() < 1e-9)
+            })
+            .unwrap();
+        let refused = InsertError::Corner {
+            vertex: edge.start().id(),
+            kind: CornerKind::End(EndKind::RunsOut),
+        };
+        let asks = [BlendAsk {
+            edges: vec![edge.id()],
+            size: crate::Size::Radius(mm(2.8)),
+            section: scx_surface::blend::Section::Circle,
+        }];
+        let opts = crate::BlendOptions {
+            wall_foot: crate::WallFoot::CutUnder,
+            ..crate::BlendOptions::default()
+        };
+        // not stopped, each step names the size
+        let named = super::named_past_side(&body, &asks, &opts, refused.clone(), &mut cx).unwrap();
+        assert!(matches!(named, InsertError::TooLarge { .. }), "{named:?}");
+        let began = super::Began::now(&cx);
+        let whole = super::sized_refusal(
+            &body,
+            &asks,
+            (&opts, &opts),
+            refused.clone(),
+            began,
+            &mut cx,
+        );
+        assert!(matches!(whole, InsertError::TooLarge { .. }), "{whole:?}");
+
+        let stop = Stop::new();
+        stop.set();
+        let mut own = scx_brep::op::PlainCx::new();
+        let mut cx = own.cx_stopping(&doc, &stop);
+        let stopped = |e: &InsertError| {
+            matches!(
+                e,
+                InsertError::Stopped | InsertError::Plan(PlanError::Stopped)
+            )
+        };
+        let past = super::named_past_side(&body, &asks, &opts, refused.clone(), &mut cx);
+        assert!(past.as_ref().is_err_and(stopped), "{past:?}");
+        let fit = super::faces_fit(&body, &asks, &mut cx, FitScope::All);
+        assert!(fit.as_ref().is_err_and(stopped), "{fit:?}");
+        let built = super::fit_named_if_built(&body, &asks, &opts, named, &mut cx);
+        assert!(stopped(&built), "{built:?}");
+        let began = super::Began::now(&cx);
+        let whole = super::sized_refusal(&body, &asks, (&opts, &opts), refused, began, &mut cx);
+        assert!(stopped(&whole), "{whole:?}");
+    }
+
+    /// A step's own limit is not the operation's budget (row PF4948, t2 1222lI): the same
+    /// refusal at a fixed cap of 7 units stands, and costs a size its check, alike with no
+    /// budget and with an ample one, also where the step had what earlier ones left; work past
+    /// the operation's limit is the operation's end, naming that limit, and a stop always is.
+    #[test]
+    fn a_steps_own_limit_is_not_the_operations_budget() {
+        use super::{Began, checked, sized_refusal};
+        use scx_num::budget::{Budget, Exhausted};
+        use scx_num::frame::Frame;
+        let doc = scx_brep::Document::default();
+        let mut own = scx_brep::op::PlainCx::new();
+        let mm = scx_num::units::Length::from_mm;
+        let body = scx_make::block(&Frame::WORLD, [mm(1.0); 3], &mut own.cx(&doc))
+            .unwrap()
+            .body;
+        let edge = body.edges().next().unwrap().id();
+        let asks = [crate::BlendAsk {
+            edges: vec![edge],
+            size: crate::Size::Radius(mm(2.0)),
+            section: scx_surface::blend::Section::Circle,
+        }];
+        let opts = crate::BlendOptions::default();
+        let large = InsertError::TooLarge {
+            edge,
+            fits: 0.5,
+            site: None,
+        };
+        // a step capped at 7 units that wants 8, its work noted
+        let capped = |cx: &mut scx_brep::op::Cx<'_>| {
+            let mut cap = Budget::new(7);
+            let e = cap.charge(8).unwrap_err();
+            cx.scratch.note_charged(cap.used());
+            InsertError::Exhausted(e)
+        };
+        for limit in [u64::MAX, 1 << 40] {
+            let mut own = scx_brep::op::PlainCx::with_budget(limit);
+            let mut cx = own.cx(&doc);
+            let began = Began::now(&cx);
+            let cap = capped(&mut cx);
+            assert!(!began.halted(&cap, &cx), "{limit}");
+            let whole = sized_refusal(&body, &asks, (&opts, &opts), cap.clone(), began, &mut cx);
+            assert_eq!(whole, cap, "{limit}");
+            let mut left = cx.budget();
+            left.record(1000);
+            let named = cx.metered(&mut left, |cx| {
+                let began = Began::now(cx);
+                let e = capped(cx);
+                checked(Err(e), large.clone(), began, cx)
+            });
+            assert_eq!(named, unnamed(large.clone()), "{limit}");
+            let stopped = checked(Err(InsertError::Stopped), large.clone(), began, &cx);
+            assert_eq!(stopped, InsertError::Stopped);
+        }
+        // the operation's own budget is under the cap
+        let mut own = scx_brep::op::PlainCx::with_budget(5);
+        let mut cx = own.cx(&doc);
+        let began = Began::now(&cx);
+        let spent = InsertError::Exhausted(cx.budget().charge(6).unwrap_err());
+        let end = InsertError::Exhausted(Exhausted { limit: 5 });
+        assert_eq!(checked(Err(spent.clone()), large, began, &cx), end);
+        let whole = sized_refusal(&body, &asks, (&opts, &opts), spent, began, &mut cx);
+        assert_eq!(whole, end);
+    }
+
+    /// The operation's budget overrun in a step that is caught (row PF4948, t2 1222nX): nothing
+    /// that follows, a size shown to build, an ordinary refusal or a step's own cap, is an
+    /// answer, on the operation's scratch and on one of the step's own; a stop still is. A budget
+    /// spent to its limit is not overrun, and the next operation on the scratch starts afresh.
+    #[test]
+    fn a_budget_overrun_and_caught_is_the_operations_end() {
+        use super::{Began, checked, sized_refusal};
+        use scx_brep::Document;
+        use scx_brep::op::{Cx, PlainCx};
+        use scx_num::budget::{Budget, Exhausted};
+        use scx_num::frame::Frame;
+        let doc = Document::default();
+        let mm = scx_num::units::Length::from_mm;
+        let mut own = PlainCx::new();
+        let body = scx_make::block(&Frame::WORLD, [mm(1.0); 3], &mut own.cx(&doc))
+            .unwrap()
+            .body;
+        let edge = body.edges().next().unwrap().id();
+        let asks = [crate::BlendAsk {
+            edges: vec![edge],
+            size: crate::Size::Radius(mm(2.0)),
+            section: scx_surface::blend::Section::Circle,
+        }];
+        let opts = crate::BlendOptions::default();
+        let large = InsertError::TooLarge {
+            edge,
+            fits: 0.5,
+            site: None,
+        };
+        let cap = InsertError::Exhausted(Budget::new(7).charge(8).unwrap_err());
+        let end = InsertError::Exhausted(Exhausted { limit: 100 });
+        // a step that wants `work` and goes on whether or not it had it, on a scratch of its
+        // own or on the operation's
+        let step = |cx: &mut Cx<'_>, work: u64, on_its_own: bool| {
+            let mut budget = cx.budget();
+            if !on_its_own {
+                let _ = budget.charge(work);
+                return;
+            }
+            let stop = scx_num::budget::Stop::new();
+            let went_on = PlainCx::metered(&mut budget, &Document::default(), &stop, |cx| {
+                let _ = cx.budget().charge(work);
+                cx.scratch.note_charged(work);
+                Ok::<(), ()>(())
+            });
+            assert!(went_on.is_ok());
+        };
+        for on_its_own in [false, true] {
+            let mut own = PlainCx::with_budget(100);
+            let mut cx = own.cx(&doc);
+            for (work, spent) in [(100, false), (101, true), (100, false)] {
+                let began = Began::now(&cx);
+                step(&mut cx, work, on_its_own);
+                assert_eq!(began.spent(&cx), spent, "{work}");
+                let named = |built| checked(built, large.clone(), began, &cx);
+                let [built, refused, capped] =
+                    [Ok(()), Err(large.clone()), Err(cap.clone())].map(named);
+                assert_eq!(named(Err(InsertError::Stopped)), InsertError::Stopped);
+                if spent {
+                    assert_eq!([&built, &refused, &capped], [&end; 3]);
+                    for e in [large.clone(), cap.clone()] {
+                        let whole = sized_refusal(&body, &asks, (&opts, &opts), e, began, &mut cx);
+                        assert_eq!(whole, end);
+                    }
+                } else {
+                    assert_eq!(built, large);
+                    let none = unnamed(large.clone());
+                    assert_eq!([&refused, &capped], [&none; 2]);
+                }
+            }
         }
     }
 

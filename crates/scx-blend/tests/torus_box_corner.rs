@@ -283,6 +283,50 @@ fn largest_that_rolls(half: f64, k: f64) -> f64 {
     lo
 }
 
+/// A ball that folds again at the first size named is on the operation's one budget (row
+/// `PF4948`): on a unit less than the whole search takes, spent past its second fold, the
+/// budget is said spent and no size is named.
+#[test]
+fn a_ball_folding_twice_stays_on_the_operation_s_budget() {
+    use scx_blend::{BlendAsk, BlendOptions, InsertError, NamedFit, PlanError, TraceError};
+    let b = body_of(16.0);
+    let (curves, uprights) = picks_of(16.0);
+    let mut edges = edges_at(&b, &curves);
+    edges.extend(edges_at(&b, &uprights));
+    let doc = Document::default();
+    let ask = [BlendAsk {
+        edges,
+        size: scx_blend::Size::Radius(mm(1.5)),
+        section: scx_surface::blend::Section::Circle,
+    }];
+    let at = |limit: u64, named_fit: NamedFit| {
+        let opts = BlendOptions {
+            named_fit,
+            ..BlendOptions::default()
+        };
+        let mut own = scx_brep::op::PlainCx::with_budget(limit);
+        let e = scx_blend::blend_with(&b, &ask, &opts, &mut own.cx(&doc)).unwrap_err();
+        (e, own.charged())
+    };
+    let fits = |e: &InsertError| match e {
+        InsertError::Plan(PlanError::Trace {
+            cause: TraceError::BallFolds { fits, .. },
+            ..
+        }) => fits.unwrap(),
+        e => panic!("{e:?}"),
+    };
+    let (first, _) = at(u64::MAX, NamedFit::Estimated);
+    let (named, whole) = at(u64::MAX, NamedFit::Built);
+    // the first size folded again: the one named is of a later build
+    assert!(fits(&named) < fits(&first), "{named:?} {first:?}");
+    match at(whole - 1, NamedFit::Built).0 {
+        InsertError::Exhausted(x) | InsertError::Plan(PlanError::Exhausted(x)) => {
+            assert_eq!(x.limit, whole - 1);
+        }
+        e => panic!("{whole}: {e:?}"),
+    }
+}
+
 /// Every edge of the corner in one ask of 1.5 (row `PF7081`, a user's design: a wall of
 /// `25 - 16.5 sqrt(2)`, 1.665, on the corner's diagonal). No ball of 1.5 stands there: its centre needs
 /// `r (3 - sqrt(2)) <= 25 - sqrt(2) half`, 1.050 at 16.5. Before that row the rounds of the

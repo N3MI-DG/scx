@@ -148547,3 +148547,86 @@ may turn back within rounding is not on the rim.
 
 slow-downs: the disc on a plain rod, 1.33 times main (sunk 1.35). Reading the axes: `arc_gap` 4270 instructions a call against 3040, `circle_on_arc` 15600 against 14350. Over holes the work is 2 to 10 times less than main's. How discs compare with the pin is PF6780: the time is in the general surface intersection.
 sampled: none new. retries: none.
+
+## PF4948 as built (2026-12-22)
+
+- Case (SolidCraft #27668): a window's outer top edge chamfered past the depth at which the window's inner corners are
+  filled, up to the wall's thickness; the same on a tube, whose window ends at slivers of the cutting box's end plane.
+  Main refused (`Corner`, an end that runs out), naming no size.
+- Pin: #30062, `FilletSolver::mixed_end_runs_with_ops` finds the end and `size_reaching` the size.
+- Here: the end is read in closed form from the section before any march (`crease::past_sides`): the asked edge runs into a
+  planar wall, and the rail meets that wall's plane past the far end of the side edge its face shares with it.
+  `insert::past_to` says where the rail comes to: the face's corner, the material, or air.
+- A chamfer into the corner or the material is cut at the creases on the wall's plane carried on. Under
+  `WallFoot::CutUnder` it takes the whole wedge, as the pin; under `WallFoot::Stop` it is kept on the open side of the
+  wall over the corner and leaves `(m + 1.05)(d - 2.6)^3 / 3`.
+- A round there is refused, naming the size whose rail passes through the side edge's end (`crease::reaches`), as the pin.
+- Beyond the pin: the wall's own thickness builds with filled corners (`ends_on_rail`), and a chamfer deeper than the wall
+  names 2.99, the thickness less the fit margin, at every slope (`FitScope::CutUnder`): a size built once to show it, not
+  the largest, as 3.0 builds, where the pin names the corners' depth at
+  slopes 0 and below. docs/12 `window-chamfer-as-wide-as-its-wall-refused`, `window-chamfer-names-the-corners-depth`.
+- On a tube the side wall's plane is parallel to the axis, so the region runs on past the end to reach it:
+  `side_runs_past` admits that for the side edge the rail runs past, and for no other concave edge at that end.
+- What the end admits is held to the rail, wall and contact concerned (t2 1222eN). `rail_past_side` answers one side edge,
+  the one edge on across its far end and the wall there, or nothing where the way on is ambiguous; the stray check lets
+  that wall be cut, not the other faces at the far vertex. A face past the ceiling is no opened pocket only where every
+  edge the chamfer shares with it lies along a rail of its own round, proved over its whole length (`along_rail`), and is
+  covered, but for gaps under the resolution, by what the ceiling gives way to that face on (`shared_on_rail`, t2 1222lI):
+  the edges the two share, as far as the rail runs, and past the corner the rail leaves the ceiling at, on to the
+  rail's end on the side wall's plane. The run is one directed interval (`rail_end`, t2 1222qU): each end is where the rail
+  meets its end plane, read to whole turns from that end's own section, and every copy of a shared stretch is cut to it
+  before their union is taken, so splitting an edge changes nothing. Where an end is on no plane, or not told apart from the
+  plane's other cut, and on a round of several arcs that is no whole circle, nothing is exempted. A split contact passes; one more contact elsewhere, or one that spills past, does not. `past_end` carries an edge on as a line where it lies between two planes or
+  is proved one, and `stop_wall` bounds the ceiling's boundary on the wall's plane; both decline what they do not prove.
+- Every corner of the plan but these ends keeps its own answer before anything is cut (`with_ends_cut`).
+- The size's advice and the build that shows it run on what the blend left of the operation's budget (`sized_refusal`).
+  A budget spent or a stop there is the answer, whichever step met it (`Began::halted`): before, one met by the check's own
+  plan was read as a check that failed, and the refusal lost its size. A step's own fixed limit answers by the same kind of
+  error, so the kind does not decide it: a step's budget must have been overrun
+  since the operation began (`Scratch::overruns`; every budget taken from a context counts, in every crate, as many steps
+  of scx-make, scx-bodyq, scx-local and scx-boolean fail without noting their work), or the work noted be past its limit
+  (t2 1222lI). Once it is spent nothing more is done and no size named, whatever follows the step that met it, a size that
+  builds, an ordinary refusal or a step's own cap (`Began::spent`, t2 1222nX). A blend that builds after catching one is
+  still returned, as before. The fit on the faces polls the stop at each edge.
+- Truth: `15 d^2 + m d^3 / 3` on the flat wall; on the tube, the wedge integrated over the radius, less the piece over
+  the slivers under `Stop`.
+- Tests: `chamfer_past_slivers.rs`; the pin's eight of `tests/tangent_rollover.rs` that name a window, and its
+  hair cases (2.6001 to 2.601), which build here to the closed form. The pin names 2.59 at 2.6001 and
+  2.6003 and builds 2.601, at each of the three slopes.
+- Past the thickness by less than the edge's accuracy (3.000001, 3.00001) 2.99 is named as further past: a chamfer refused
+  for its rail off the face is past its bound, or at it to the edge's accuracy
+  (`Past::Refused`; `basin_walls::a_curved_wall_at_the_end_is_not_flattened` now names 0.99 at 1.0, and 0.99 builds). The pin names 2.99 at both at slope 0.2, 2.59
+  at slopes 0 and -0.2.
+- A wall a chamfer is cut under bounds the size only where the refusal itself shows it stopped the rail, by the face the rail
+  is off or the edge it leaves across (`stopped_rail`, `fit::Stopped`), and nothing else names a size: such walls are sized
+  in the one search and kept apart, withheld bounds and all (`fit::OnFaces`, t2 1222qU). A wall cut under elsewhere names
+  nothing. The pin was not asked there
+  (`wall_foot_setting::a_chamfer_not_cut_under_a_wall_names_the_size_short_of_it`).
+- Left: slope 0 under `Stop` is row PF6617.
+- retries: none. sampled: none. slow-downs: where an end that runs out has no route, its section and side edge are read
+  (`// perf:` in `once`); a refusal there costs one more plan and the fit's search.
+- Cost (op only, release, one core, M instructions, Sample / Prove; main b48209d3e6 and here on the same base and machine, pin
+  4ea5c83307 beside them; the pin's chamfers are `CutUnder`):
+
+  | case (slope, corners at 2.6) | main | here | pin |
+  |---|---|---|---|
+  | 0.2, 2.59, builds in both | 2.8 / 4.2 | 2.8 / 4.2 | 84.9 |
+  | 0.2, 2.99, `CutUnder`, main refuses | 1.9 / 3.3 | 19.9 / 20.5 | 110.2 |
+  | 0.2, 3.0, `CutUnder`, main refuses | 19.8 / 34.8 | 39.3 / 53.4 | 182.2, refuses |
+  | 0.2, 3.00001, `CutUnder`, refused, the size now built and named | 13.9 / 13.1 | 33.9 / 33.8 | |
+  | 0.2, 5, `Stop`, refused, the size now built and named | 15.4 / 16.1 | 44.5 / 43.5 | 164.1 |
+  | 0, 3.2, `CutUnder`, refused in both | 21.6 / 22.4 | 39.7 / 39.7 | 147.6 |
+  | -0.2, 3.2, `CutUnder`, refused in both | 81.9 / 75.2 | 99.1 / 91.7 | 147.9 |
+  | tube, 2.9, `CutUnder`, main refuses | 3.4 / 5.3 | 40.5 / 40.1 | 510.5 |
+  | tube, 2.9, `Stop`, main refuses | 3.4 / 5.3 | 87.9 / 53.8 | |
+  | tube, 3.2, `Stop`, refused, the size now built and named | 28.1 / 27.4 | 115.9 / 78.8 | 724.3 |
+  | a plain block, 2, builds in both | 2.3 / 3.3 | 2.3 / 3.3 | |
+  | two edges past a ridge beside a wall, 2, `CutUnder`, refused naming 1.49 in both | 29.9 / 33.6 | 29.9 / 33.6 | |
+  | the same, 3 | 30.0 / 33.8 | 30.1 / 33.8 | |
+  | a chamfer cut under a wall and one by a rod, 3, refused naming no size in both | 23.0 / 44.1 | 23.0 / 44.1 | |
+  | a closed bore inside the edge, 3, refused naming no size in both | 17.4 / 18.6 | 17.4 / 18.6 | |
+
+  The tube under `Stop` took 54.4 (2.9) and 81.6 (3.2) before #259 (row PF7016). A refusal of these windows costs 1.2 to 4.1 times
+  main: the size it names is one that builds, and is built once to show it. Any other refusal costs what it did.
+  Sizing the wall that stopped the rail in the one search, needed or not, is up to 8.8 of it (the windows at 3.2 were 31.1 and 90.3
+  before that).
