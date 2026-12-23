@@ -6361,8 +6361,9 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Truth, untwisted: the part of the +x tip past the axis sweeps out on the axis's far side, clear of the rest, so V = A rp th + 2 th M, M = the integral over 9 <= x <= 10 of (x - 9) 2 (sqrt(26^2 - x^2) - 24) = 0.134855013 (Simpson, 20000 steps): 1706.044561852 + 0.423659517 = 1706.468221369. Twisted: the tips turn into the axis at both ends and the swept walls cross; no single sweep of the walls is a solid.
 - solidcore (pin 784a872481, `solidcore_ops::sweep::controlled::sweep_controlled`): 1706.044561519 untwisted and 1706.044561711 twisted, both 18 faces and valid.
 - scx: 1706.468221371 untwisted, Full clean, 22 faces; refuses the twisted one (`tight_arc`).
-- Row: none (scx right). Evidence: crates/scx-lab `tests/swept.rs` `a_section_past_the_arcs_axis_is_the_swept_set_or_refused`; the lab point `arc9_untwisted`.
-- Seen: pin 784a872481.
+- Rounds on it carry the same error (PF7090). r 0.2 on the 16 edges along the path (`edges=along`): each round runs on a circle about the axis, so V = th times the integral of |x - 9| over the section with a plain fillet in each corner = 1704.040125770. solidcore 1703.740805, valid; scx 1704.040106, no findings (sampled steps owed). The tips alone: 1703.404347894, solidcore 1703.105027, scx 1703.404344.
+- Row: none (scx right). Evidence: crates/scx-lab `tests/swept.rs` `a_section_past_the_arcs_axis_is_the_swept_set_or_refused`, `rounds_along_an_arc_are_tori_about_its_axis`; the lab points `arc9_untwisted`, `arc9_along`, `arc9_tips`, `arc9_roots`, `arc9_holes`.
+- Seen: pin 784a872481, 6fc7c8262c.
 
 ### `twisted-sweep-along-rounds-volume`
 

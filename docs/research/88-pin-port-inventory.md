@@ -148689,3 +148689,27 @@ nothing is united.
   5915.471933920325 with the ball rolled round the back's uprights (scx's default) and 5915.430786018301 mitred (the pin's).
 - Tests: scx-blend `sphere_box_foot_chamfer`.
 - sampled: none new. retries: none. slow-downs: none known.
+
+## area-lab-star-arc-1 as built (12-22): PF7090 the case lab names a sweep's edges from its construction
+
+The case lab only; no kernel code. `scx-lab/src/swept.rs` `pick` replaces a test of each edge's middle against the path.
+
+- Why every `edges` value failed: an arc sweep whose section reaches the bend's axis has edges of no length, where a wall closes
+  on the axis. The old test asked each for its middle and refused the whole selection (`lab_swept_unread`).
+- A cap is a face lying in the start or end section's plane; the edge between a cap and a wall is that cap's. The edge between the
+  two caps, which the bend's axis cuts, is neither's. At a half turn one plane holds both caps:
+  the corners that move tell them apart, each one's edge running from the start's cap to the end's; no such evidence, or evidence
+  that disagrees, is `lab_swept_unread`. A corner on the axis is in both sections and says nothing. Open sweeps only.
+- An edge along the path is followed from its corner in the start section, where the frame puts it, over the walls' creases to
+  the end cap. `near_path` reads the corner's distance in the profile as drawn; `at_corner` replaces `ends_at` and takes any path.
+- A ring edge at a crease of the walls (a fitted helix) was `along` before; no corner sweeps it, and it is no longer taken.
+- A corner on the axis sweeps no edge. `lab_swept_corner_gone`: none of the corners asked for does; `lab_swept_no_corner`: the
+  profile has none there.
+- The report names why a pin body does not open in scx: the cause's own name and the record entity.
+- Rounds on the cap edges of the arc sweep are refused by the kernel: PF7124, not changed here.
+- Rounds along the arc against the derived volume, 16 settings (rp 9, 10, 12, 30), Sample: at most 3.2e-5 off (rp 12, roots). Six of
+  the eight root bands there are fitted, not exact tori, and stand up to 4.7e-6 mm off them, inside the body's resolution: over their
+  area that is 3.13e-5 of the 3.17e-5. The volume's stated error, 2.6e-7, is the integration's alone, as `scx_mass::volume` says.
+- With `nurbs` on the same rounds are refused: PF7160.
+- A pin body with its roots rounded does not open in scx at rp 9, 10 and 12: the reader cannot bound one use's pcurve against its
+  edge (`4.6e-8 to inf mm`). Evaluated on the face's stored net at 2001 points the two are 4.8e-8 mm apart at most: the pin's edge is on its face.
