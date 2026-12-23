@@ -734,7 +734,8 @@ fn plain_end(body: &Brep, e: EdgeId, others: &[EdgeId]) -> Option<(FaceId, [Face
 /// approximation tolerance off the tangent plane, the cap is on the tangent plane itself
 /// ([`corner::CapOn::Tangent`], row `PF6378`), a straight edge's only. A cylinder
 /// that touches `P` at one point only, or along a line that is not this side edge, is no such
-/// end: the cut by `F` holds there. The same reading for a nose of one face or of two.
+/// end: the cut by `F` holds there. Nor is a concave edge's: its fill runs on past `P` up to
+/// `F` (row `PF7308`). The same reading for a nose of one face or of two.
 ///
 /// Read the same at an end the plan finds a rail runs out at ([`crate::EndKind::RunsOut`]):
 /// that is a fact of the trace past the vertex, and the ledge ends the round at the vertex
@@ -893,6 +894,11 @@ fn tangent_class(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Ledge, SurfaceError> {
+    // a concave edge's blend adds material, and `F` is what bounds it: past `P` there is open
+    // space up to `F`, which the fill takes (row PF7308)
+    if corner::planned_of(plan, e).map(crate::Planned::bend) == Some(Bend::Concave) {
+        return Ok(Ledge::Not);
+    }
     let tol = body.resolution().approx().mm();
     let Some((end, supports)) = plain_end(body, e, others) else {
         return Ok(Ledge::Not);

@@ -148662,3 +148662,19 @@ nothing is united.
 - **Cost** of the sweep alone, instructions, before and after: square (2, 1, 1e-2) 56.1 M and 1.3 M; pointed (2, 1, 1e-2) 66.8 M and
   3.1 M; square (1000, 0.3, 1e-4), turned in place before, 1.39 M and 1.28 M. A bend short of its axis 2.011 M and 2.026 M.
 - sampled: none. retries: none.
+
+## PF7308 as built (12-23): a fill on a concave edge has no ledge
+
+- Fault: a chamfer or round of a concave edge that ends on a cylinder tangent, along a support's side edge, to the plane
+  square to the edge stopped flat on that plane. The body was valid and short of the cylinder, with no refusal. The ledge
+  class (PF6133, `free_cap::tangent_class`) never asked the edge's bend; it is right only where material is taken away.
+- Case: the L of `carry_on::a_concave_blend_ending_on_a_curved_face_is_filled_up_to_it` (40 x 40 x 30 less 20 x 20), its
+  inner upright edge ending at z 28 on a cylinder of radius `r` along x. Chamfer 3 at `r` 10: scx 35635.496674, the truth
+  and the pin 35635.837287, 0.340613 short.
+- Which sizes, at scx 0a8af24cbf, Sample, the case lab program on both kernels, 40 blends: `r` 5, 10, 20, 100, chamfer and
+  round, 0.5 to 7. Every size whose foot is still on the cylinder (under 4 at `r` 5, under 6 at `r` 10, all tried at 20 and
+  100) was short by exactly the volume between the plane and the cylinder: at `r` 10 0.000260 (chamfer 0.5) to 5.243715
+  (chamfer 5.9), rounds 0.000057 to 1.134309. From the size whose foot reaches the top face on, scx was right.
+- Truth: the section's width integrated over the cylinder's height above the plane, by Simpson's rule, apart from both
+  kernels. The pin agrees with it to 1e-6 at all 40, so there is no docs/12 entry.
+- Fix: a concave edge is never of the ledge class; the end face cuts the fill.
