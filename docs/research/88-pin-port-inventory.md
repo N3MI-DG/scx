@@ -148444,7 +148444,7 @@ A letter 6 x 4, 2 past the edge, sunk 2, and one 30 x 6 along a rod of radius 10
 (`scx_curve::circle_gap::ellipse_on_arc`). Both read the piece in the rim's own frame with every rounding held, the stored axes' included, and its angles from the arc's middle: a piece whose place is
 lost to cancellation, or an arc whose parameters are so large that whole turns round the angle away, is not on the rim (t2's controls, 1222rI). `circle_on_arc` had the second fault on main (PF7180).
 A circle's distance from a rim (`arc_gap`, and `arc_apart` from below) is that of the stored circles. A frame's axis may have a squared length 8 epsilon off 1, so two such rims may stand 8 epsilon of
-their radius further apart than their radii say (t2's control, 1222tM). What the axes are off by is read from the exact products and counted; exact axes add nothing. A piece whose angle about the rim
+their radius further apart than their radii say (t2's control, 1222tM). What the axes are off by is read from the exact products and counted; exact axes add nothing. Two circles stored with one image are 0 apart whatever their axes, and a bound that overflows is infinite (t2's controls, 1222vQ). A piece whose angle about the rim
 may turn back within rounding is not on the rim.
 
 slow-downs: the disc on a plain rod, 1.33 times main (sunk 1.35). Reading the axes: `arc_gap` 4270 instructions a call against 3040, `circle_on_arc` 15600 against 14350. Over holes the work is 2 to 10 times less than main's. How discs compare with the pin is PF6780: the time is in the general surface intersection.
