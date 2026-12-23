@@ -148426,3 +148426,36 @@ right bodies. On #33403 scx differs from the pin: it builds on an operand whose 
   unit, `smooth::tests`: the edge's own parameter either way, a wave of 0.001 between two stations on either side and either order,
   unlike moves and unlike margins, a deferred fit.
 - slow-downs: up to four gap bounds an edge, asked only of a tangent spline edge that nothing else carried, which was refused before.
+
+## PF6726 as built (2026-12-23): two free-form faces or cones are measured by moving both points at once
+
+- Under Sample `scx_bodyq::faces_nearest` read `z = +-x^2 / 2`, back to back, 6.1e-4 apart where they touch, and two frusta side by side 1.7e-3:
+  alternating projections close on a contact slower than any fixed ratio, and neither face has an axis or centre to search from.
+- A pair with a free-form face or a cone goes to `contact/sampled/joint.rs` instead of the rounds, read from the stored kinds up front: half the
+  squared distance is minimised over both features' parameters by damped Newton steps. Such a face is not recognised (PF6194). Every other pair
+  keeps the rounds and `facing` as they were, and so does a pair with a fitted edge (the deepest place of the fit).
+- A step runs along the tangent planes and is put back on the faces, with the faces' curvature for second derivatives. Taken in the parameters it
+  stalled 1e-4 off beside a ball's pole. A step past a side of the parameters' box is taken again with that parameter at the side; clamped
+  alone it stopped a cone 5e-5 from a flat sheet that covers it.
+- Between two faces it also starts from the middles of pairs of their spans whose boxes are nearer than the nearest pair kept: the first 128 by
+  the boxes' distance, then their middles' distance, then the spans' order. The pairs are read one by one and never more than 128 are held; each
+  span and each pair costs a unit of work and asks for a stop. A search that runs out or is stopped still gives the nearest pair kept, as short.
+- No pair of spans is skipped because a search ended in it: a quartic with two low places in its one span reads its contact, in both orders.
+- A search that stalls, or reaches its 128 steps, before a local minimum still gives its pair: it lies on both features, so it bounds the gap above.
+- The 15 NURBS twins that PF6542 left reading too far are right to 1e-9 of the size at gaps 0, 1e-5 and 1e-2.
+- No pin method: SolidCraft reads too far here too (docs/12 `near-contact-distance-too-far`).
+- Tests: scx-make `nearest_free_form` (closed forms at gaps 0, 1e-5 and 1e-2, each also 2000 away and turned: troughs from one seed and from
+  meshes, cut short of their lowest line, three valleys, cones stored and as NURBS, over a seam, against a flat sheet, past a pole,
+  two low places in one span pair, span pairs past the work given); scx-bodyq `joint` (the shortlist against every pair sorted, its budget and
+  its stop); `sc_repin_c25_distance` `bodies_written_as_nurbs_are_never_read_further_than_by_the_rounds`, no twin left open.
+- Op alone, millions of `instructions:u`, Sample, release, one pinned core, best of 3, chord 0.05, at gaps 0 / 1e-5 / 1e-2. The pin is SolidCraft's
+  `body_distance_from_mesh` at 6fc7c8262c on the same shapes (its troughs are the sides of closed prisms); its figure holds its own walk of the
+  meshes for seeds, which scx is given.
+
+  | case | rounds alone | now | pin |
+  |---|---|---|---|
+  | stored cones | 9.4 / 9.4 / 9.5 | 0.7 / 29.0 / 28.7 | 415 / 891 / 901 |
+  | troughs | 23.6 / 23.0 / 22.0 | 2.6 / 3.0 / 2.6 | 661 / 659 / 671 |
+  | cones as NURBS | 114 / 111 / 121 | 3.6 / 38.3 / 33.7 | not run |
+- slow-downs: two stored cones a gap apart cost 3.1 times the rounds, which read them 1.7e-3 and 2.9e-5 too far.
+- sampled: `joint` in the SeededNearest arm, prove+sample. A low place no seed or span's middle leads to is missed. retries: none.

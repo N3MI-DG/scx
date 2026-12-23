@@ -238,6 +238,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`fin-top-round-refused-between-sizes-it-builds`](#fin-top-round-refused-between-sizes-it-builds): a fin top's round on a tube is refused as too large at 0.93, naming 0.8577 as the largest that fits, though 0.9 and 0.95 build to the closed form.
 - [`band-cut-foreign-sections`](#band-cut-foreign-sections): the check that a blend would cut the part in pieces refuses a chamfer from ball sections far off its edge, on its faces' extensions.
 - [`pin-torus-box-corner-small-upright-refused`](#pin-torus-box-corner-small-upright-refused): every edge of a torus cut by a box rounded at once is refused where the upright edges' radius is smaller than the curves', though the ball fits.
+- [`near-contact-distance-too-far`](#near-contact-distance-too-far): the least distance of two splines or two cones that touch or nearly touch is read up to 1.4e-3 too far, and marked exact.
 - [`vertex-box-band`](#vertex-box-band): a point is taken to be on a vertex when it is within the tolerance along each axis, so up to √3 times the tolerance away.
 
 **Low-level numbers**
@@ -2493,6 +2494,19 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - scx: the band check (`scx_blend` `band_cut`, row PF1258) judges a run with no kept section on its edge against the kept section of the chain's link across that end (reach about 1.25 on edge 29 here). These far balls are then not the band's, and nothing is judged a cut. scx's certified station solve does not find them anyway. The case goes on to the blend and is refused by name there (`blend_unrolled NotLine`, the crease roll over a curved edge). The pin's refusal kind and fit are not reproduced, on purpose (ruled 12-09).
 - Evidence: scx-blend `band_cut::tests::a_run_with_no_kept_section_is_judged_against_the_kept_link_across_the_chain`; fillets_count row `21937-chamfer-slot-edge-tangent-chain-into-groove-round-1-2#2`.
 - Seen: current pin.
+
+### `near-contact-distance-too-far`
+
+**The least distance of two splines or two cones that touch, or nearly, is read too far, and marked exact.**
+
+- Input (SolidCraft's `body_distance_from_mesh`, `kernel-solidcore/src/distance.rs`; gaps 0, 1e-5 and 1e-2): prisms of `z = x^2 / 2` and `z = -x^2 / 2`, back to back along `x = 0`; frusta of radii 5 to 2 and 2 to 5 over 20, side by side along a ruling.
+- Truth: the gap. The parabolas are nearest at `x = 0`; the two rulings between the cones' axes are parallel, the gap apart.
+- SolidCraft (54472e42f5, run, each marked exact), read with the display's chord and with 0.05: the parabolas 3.65e-5 and 5.00e-4 at 0, 4.60e-5 and 5.05e-4 at 1e-5, right to 2.4e-10 at 1e-2. The cones are right at 0, only because their rims meet too; 1.0112e-5 at 1e-5, the rims' distance; 1.00145e-2 and 1.00253e-2 at 1e-2.
+- Why: `settle` projects the points onto the two faces in turn, 400 rounds at most, which closes on a contact slower than any fixed ratio; the search from the features' axes and centres (#33138) has none for a spline or a cone.
+- What a user sees: parts that touch measured as 0.0005 apart.
+- scx (PF6726): `scx_bodyq::faces_nearest` moves both points at once: right to 1e-9 on these, and 2000 from the origin.
+- Evidence: scx-make `tests/nearest_free_form.rs`.
+- Row: none (scx right). Seen: SolidCraft 54472e42f5; the same at 6fc7c8262c with chord 0.05.
 
 ### `vertex-box-band`
 
