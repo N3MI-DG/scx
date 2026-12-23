@@ -148836,8 +148836,8 @@ The case lab only; no kernel code. `scx-lab/src/swept.rs` `pick` replaces a test
 - Lofts through plane sections whose guided points lie in their stations' planes do not change: the part left out is zero. A square bent a
   quarter turn on its four corners' rails (17 wires), the rails round or bowed out too, has the same volume, distances and wires before and
   after to every digit printed.
-- A section straight only within the tolerance does change, a little: PF3557's bow, bulging `f` of the tolerance (0.011) out of the plane it is
-  given. The sheet moves by at most 0.0061 (`f` 0.99), in proportion to `f` and by nothing at `f` 0; the wires and the refusals are the same.
+- A section straight only within the tolerance does change, a little: PF3557's bow. It lies exactly in the plane it is given,
+  `y = 0`; its middle control point is `f` times the tolerance (0.011) off the chord's plane `x = 0`, so the curve itself leaves that plane by half as much. The sheet moves by at most 0.0061 (`f` 0.99), in proportion to `f` and by nothing at `f` 0; the wires and the refusals are the same.
   Every area comes nearer the straight bow's:
 
   | `u` | straight bow | `f` 0.5, before | now | `f` 0.99, before | now |

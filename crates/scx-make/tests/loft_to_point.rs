@@ -452,7 +452,7 @@ fn arch(z: f64, k: f64, split: bool) -> Section {
 
 /// The pin's `a_loft_of_three_or_more_sections_closes_at_a_point` (#34991): sections on one cone
 /// or pyramid with the point as its apex loft into that solid, `A h / 3`, whichever way their
-/// planes face; a circle, a rounded slot and a point into one valid solid inside their cylinder.
+/// planes face; a circle, a rounded slot and a point into one valid solid of less volume than their cylinder.
 #[test]
 fn sections_on_one_cone_loft_to_its_apex() {
     let down = |z: f64| {
@@ -596,5 +596,8 @@ fn sections_up_a_dome_loft_into_it_however_they_are_drawn() {
     let cut = [0.0, 24.0].map(|z| Section::new(level(z), halves(r(z))));
     let [a, b] = [whole, cut].map(|s| measure(&to_point_valid(&s, [0.0, 0.0, 30.0]).body).volume);
     assert_near(b, a, 1e-9, "circles whole and in halves");
-    assert!(a < PI * 900.0 * 30.0, "inside the cylinder round them: {a}");
+    assert!(
+        a < PI * 900.0 * 30.0,
+        "no more than the cylinder round them holds: {a}"
+    );
 }

@@ -1169,8 +1169,9 @@ fn a_nearly_straight_bow_bulging_past_the_rails_ends_takes_the_plane_through_its
 /// 4938.706 at `u` 0.15). Before PF3557, main (the plane through the bow's centroid)
 /// builds 4939.025 and 4938.643 at `u` 0.15 (f 0.5, 0.99), refuses `u` 0.3 and `u` 0.5 at f
 /// 0.99, and at `u` 0.5, f 0.5 builds a sheet reaching 0.31 mm forward of the bow, 3795.382
-/// (PF4217); the pin builds 4724.054 and 4723.750 at `u` 0.15 on its own pairing and refuses
-/// the rest ("a guide rail that does not reach a station's plane").
+/// (PF4217); the pin of 12-06 built 4724.054 and 4723.750 at `u` 0.15 on its own pairing and
+/// refused the rest ("a guide rail that does not reach a station's plane"). The pin of PF7185
+/// (6fc7c8262c) refuses all six.
 #[test]
 fn a_rail_meeting_a_nearly_straight_bow_inside_its_bulge_moves_the_plane_to_it() {
     let keel: Vec<Point3> = (0..=50).map(|i| p3(f64::from(i) * 2.0, 0.0, 0.0)).collect();
