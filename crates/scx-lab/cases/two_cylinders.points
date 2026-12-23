@@ -344,7 +344,7 @@ point seam_beside_corner_15_nurbs
   param size 0.11
   pin {"area":52.85537338800065,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":21.052627463115392}
   expect known
-  scx {"area":null,"kind":"refused","name":"blend_setback_fill","node":3,"outcome":"blend_setback_fill","rank":0,"volume":null}
+  scx {"area":null,"kind":"unsupported","name":"blend_capped_foot","node":3,"outcome":"blend_capped_foot","rank":0,"volume":null}
   twin pin PF7209 undecided-shape right=undecided
   equivalence required the images are the same two cylinders, so the round is one solid; the seam parts the same edge beside the same corner in both forms
 
@@ -372,6 +372,6 @@ point seam_beside_corner_16_nurbs
   param size 0.11
   pin {"area":52.23017717744343,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":20.90997694169972}
   expect known
-  scx {"area":null,"kind":"refused","name":"blend_setback_fill","node":3,"outcome":"blend_setback_fill","rank":0,"volume":null}
+  scx {"area":null,"kind":"unsupported","name":"blend_capped_foot","node":3,"outcome":"blend_capped_foot","rank":0,"volume":null}
   twin pin PF7209 undecided-shape right=undecided
   equivalence required the images are the same two cylinders, so the round is one solid; the seam parts the same edge beside the same corner in both forms
