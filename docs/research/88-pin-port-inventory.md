@@ -148171,3 +148171,38 @@ face a net 689 M and 800 M (+16%); a block and a cavity of nets, no change.
   `cap_on_end_face.rs`, unchanged. Lab point `tower_9_wing_10_in`.
 - Result: 33 faces, 3790.123894 in both modes, clean under Prove; summed outside the kernel from the recorded faces and edges, the same.
 - sampled: none new. retries: none. slow-downs: none. pin-shape: none. solidcore bugs: none new; the pin refuses.
+
+
+
+## PF6994 as built (2026-12-23): repin c27, Boolean and primitives
+
+Four solidcore PRs, run on scx first: tests and records, no kernel change. The three geometric ones (#33897, #34655, #30548) give the
+right bodies. On #33403 scx differs from the pin: it builds on an operand whose faces cross.
+- #33897 (a curve that touches a flat face's side from outside): the pin's clip of a section to the face's box dropped the touch point. scx
+  trims a section by the face's own edges and keeps the point from the edge. Tests: scx-boolean `graze_side.rs`: a ball on the side of a
+  wedge's top, with the ball's seam and pole at the touch and away from it, and a cone on the side of a flat face; cut both ways,
+  intersected and joined, volumes from closed forms and an outside quadrature, one solid
+  region, Full clean with nothing undecided.
+- #34655 (a point a hair from the pole of a large sphere): scx reads the latitude from the height and the distance off the axis.
+  Test: scx-surface `sphere_near_pole.rs`.
+- #30548 (a pattern of separate pockets): scx-boolean `honeycomb_plate.rs`, 24 hexagons in one step at and off the origin; one solid region,
+  Full clean with nothing undecided.
+- #33403 (the refusal names the operand's crossing faces): scx does not check operands in an op; the check names the faces and a point
+  (`Finding::FacesCross`). #15700's folded cavity is replayed already (`pt-f2061158ed5e4ea8`, `pt-8bd54e39d4d67077`). The PR's other body,
+  a solid of 4,558 bicubic patches of which two cross near z = 2, is a user's and is not checked in. scx builds both cuts.
+  - z = 4: the pin's 1588 faces, 3247 edges and 1661 vertices. Volume 2842.295342 against 2842.29534, the integral of `(z - h) n_z` over the
+    patches below the cut, taken from the control points alone. Whether that body is valid is not established: its Full check did not finish.
+  - z = 2: the pin refuses and names the two faces. scx returns 1410 faces and 1424.157509 against 1424.15751 from the same integral. This is
+    volume agreement on an invalid result: the operand's crossing survives the cut, and a signed integral does not see it. The diagnosis
+    differs from the pin's, and the Boolean says nothing.
+  - A small control: scx-boolean `crossing_operand.rs`, a box whose void is pushed half out through a wall. Cut above the crossing, the
+    volume is the signed integral (21.5; the solid less the void inside it is 22) and the Full check names the wall and each of the four
+    faces it crosses, with a point; cut below it, the box left is Full clean.
+- Open, the diagnosis: a Boolean may take its operands as valid and runs no Full check on them. A caller that relies on validity asks the
+  check, and has to show one that did not finish; the Feature check asks no face pair and cannot clear this case.
+- Open, the check: the Full check of the 4,558-patch body, and of its cut at z = 4, passes 8 GB of memory within about five minutes and was
+  stopped there, so on it the crossing is not named (the Feature check takes 6.5 s). It needs bounded pair storage and work, and a result
+  that says it is incomplete when they run out. The pin's probe is bounded in pairs.
+- Not run: the pin's `clean_body_boolean_failure_keeps_mains_error_unchanged` (#19680 at 1.5e-5), so whether the two refusals agree there
+  is not known. scx has no probe that rewrites an error. #15700 stays a known difference (PF2248): scx builds the cut, the pin refuses it.
+- sampled: none. retries: none. slow-downs: none (no kernel change). solidcore bugs: none.
