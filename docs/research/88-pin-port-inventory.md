@@ -148879,3 +148879,16 @@ The case lab only; no kernel code. `scx-lab/src/swept.rs` `pick` replaces a test
   `cylinder_out_of_nowhere` `arc_f2_9` and `union_f2_9` build at the ledge, 135360.308293; the pin refuses the first and
   builds 135353.911907 for the second (docs/12 `pin-round-end-follows-nose-cylinder`). One-face noses at Fillet2 3 to 30.
 - A sphere off the round's axis keeps its refusal.
+
+## PF7298 as built (2026-12-23): a reversed ball's or torus's cell is read at its own height
+
+- Fault, since PF6524: `scx_bodyq` `contact/profile.rs` `cell_turns` read a sphere's or torus's `v` along its frame's z axis. On a face of
+  reversed sense, as a mirror or a plain revolve leaves it, `v` runs against that axis, so the cell's arc was put at the opposite height and the certified
+  lower bound could pass the true distance. A cylinder's and a cone's were read from the surface's points and are right.
+- Now the axis is taken with the face's sense, for both.
+- Example: `flush_contact` missed the seat of a plug lying in a plainly revolved cup (20 pi mm2) and reported nothing unsettled. A post whose
+  rim touches a mirrored bowl from inside was read right before too; `mirrored_seat` holds it.
+- Readers of the bound: `faces_contact`, `contact`, `faces_nearest` under Prove, `flush_contact` (its candidate pairs), so `interference`,
+  `thin_places` and scx-check's touch of two shells.
+- Tests: `a_mirrored_cell_meets_every_circle_on_it` (ball, torus, rod, cone, both senses), scx-bodyq `mirrored_seat`.
+- sampled: none. retries: none. slow-downs: none expected (one product a cell), not measured.

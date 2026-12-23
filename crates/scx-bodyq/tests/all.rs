@@ -41,6 +41,7 @@ mod measure;
 mod mid_joint;
 mod mid_move_limits;
 mod mid_walls;
+mod mirrored_seat;
 mod normal_angle;
 mod nurbs_cast;
 mod nurbs_pick;
