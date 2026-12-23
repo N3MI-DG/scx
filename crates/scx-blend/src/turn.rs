@@ -4948,7 +4948,7 @@ fn line_foot(rail: &FaceRail, p: Point3) -> Option<(f64, f64)> {
 
 /// The parameter where the shallower round's side rail `rail` first meets the deeper round
 /// `fd` from its end `k`, where it left its support: on a cylinder by
-/// [`rail_on_cylinder`]; on a cone by [`crate::law_turn::rail_on_cone`] for a line (row
+/// [`rail_on_cylinder`], or by [`nearest_meeting`] for a circle (row `PF7089`); on a cone by [`crate::law_turn::rail_on_cone`] for a line (row
 /// `PF712`), by [`nearest_meeting`] to `vertex` for any other rail (row `PF6449`); on a torus where the rail,
 /// a line of the plane the torus is cut by, meets the cut circle; on a torus cut off its axis,
 /// where the rail meets the torus ([`first_meeting`], every meeting isolated). With it, whether
@@ -4967,6 +4967,17 @@ fn rail_stops(
     stop: &Stop,
 ) -> Result<Option<(f64, bool)>, CornerError> {
     Ok(match (deep, cut) {
+        // a circular rail (row `PF7089`): the first round's rail on a slot's floor, run on
+        // past the slot's wall to the wall's upright round. Every meeting over its circle is
+        // isolated, and the one nearest the vertex taken, as on a cone below
+        (ExactRound::Cylinder(_), _) if matches!(rail.curve, Curve::Circle(_)) => {
+            let Some(domain) = face_box(fd) else {
+                return Ok(None);
+            };
+            let (over, cut) = (whole_turn(rail, k), (&fd.surface, domain));
+            nearest_meeting(&rail.curve, over, vertex, cut, res, budget, stop)?
+                .map(|n| (n.t, n.rivals.is_empty()))
+        }
         (ExactRound::Cylinder(c), _) => match past_end(rail, k, c) {
             Some(t) => Some((t, true)),
             None => rail_on_cylinder(rail, k, c),
@@ -4993,8 +5004,9 @@ fn rail_stops(
             let Some(domain) = face_box(fd) else {
                 return Ok(None);
             };
+            let over = whole_turn(rail, k);
             let cone = (&fd.surface, domain);
-            nearest_meeting(&rail.curve, rail.over, vertex, cone, res, budget, stop)?
+            nearest_meeting(&rail.curve, over, vertex, cone, res, budget, stop)?
                 .map(|n| (n.t, n.rivals.is_empty()))
         }
         (ExactRound::Torus(torus), Cut::Marched) => {
@@ -5033,6 +5045,22 @@ fn rail_stops(
         }
         _ => None,
     })
+}
+
+/// The run a side rail is searched over for where it stops on the deeper round, from its end
+/// `k`: a circle's whole turn from its other end, any other rail's own run. Beside a convex
+/// sharp edge between two concave blends (a box's foot on a ball, row `PF6101`), or a concave
+/// one between two convex (a slot's wall and floor, row `PF7089`), the rail stops past its
+/// end, round its own circle. The pin searches a rail's whole curve (`rail_crossings`,
+/// `fillet_geom/p4.rs`, over its `natural_interval`).
+fn whole_turn(rail: &FaceRail, k: usize) -> Extent1d {
+    let over = rail.over;
+    let turn = match &rail.curve {
+        Curve::Circle(_) if k == 0 => Extent1d::new(over.max() - TAU, over.max()),
+        Curve::Circle(_) => Extent1d::new(over.min(), over.min() + TAU),
+        _ => None,
+    };
+    turn.unwrap_or(over)
 }
 
 /// The deeper round's cut by the shallower one's side face.

@@ -6,7 +6,10 @@
 // mirror plane y = 0 and ends on the cut's curved edge, which once split that edge's blend
 // in two (PF5460).
 //
-// The cut reaches above the post's top, so the edges taken are the curve on the post's wall
+// `tool` cuts instead with a slot (PF7089): 6 wide, from the post's axis outwards along +x, its
+// floor at 14 (`rc` and `off` are then not used); its whole mouth is blended.
+//
+// The cylinder reaches above the post's top, so the edges taken are the curve on the post's wall
 // and the straight edge across its top, meeting at two corners.
 //
 // `wall` = "ring" cuts four shallow slots into the wall below the cut, 90 degrees apart, each a
@@ -23,10 +26,15 @@ let rc    = param("rc", 10.0, #{ min: 6.0, max: 14.0, unit: "mm" });
 let off   = param("off", 10.0, #{ min: 4.0, max: 14.0, unit: "mm" });
 let r     = param("r", 2.0, #{ min: 0.25, max: 3.0, unit: "mm" });
 let blend = choice("blend", "round", ["none", "round", "chamfer"]);
+let tool  = choice("tool", "cylinder", ["cylinder", "slot"]);
 let wall  = choice("wall", "plain", ["plain", "ring"]);
 
 let post = cylinder(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [cos_deg(seam), sin_deg(seam), 0.0]), 10.0, 20.0);
-let cut  = cylinder(frame([off, -15.0, 15.0], [0.0, 1.0, 0.0]), rc, 30.0);
+let cut  = if tool == "slot" {
+    box(frame([0.0, -3.0, 14.0], [0.0, 0.0, 1.0]), 40.0, 6.0, 20.0)
+} else {
+    cylinder(frame([off, -15.0, 15.0], [0.0, 1.0, 0.0]), rc, 30.0)
+};
 let stock = post;
 if wall == "ring" {
     for k in 0..4 {
@@ -61,3 +69,6 @@ gate(#{ seam: 90.0 });
 gate(#{ seam: 180.0 });
 gate(#{ blend: "chamfer", r: 1.0 });
 gate(#{ wall: "ring", seam: 180.0 });
+// the slot's whole mouth rounded, the seam clear of it and on its floor's edge
+gate(#{ tool: "slot", r: 1.0, seam: 45.0 });
+gate(#{ tool: "slot", r: 1.0 });

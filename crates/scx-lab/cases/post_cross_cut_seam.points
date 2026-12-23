@@ -10,6 +10,7 @@ point cut_only
   param r 2.0
   param rc 10.0
   param seam 0.0
+  param tool cylinder
   param wall plain
   pin {"area":1706.3840580614892,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":4379.621811886698}
   expect match
@@ -23,6 +24,7 @@ point cut_only_nurbs
   param r 2.0
   param rc 10.0
   param seam 0.0
+  param tool cylinder
   param wall plain
   pin {"area":1706.3838439150443,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":4379.621811886698}
   expect match
@@ -36,6 +38,7 @@ point seam_on_cut
   param r 2.0
   param rc 10.0
   param seam 0.0
+  param tool cylinder
   param wall plain
   pin {"area":1625.0611825794815,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":4304.5228710382835}
   expect match
@@ -49,6 +52,7 @@ point seam_on_cut_nurbs
   param r 2.0
   param rc 10.0
   param seam 0.0
+  param tool cylinder
   param wall plain
   pin {"area":1625.0609050354208,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":4304.522871038284}
   expect match
@@ -62,6 +66,7 @@ point seam_90
   param r 2.0
   param rc 10.0
   param seam 90.0
+  param tool cylinder
   param wall plain
   pin {"area":1625.0611707544595,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":4304.522871038281}
   expect match
@@ -75,6 +80,7 @@ point seam_90_nurbs
   param r 2.0
   param rc 10.0
   param seam 90.0
+  param tool cylinder
   param wall plain
   pin {"area":null,"kind":"pin","name":"NoRoom","node":3,"outcome":"NoRoom","rank":0,"volume":null}
   expect ahead
@@ -90,6 +96,7 @@ point seam_180
   param r 2.0
   param rc 10.0
   param seam 180.0
+  param tool cylinder
   param wall plain
   pin {"area":1625.0611823158322,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":4304.5228710382835}
   expect match
@@ -103,6 +110,7 @@ point seam_180_nurbs
   param r 2.0
   param rc 10.0
   param seam 180.0
+  param tool cylinder
   param wall plain
   pin {"area":1625.0609047717667,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":4304.522871038283}
   expect match
@@ -117,6 +125,7 @@ point chamfer_1
   param r 1.0
   param rc 10.0
   param seam 0.0
+  param tool cylinder
   param wall plain
   pin {"area":1654.2470125389827,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":4335.9471643524685}
   expect known
@@ -132,6 +141,7 @@ point chamfer_1_nurbs
   param r 1.0
   param rc 10.0
   param seam 0.0
+  param tool cylinder
   param wall plain
   pin {"area":1655.4291914519429,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":4336.954731597026}
   expect known
@@ -150,6 +160,7 @@ point chamfer_1_seam_180
   param r 1.0
   param rc 10.0
   param seam 180.0
+  param tool cylinder
   param wall plain
   pin {"area":1661.043244485655,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":4348.686125992963}
   expect known
@@ -164,6 +175,7 @@ point chamfer_1_seam_180_nurbs
   param r 1.0
   param rc 10.0
   param seam 180.0
+  param tool cylinder
   param wall plain
   pin {"area":1662.2540991503352,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":4349.721004649653}
   expect match
@@ -180,6 +192,7 @@ point seam_100
   param r 2.0
   param rc 10.0
   param seam 100.0
+  param tool cylinder
   param wall plain
   pin {"area":null,"kind":"pin","name":"Status","node":3,"outcome":"Status","rank":0,"volume":null}
   expect ahead
@@ -194,6 +207,7 @@ point seam_100_nurbs
   param r 2.0
   param rc 10.0
   param seam 100.0
+  param tool cylinder
   param wall plain
   pin {"area":null,"kind":"pin","name":"Status","node":3,"outcome":"Status","rank":0,"volume":null}
   expect known
@@ -210,6 +224,7 @@ point seam_260
   param r 2.0
   param rc 10.0
   param seam 260.0
+  param tool cylinder
   param wall plain
   pin {"area":null,"kind":"pin","name":"Status","node":3,"outcome":"Status","rank":0,"volume":null}
   expect ahead
@@ -224,6 +239,7 @@ point seam_260_nurbs
   param r 2.0
   param rc 10.0
   param seam 260.0
+  param tool cylinder
   param wall plain
   pin {"area":null,"kind":"pin","name":"Status","node":3,"outcome":"Status","rank":0,"volume":null}
   expect known
@@ -240,6 +256,7 @@ point ring_seam_0
   param r 2.0
   param rc 10.0
   param seam 0.0
+  param tool cylinder
   param wall ring
   pin {"area":1856.4378705686536,"edges":41,"faces":19,"outcome":"valid","rank":4,"vertices":27,"volume":4233.945702491248}
   expect match
@@ -253,6 +270,7 @@ point ring_seam_0_nurbs
   param r 2.0
   param rc 10.0
   param seam 0.0
+  param tool cylinder
   param wall ring
   pin {"area":1856.437591970163,"edges":41,"faces":19,"outcome":"valid","rank":4,"vertices":27,"volume":4233.945702491248}
   expect match
@@ -267,6 +285,7 @@ point ring_seam_83
   param r 2.0
   param rc 10.0
   param seam 83.0
+  param tool cylinder
   param wall ring
   pin {"area":1856.4378173839189,"edges":39,"faces":18,"outcome":"valid","rank":4,"vertices":26,"volume":4233.945702491246}
   expect known
@@ -282,6 +301,7 @@ point ring_seam_83_nurbs
   param r 2.0
   param rc 10.0
   param seam 83.0
+  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"TooLarge","node":11,"outcome":"TooLarge","rank":0,"volume":null}
   expect known
@@ -299,6 +319,7 @@ point ring_seam_84
   param r 2.0
   param rc 10.0
   param seam 84.0
+  param tool cylinder
   param wall ring
   pin {"area":1856.4378174011977,"edges":39,"faces":18,"outcome":"valid","rank":4,"vertices":26,"volume":4233.945702491247}
   expect known
@@ -314,6 +335,7 @@ point ring_seam_84_nurbs
   param r 2.0
   param rc 10.0
   param seam 84.0
+  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"TooLarge","node":11,"outcome":"TooLarge","rank":0,"volume":null}
   expect known
@@ -331,6 +353,7 @@ point ring_seam_85
   param r 2.0
   param rc 10.0
   param seam 85.0
+  param tool cylinder
   param wall ring
   pin {"area":1856.437817401203,"edges":39,"faces":18,"outcome":"valid","rank":4,"vertices":26,"volume":4233.945702491247}
   expect known
@@ -346,6 +369,7 @@ point ring_seam_85_nurbs
   param r 2.0
   param rc 10.0
   param seam 85.0
+  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"TooLarge","node":11,"outcome":"TooLarge","rank":0,"volume":null}
   expect known
@@ -363,6 +387,7 @@ point ring_seam_86
   param r 2.0
   param rc 10.0
   param seam 86.0
+  param tool cylinder
   param wall ring
   pin {"area":1856.4378174012027,"edges":39,"faces":18,"outcome":"valid","rank":4,"vertices":26,"volume":4233.945702491247}
   expect known
@@ -378,6 +403,7 @@ point ring_seam_86_nurbs
   param r 2.0
   param rc 10.0
   param seam 86.0
+  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"TooLarge","node":11,"outcome":"TooLarge","rank":0,"volume":null}
   expect known
@@ -395,6 +421,7 @@ point ring_seam_87
   param r 2.0
   param rc 10.0
   param seam 87.0
+  param tool cylinder
   param wall ring
   pin {"area":1856.437817401198,"edges":39,"faces":18,"outcome":"valid","rank":4,"vertices":26,"volume":4233.945702491246}
   expect known
@@ -410,6 +437,7 @@ point ring_seam_87_nurbs
   param r 2.0
   param rc 10.0
   param seam 87.0
+  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"TooLarge","node":11,"outcome":"TooLarge","rank":0,"volume":null}
   expect known
@@ -427,6 +455,7 @@ point ring_seam_88
   param r 2.0
   param rc 10.0
   param seam 88.0
+  param tool cylinder
   param wall ring
   pin {"area":1856.4378174012086,"edges":39,"faces":18,"outcome":"valid","rank":4,"vertices":26,"volume":4233.945702491247}
   expect known
@@ -442,6 +471,7 @@ point ring_seam_88_nurbs
   param r 2.0
   param rc 10.0
   param seam 88.0
+  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"TooLarge","node":11,"outcome":"TooLarge","rank":0,"volume":null}
   expect known
@@ -459,6 +489,7 @@ point ring_seam_91
   param r 2.0
   param rc 10.0
   param seam 91.0
+  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":11,"outcome":"BlendFailed","rank":0,"volume":null}
   expect known
@@ -474,6 +505,7 @@ point ring_seam_91_nurbs
   param r 2.0
   param rc 10.0
   param seam 91.0
+  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":11,"outcome":"BlendFailed","rank":0,"volume":null}
   expect known
@@ -489,6 +521,7 @@ point ring_seam_93
   param r 2.0
   param rc 10.0
   param seam 93.0
+  param tool cylinder
   param wall ring
   pin {"area":1856.4378583021355,"edges":39,"faces":18,"outcome":"valid","rank":4,"vertices":26,"volume":4233.945702491246}
   expect known
@@ -504,6 +537,7 @@ point ring_seam_93_nurbs
   param r 2.0
   param rc 10.0
   param seam 93.0
+  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":11,"outcome":"BlendFailed","rank":0,"volume":null}
   expect known
@@ -521,6 +555,7 @@ point ring_seam_95
   param r 2.0
   param rc 10.0
   param seam 95.0
+  param tool cylinder
   param wall ring
   pin {"area":1856.4378497857408,"edges":39,"faces":18,"outcome":"valid","rank":4,"vertices":26,"volume":4233.945702491246}
   expect known
@@ -536,6 +571,7 @@ point ring_seam_95_nurbs
   param r 2.0
   param rc 10.0
   param seam 95.0
+  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"Status","node":11,"outcome":"Status","rank":0,"volume":null}
   expect known
@@ -553,6 +589,7 @@ point ring_seam_98
   param r 2.0
   param rc 10.0
   param seam 98.0
+  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":11,"outcome":"BlendFailed","rank":0,"volume":null}
   expect known
@@ -568,6 +605,7 @@ point ring_seam_98_nurbs
   param r 2.0
   param rc 10.0
   param seam 98.0
+  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":11,"outcome":"BlendFailed","rank":0,"volume":null}
   expect known
@@ -583,6 +621,7 @@ point ring_seam_100
   param r 2.0
   param rc 10.0
   param seam 100.0
+  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"Status","node":11,"outcome":"Status","rank":0,"volume":null}
   expect known
@@ -598,6 +637,7 @@ point ring_seam_100_nurbs
   param r 2.0
   param rc 10.0
   param seam 100.0
+  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"Status","node":11,"outcome":"Status","rank":0,"volume":null}
   expect known
@@ -613,6 +653,7 @@ point ring_seam_101
   param r 2.0
   param rc 10.0
   param seam 101.0
+  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"Status","node":11,"outcome":"Status","rank":0,"volume":null}
   expect known
@@ -628,6 +669,7 @@ point ring_seam_101_nurbs
   param r 2.0
   param rc 10.0
   param seam 101.0
+  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"Status","node":11,"outcome":"Status","rank":0,"volume":null}
   expect known
@@ -642,6 +684,7 @@ point ring_seam_180
   param r 2.0
   param rc 10.0
   param seam 180.0
+  param tool cylinder
   param wall ring
   pin {"area":1856.4378703049993,"edges":39,"faces":18,"outcome":"valid","rank":4,"vertices":26,"volume":4233.945702491249}
   expect match
@@ -655,6 +698,7 @@ point ring_seam_180_nurbs
   param r 2.0
   param rc 10.0
   param seam 180.0
+  param tool cylinder
   param wall ring
   pin {"area":1856.4375917065124,"edges":39,"faces":18,"outcome":"valid","rank":4,"vertices":26,"volume":4233.945702491247}
   expect match
@@ -668,6 +712,7 @@ point ring_seam_265
   param r 2.0
   param rc 10.0
   param seam 265.0
+  param tool cylinder
   param wall ring
   pin {"area":1856.4378869257964,"edges":39,"faces":18,"outcome":"valid","rank":4,"vertices":26,"volume":4233.945702491246}
   expect match
@@ -682,6 +727,7 @@ point ring_seam_265_nurbs
   param r 2.0
   param rc 10.0
   param seam 265.0
+  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"Status","node":11,"outcome":"Status","rank":0,"volume":null}
   expect match
@@ -699,6 +745,7 @@ point ring_seam_272
   param r 2.0
   param rc 10.0
   param seam 272.0
+  param tool cylinder
   param wall ring
   pin {"area":1856.4377940140298,"edges":39,"faces":18,"outcome":"valid","rank":4,"vertices":26,"volume":4233.945702491246}
   expect known
@@ -714,6 +761,7 @@ point ring_seam_272_nurbs
   param r 2.0
   param rc 10.0
   param seam 272.0
+  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"TooLarge","node":11,"outcome":"TooLarge","rank":0,"volume":null}
   expect known
@@ -731,6 +779,7 @@ point ring_seam_274
   param r 2.0
   param rc 10.0
   param seam 274.0
+  param tool cylinder
   param wall ring
   pin {"area":1856.4377939871501,"edges":39,"faces":18,"outcome":"valid","rank":4,"vertices":26,"volume":4233.945702491247}
   expect known
@@ -746,6 +795,7 @@ point ring_seam_274_nurbs
   param r 2.0
   param rc 10.0
   param seam 274.0
+  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"TooLarge","node":11,"outcome":"TooLarge","rank":0,"volume":null}
   expect known
@@ -763,6 +813,7 @@ point ring_seam_276
   param r 2.0
   param rc 10.0
   param seam 276.0
+  param tool cylinder
   param wall ring
   pin {"area":1856.4377940036418,"edges":39,"faces":18,"outcome":"valid","rank":4,"vertices":26,"volume":4233.945702491245}
   expect known
@@ -778,6 +829,7 @@ point ring_seam_276_nurbs
   param r 2.0
   param rc 10.0
   param seam 276.0
+  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"TooLarge","node":11,"outcome":"TooLarge","rank":0,"volume":null}
   expect known
@@ -795,6 +847,7 @@ point ring_seam_277
   param r 2.0
   param rc 10.0
   param seam 277.0
+  param tool cylinder
   param wall ring
   pin {"area":1856.4377940003665,"edges":39,"faces":18,"outcome":"valid","rank":4,"vertices":26,"volume":4233.945702491244}
   expect known
@@ -810,6 +863,7 @@ point ring_seam_277_nurbs
   param r 2.0
   param rc 10.0
   param seam 277.0
+  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"TooLarge","node":11,"outcome":"TooLarge","rank":0,"volume":null}
   expect known
@@ -827,6 +881,7 @@ point ring_seam_90_5_r1_45
   param r 1.45
   param rc 10.0
   param seam 90.5
+  param tool cylinder
   param wall ring
   pin {"area":1877.8849443957697,"edges":39,"faces":18,"outcome":"valid","rank":4,"vertices":26,"volume":4268.404742393502}
   expect known
@@ -842,6 +897,7 @@ point ring_seam_90_5_r1_45_nurbs
   param r 1.45
   param rc 10.0
   param seam 90.5
+  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":11,"outcome":"BlendFailed","rank":0,"volume":null}
   expect known
@@ -860,6 +916,7 @@ point ring_seam_90_5_r1_5
   param r 1.5
   param rc 10.0
   param seam 90.5
+  param tool cylinder
   param wall ring
   pin {"area":1875.9325070375621,"edges":39,"faces":18,"outcome":"valid","rank":4,"vertices":26,"volume":4265.697746756311}
   expect known
@@ -875,6 +932,7 @@ point ring_seam_90_5_r1_5_nurbs
   param r 1.5
   param rc 10.0
   param seam 90.5
+  param tool cylinder
   param wall ring
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":11,"outcome":"BlendFailed","rank":0,"volume":null}
   expect known
@@ -882,3 +940,67 @@ point ring_seam_90_5_r1_5_nurbs
   twin scx PF7144 verdict right=undecided
   twin pin seam-in-band-of-chain-status verdict right=analytic
   equivalence required the analytic and NURBS posts are one point set, and the seam is no feature: the rounded body is the same solid
+
+point slot_mouth
+  note The slot's whole mouth rounded 1, the seam clear of it. Derived 5915.471934 with the ball rolled round the back's two upright edges (scx), 5915.430786 with them mitred (the pin).
+  mode sample
+  param blend round
+  param nurbs off
+  param off 10.0
+  param r 1.0
+  param rc 10.0
+  param seam 45.0
+  param tool slot
+  param wall plain
+  pin {"area":1973.6174224564963,"edges":32,"faces":13,"outcome":"valid","rank":4,"vertices":21,"volume":5915.430786018323}
+  expect match
+
+point slot_mouth_nurbs
+  note NURBS twin of slot_mouth: derived 5915.471934 (the ball rolled round the back's uprights, as the analytic body); scx gives 5916.083081, 0.611 over, and states an error of 0.26 (PF7233); the pin's 5915.430786 is the same mouth mitred.
+  row PF7233
+  mode sample
+  param blend round
+  param nurbs on
+  param off 10.0
+  param r 1.0
+  param rc 10.0
+  param seam 45.0
+  param tool slot
+  param wall plain
+  pin {"area":1973.6170286812596,"edges":32,"faces":13,"outcome":"valid","rank":4,"vertices":21,"volume":5915.430786018323}
+  expect known
+  scx {"area":1973.5641445233496,"edges":61,"faces":23,"outcome":"warned","rank":3,"vertices":40,"volume":5916.0830809054605}
+  twin scx PF7233 patches,shape right=analytic
+  equivalence required the images are the same faces, so the round is one solid: nurbs off is at the volume derived by integration, nurbs on is 0.611 mm3 over it and parts from it round the back's two uprights
+
+point slot_mouth_seam_on_floor
+  note slot_mouth with the seam ending on the slot's floor arc: the same solid.
+  mode sample
+  param blend round
+  param nurbs off
+  param off 10.0
+  param r 1.0
+  param rc 10.0
+  param seam 0.0
+  param tool slot
+  param wall plain
+  pin {"area":1973.6174223722016,"edges":34,"faces":14,"outcome":"valid","rank":4,"vertices":22,"volume":5915.430786018324}
+  expect match
+
+point slot_mouth_seam_on_floor_nurbs
+  note NURBS twin of slot_mouth_seam_on_floor: derived 5915.471934 (the ball rolled round the back's uprights, as the analytic body); scx gives 5916.083081, 0.611 over, and states an error of 0.26 (PF7233); the pin's 5915.430786 is the same mouth mitred.
+  row PF7233
+  mode sample
+  param blend round
+  param nurbs on
+  param off 10.0
+  param r 1.0
+  param rc 10.0
+  param seam 0.0
+  param tool slot
+  param wall plain
+  pin {"area":1973.6170571875439,"edges":34,"faces":14,"outcome":"valid","rank":4,"vertices":22,"volume":5915.4307860183235}
+  expect known
+  scx {"area":1973.5641445224596,"edges":63,"faces":24,"outcome":"warned","rank":3,"vertices":41,"volume":5916.083080905461}
+  twin scx PF7233 patches,shape right=analytic
+  equivalence required the images are the same faces, so the round is one solid: nurbs off is at the volume derived by integration, nurbs on is 0.611 mm3 over it and parts from it round the back's two uprights

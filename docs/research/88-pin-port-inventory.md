@@ -148459,3 +148459,19 @@ right bodies. On #33403 scx differs from the pin: it builds on an operand whose 
   | cones as NURBS | 114 / 111 / 121 | 3.6 / 38.3 / 33.7 | not run |
 - slow-downs: two stored cones a gap apart cost 3.1 times the rounds, which read them 1.7e-3 and 2.9e-5 too far.
 - sampled: `joint` in the SeededNearest arm, prove+sample. A low place no seed or span's middle leads to is missed. retries: none.
+
+
+## PF6101 and PF7089 as built (2026-12-22): a circular side rail stops past its end
+
+- Cases: the junction loop of a box on a ball chamfered (`sphere_box` `chamfer_junction`), and a slot's whole mouth in a post rounded
+  (`post_cross_cut_seam` `slot_mouth`). Both were refused `blend_corner_solve`, two side rails apart (`CornerError::Apart`).
+- Why: at these corners the third edge bends the other way from the two blended ones (a box's convex upright between concave chamfers, a
+  slot's concave wall foot between convex rounds). The shallower blend's side rail then meets the deeper blend past its own end. The
+  search ran on past the end for lines and for a torus, not for a circle on a cone or on a cylinder.
+- Now: `turn::rail_stops` searches a circle over a whole turn (`turn::whole_turn`) and takes the meeting nearest the vertex, as the pin's
+  `rail_crossing_nearest` over the rail's `natural_interval`. A circle on a cylinder is no longer read at 64 steps: every meeting is
+  isolated, so its end owes `Owed::RailEnd` only where the face's box holds several.
+- Truth, by integration: the chamfer 4276.811306892513 (10 faces; the pin 4276.816053852, 13 faces, its chord law); the mouth
+  5915.471933920325 with the ball rolled round the back's uprights (scx's default) and 5915.430786018301 mitred (the pin's).
+- Tests: scx-blend `sphere_box_foot_chamfer`.
+- sampled: none new. retries: none. slow-downs: none known.
