@@ -147961,3 +147961,12 @@ alone, and a round end meets the notch's walls tangent.
   `Measure::AtMiddle` only: designs saved with it replay as they were. Its refusals (`CornerSecondPick`, `CornerShallow`, `CornerStill`, `CornerUnmet`, `WallsDisagree`)
   now come from there alone at a crease.
 - Not in this row: `SeveralUneven` and `UnevenInSheet` stay refused.
+## PF6780 slice 1 as built (12-23, area-emboss-wide-13): no gap searched for a face that is plainly no crevice
+
+`scx_boolean::build::lens::crevice` bounds a face's spread off its neighbour's cylinder by the lesser of a closed form and of the boundary's gaps plus the turn of the two axes over the face's height. The closed form is now
+read first. Where it and the turn alone are both at the bar or past it, no gap can bring the spread under, so none is searched; the answer is the one the search gave. A raised letter's cap beside the cylinder its side stands on
+is such a face, the axes square.
+
+Cost, the emboss alone, 1e9 instructions, release, `Proofs::Sample`, raised, before and after: disc of radius 10 on a rod of 30, wall in 2 faces, 1.074 / 0.821; wall in 256 faces, 4.221 / 3.489. Sunk, over a hole, and under Prove
+nothing moves. Measured with PF6779 under it.
+sampled: none new. retries: none. slow-downs: none. No new test: no result changes, and the crevice tests hold the answers.

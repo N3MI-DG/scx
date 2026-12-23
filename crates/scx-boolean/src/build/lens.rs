@@ -1360,7 +1360,7 @@ fn other(m: &Imprint, e: EdgeId, f: FaceId) -> Option<FaceId> {
 /// the face's height times the difference of the axes' directions. A vertex of an edge
 /// `across` does not bound farther from its surface than the bar plus its own reach shows
 /// first, in closed form, that no point near it is within the bar: no crevice, and no gap
-/// is searched.
+/// is searched. Nor is one where the axes' turn over the face's height is past the bar.
 fn crevice(
     m: &Imprint,
     f: FaceId,
@@ -1491,6 +1491,27 @@ fn crevice(
     let b = if a.dot(b) < 0.0 { -b } else { b };
     let tilt = (a - b).length() + 4.0 * f64::EPSILON;
     let height = vs.hi - vs.lo;
+    // The spread in closed form, whatever the boundary's bounds (a drill's mouth closed onto
+    // `across` within the resolution bounds its use by its gap from the face's surface,
+    // PF2894): every point of the face lies on its own cylinder, within the radii's
+    // difference, the distance of its axis's point at its height from the axis of `across`,
+    // and its radius times the axes' angle squared of that surface. The distance between
+    // two lines is convex along either, so its largest over the face's height is at an end.
+    let axis_off = |v: f64| {
+        let w = own.frame().origin() + a * v - o;
+        let scale = (w.length() + 1.0) * gamma(8);
+        (w - z * w.dot(z)).length() + scale
+    };
+    let r_own = own.radius().mm();
+    let closed =
+        ((r_own - r_across).abs() + axis_off(vs.lo).max(axis_off(vs.hi)) + r_own * tilt * tilt)
+            * (1.0 + gamma(8));
+    // perf: the spread below is the lesser of this and of the boundary's gaps plus the ruling's
+    // turn. Where the turn alone reaches the bar too (a letter's cap beside its side, the axes
+    // square), no gap can bring it under, and none is searched.
+    if closed >= summed && height * tilt >= summed {
+        return None;
+    }
     let acc = |r: Option<&Recorded>| r.map_or(0.0, |r| r.acc.length().mm());
     // Each boundary point's distance from the surface of `across`, at most.
     let mut worst = 0.0_f64;
@@ -1544,21 +1565,6 @@ fn crevice(
         };
         worst = worst.max(gap + acc(u.bound.as_deref()));
     }
-    // The same in closed form, whatever the boundary's bounds (a drill's mouth closed onto
-    // `across` within the resolution bounds its use by its gap from the face's surface,
-    // PF2894): every point of the face lies on its own cylinder, within the radii's
-    // difference, the distance of its axis's point at its height from the axis of `across`,
-    // and its radius times the axes' angle squared of that surface. The distance between
-    // two lines is convex along either, so its largest over the face's height is at an end.
-    let axis_off = |v: f64| {
-        let w = own.frame().origin() + a * v - o;
-        let scale = (w.length() + 1.0) * gamma(8);
-        (w - z * w.dot(z)).length() + scale
-    };
-    let r_own = own.radius().mm();
-    let closed =
-        ((r_own - r_across).abs() + axis_off(vs.lo).max(axis_off(vs.hi)) + r_own * tilt * tilt)
-            * (1.0 + gamma(8));
     let spread = ((worst + height * tilt) * (1.0 + gamma(8))).min(closed);
     if spread.is_nan() || spread >= summed {
         return None;
