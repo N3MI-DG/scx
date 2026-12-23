@@ -467,7 +467,7 @@ pub(crate) struct Way {
 /// error of the direction there turns into length: steps judged by their rates alone read 6%
 /// more length than an exact ball's net has. Judged so, the length read is within some ten
 /// tolerances of it however far the sides are out.
-const WAY_SLACK: f64 = 1e3;
+pub(crate) const WAY_SLACK: f64 = 1e3;
 
 /// [`Way`] of the geodesic of length `length` leaving `from` along `direction`.
 ///
@@ -577,6 +577,46 @@ pub(crate) fn geodesic_way(
             None => step = (0.5 * by).max(least),
         }
     }
+}
+
+/// [`geodesic_way`] settled as the offsets' own geodesics are ([`Shoot::reach`]): its length and
+/// its end to a tenth of the tolerance.
+///
+/// # Errors
+///
+/// As [`geodesic_from`]'s, but for those of its fit.
+// perf: 48 steps at the least, against the one or two of a way on a net that hardly bends.
+#[allow(clippy::too_many_arguments)] // geodesic_from's inputs
+pub(crate) fn settled_way(
+    surface: &Surface,
+    domain: &Extent2d,
+    from: Point3,
+    direction: Vec3,
+    length: Length,
+    tolerance: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Way, GeodesicOffsetError> {
+    let (length, tolerance) = checked(length, tolerance)?;
+    let mut shoot = Shoot::new(
+        surface,
+        domain,
+        None,
+        length,
+        Side::Left,
+        tolerance,
+        budget,
+        stop,
+    );
+    let (start, _, _) = shoot.leaving_point(from, direction)?;
+    let (_, (end, rate, stopped)) = shoot.settled(start, length)?;
+    Ok(Way {
+        start: Point2::new(start[0], start[1]),
+        end,
+        rate,
+        ran: stopped.unwrap_or(length),
+        leaves: stopped.is_some(),
+    })
 }
 
 /// The most times [`geodesic_from`] runs a geodesic that stopped at a side short of half its
@@ -839,10 +879,9 @@ impl Shoot<'_> {
         self.curve.is_none()
     }
 
-    /// The point the geodesic from state `start` (at `first`) reaches `s` along, settled (the
-    /// step count doubled from [`FIRST_STEPS`] until two successive ends, and the lengths run
-    /// where they stopped at a side, lie within the settling), and the length it ran where it
-    /// stopped at a side of the box (the pin's `geodesic_from`'s `at`).
+    /// The point the geodesic from state `start` (at `first`) reaches `s` along, settled
+    /// ([`Shoot::settled`]), and the length it ran where it stopped at a side of the box (the
+    /// pin's `geodesic_from`'s `at`).
     fn reach(
         &mut self,
         start: [f64; 4],
@@ -852,12 +891,21 @@ impl Shoot<'_> {
         if s <= 0.0 {
             return Ok((first, None));
         }
+        let (p, (_, _, stopped)) = self.settled(start, s)?;
+        Ok((p, stopped))
+    }
+
+    /// The end of the geodesic from state `start`, `s` long, with its point: the step count
+    /// doubled from [`FIRST_STEPS`] until two successive ends, and the lengths run where they
+    /// stopped at a side, lie within the settling.
+    fn settled(&mut self, start: [f64; 4], s: f64) -> Result<(Point3, Ran), GeodesicOffsetError> {
         let mut steps = FIRST_STEPS;
         let (end, _, stopped) = self.integrate_over(start, steps, s)?;
         let mut last = (self.derivs(end, (0.0, 0.0))?.p, stopped);
         while steps < MAX_STEPS {
             steps *= 2;
             let (end, (a, b), stopped) = self.integrate_over(start, steps, s)?;
+            let ran = (end, (a, b), stopped);
             let next = (self.derivs(end, (-a, -b))?.p, stopped);
             let same_stop = match (next.1, last.1) {
                 (None, None) => true,
@@ -865,7 +913,7 @@ impl Shoot<'_> {
                 _ => false,
             };
             if next.0.distance(last.0) <= self.settle && same_stop {
-                return Ok(next);
+                return Ok((next.0, ran));
             }
             last = next;
         }

@@ -1326,17 +1326,6 @@ pub enum WarningKind {
         /// The corner's number along the path.
         corner: usize,
     },
-    /// The entity, an edge a sheet was extended past, lies the distance `asked` from where it
-    /// was only at the middle of the side: elsewhere along it the distance differs, by as much
-    /// as the surface's rows across the side do. The edge moved the distance all along could
-    /// not be built, for `why`, so the surface was grown past the side by one step (the pin's
-    /// `ExtendNote::MiddleOnly`, solidcore#33017; row `PF6493`).
-    DistanceAtMiddle {
-        /// The distance asked.
-        asked: Mm,
-        /// Why it is not met all along the edge.
-        why: NotAllAlong,
-    },
     /// The entity, a planar face asked drafted at a zero angle, already leaned off the pull
     /// by `tilt` (a draft angle: positive where its outward normal leans toward the pull). A
     /// zero draft sets it parallel to the pull about its trace on the neutral plane, so the
@@ -1347,28 +1336,6 @@ pub enum WarningKind {
         /// The face's draft before, from the pull.
         tilt: Rad,
     },
-}
-
-/// Why an extended edge is not the distance asked all along
-/// ([`WarningKind::DistanceAtMiddle`]): what stopped the edge's offset across the surface.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[non_exhaustive]
-pub enum NotAllAlong {
-    /// The offset folds over itself: the distance is past the edge's radius of curvature on
-    /// the surface.
-    Folds,
-    /// The surface cannot be continued under the offset, or the offset runs past its
-    /// continuation.
-    PastSurface,
-    /// The offset does not meet the edges beside it, or the grown outline would cross itself.
-    Outline,
-    /// The face would run the whole way round its surface and lap itself.
-    Laps,
-    /// The offset was not found within a tenth of the tolerance, or it was proved off the
-    /// surface.
-    NotExact,
-    /// This build does not take the face, or an edge or corner of it, that way.
-    NotBuilt,
 }
 
 /// Why a pick is not honoured ([`WarningKind::PickNotHonoured`]).
@@ -1824,8 +1791,8 @@ pub fn decided_warnings(body: &Brep) -> Vec<Warning> {
 }
 
 /// The record `r` with `sampled` joined to its basis ([`Basis::join`]) and its accuracy kept
-/// (none is zero, the same reach): the record of an entity a ported pin method built or a retry
-/// decided.
+/// (none is zero, which beside a debt states none, [`Recorded::stated`]): the record of an entity
+/// a ported pin method built or a retry decided.
 #[must_use]
 pub fn owing(sampled: Basis, r: Option<&Recorded>) -> Arc<Recorded> {
     Arc::new(match r {

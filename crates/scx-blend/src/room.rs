@@ -853,7 +853,7 @@ fn far_crossings(
 }
 
 /// The crossing test's refusal as the room check's.
-fn lift(e: CheckError) -> InsertError {
+pub(crate) fn lift(e: CheckError) -> InsertError {
     match e {
         CheckError::Exhausted { limit } => InsertError::Exhausted(Exhausted { limit }),
         _ => InsertError::Stopped,

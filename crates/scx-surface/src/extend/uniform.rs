@@ -7,7 +7,14 @@
 //! middle is the distance. The new edge is that distance from the old one all along, across the
 //! surface, exactly when the rows across the side are one row moved and are the surface's
 //! shortest paths from the side, square to it. Where they are not, the caller grows its trim by
-//! the side's geodesic offset instead: this only picks the shorter way to the same answer.
+//! the side's geodesic offset instead: this only picks the shorter way to the same answer; on a
+//! sheet of several faces, which grows no such way yet, it refuses.
+//!
+//! "Is that distance" is to [`super::ACROSS_STOP`] of it, what the distance is itself solved to. A
+//! net is first asked whether it is even exactly. One that is so but for the rounding of its
+//! numbers (a lofted arch turned in space) is grown, and what its unevenness comes to in the
+//! distance is bounded over the piece it grew by ([`uneven_by`]): never a number of roundings of
+//! its coordinates, which says nothing of the distance asked or of how an error grows past the side.
 //!
 //! Against the pin: a sphere, torus or cone is itself under every continuation here, so its
 //! generators are uniform in all of them (the pin's Natural only, its mirrors being of
@@ -17,10 +24,13 @@
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::piece_bounds::enclosed_piece;
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
-use scx_nurbs_surface::{Boundary, NurbsSurface, ParamAxis, SideRows, square_to};
+use scx_nurbs_surface::{
+    Boundary, NurbsSurface, ParamAxis, SideRows, rows_moved_within, square_to, uneven_by,
+};
 
 use super::{ContinueAs, form_box, run_on};
 use crate::procedural::{Definition, Revolution};
@@ -33,7 +43,7 @@ use crate::{Result, Surface};
 ///   sides), not round its axis, whose parallels differ in radius;
 /// - a B-spline: where the rows across the side are translates of one another, square to the
 ///   direction they are moved in, proved exactly on the net
-///   ([`SideRows::is_square_translates`]);
+///   ([`SideRows::is_square_translates`]), or bounded over the piece it is grown by (module docs);
 /// - an extrusion: every side where its generator's own net is square to the extrusion, proved
 ///   exactly, or where its exact form is uniform as a B-spline;
 /// - a revolution: along its generator, Natural, where the stretch it is run on by keeps to a
@@ -47,7 +57,8 @@ use crate::{Result, Surface};
 ///
 /// # Errors
 ///
-/// Those of a revolution's or extrusion's exact form.
+/// Those of a revolution's or extrusion's exact form; those of [`super::extend_by_distance`] for a
+/// net even but for its rounding, whose growth past the side they stop whichever way it is made.
 pub fn distance_is_uniform(
     surface: &Surface,
     dom: Extent2d,
@@ -55,30 +66,87 @@ pub fn distance_is_uniform(
     distance: f64,
     how: ContinueAs,
 ) -> Result<bool> {
+    uniform(surface, dom, side, distance, how, true)
+}
+
+/// [`distance_is_uniform`]; `near`: a net even but for its rounding is taken where its growth by
+/// `distance` bears it. Not under an offset, whose base is run on by another distance.
+fn uniform(
+    surface: &Surface,
+    dom: Extent2d,
+    side: Boundary,
+    distance: f64,
+    how: ContinueAs,
+    near: bool,
+) -> Result<bool> {
     let along_generator = matches!(side, Boundary::VMin | Boundary::VMax);
-    let rows = |n: &NurbsSurface<3>| SideRows::of(n, side).is_ok_and(|r| r.is_square_translates());
+    let rows = |n: &NurbsSurface<3>| -> Result<bool> {
+        if SideRows::of(n, side).is_ok_and(|r| r.is_square_translates()) {
+            return Ok(true);
+        }
+        Ok(near && grows_evenly(surface, n, dom, side, distance, how)?)
+    };
     Ok(match surface {
         Surface::Plane(_) | Surface::Cylinder(_) => true,
         Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_) => along_generator,
-        Surface::Nurbs(n) => rows(n),
+        Surface::Nurbs(n) => rows(n)?,
         Surface::Procedural(p) => match p.definition() {
             Definition::Extrusion(e) => {
                 e.generator_nurbs()
                     .is_some_and(|c| square_to(c.points(), e.along().to_array()))
-                    || rows(&p.to_nurbs(&form_box(p.domain(), dom))?)
+                    || rows(&p.to_nurbs(&form_box(p.domain(), dom))?)?
             }
             Definition::Revolution(r) => {
                 (along_generator
                     && how == ContinueAs::Natural
                     && on_meridian(r, dom, side, distance))
-                    || rows(&p.to_nurbs(&form_box(p.domain(), dom))?)
+                    || rows(&p.to_nurbs(&form_box(p.domain(), dom))?)?
             }
             // Rows moved along a line or turned round an axis, square to it, stay so moved a
             // distance along the normal, which lies in their own planes.
-            Definition::Offset(o) => distance_is_uniform(o.base(), dom, side, distance, how)?,
+            Definition::Offset(o) => uniform(o.base(), dom, side, distance, how, false)?,
             _ => false,
         },
     })
+}
+
+/// Whether `surface`, whose net is `net`, not even exactly, grown past `side` of `dom` by
+/// `distance` at the middle, is so by `distance` all along the side to [`super::ACROSS_STOP`] of
+/// it: the bound over the piece grown ([`uneven_by`]).
+fn grows_evenly(
+    surface: &Surface,
+    net: &NurbsSurface<3>,
+    dom: Extent2d,
+    side: Boundary,
+    distance: f64,
+    how: ContinueAs,
+) -> Result<bool> {
+    let across = match side.along() {
+        ParamAxis::U => ParamAxis::V,
+        ParamAxis::V => ParamAxis::U,
+    };
+    let slack = super::ACROSS_STOP * distance;
+    if !rows_moved_within(net, across, slack) {
+        return Ok(false);
+    }
+    // perf: the surface is grown here and again by the caller; only for a net that is even but
+    // for errors under the slack.
+    let grown = super::extend_by_distance(surface, dom, side, distance, how)?;
+    let (d, to) = (dom, grown.to);
+    let piece = match side {
+        Boundary::UMin => Extent2d::from_corners(to.min(), Point2::new(d.x_min(), d.y_max())),
+        Boundary::UMax => Extent2d::from_corners(Point2::new(d.x_max(), d.y_min()), to.max()),
+        Boundary::VMin => Extent2d::from_corners(to.min(), Point2::new(d.x_max(), d.y_min())),
+        Boundary::VMax => Extent2d::from_corners(Point2::new(d.x_min(), d.y_max()), to.max()),
+    };
+    let Surface::Nurbs(whole) = &grown.extended.surface else {
+        return Ok(false);
+    };
+    // a piece that cannot be cut out is not bounded; the distance is met to 1e-6 of it at the worst
+    let strip = piece.and_then(|b| whole.restrict(&b).ok());
+    Ok(strip
+        .and_then(|s| uneven_by(&s, across, (1.0 - 1e-6) * distance))
+        .is_some_and(|by| by <= slack))
 }
 
 /// The most equal parts a span of the stretch is read in ([`on_meridian`]).

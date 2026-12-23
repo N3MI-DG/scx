@@ -21,7 +21,7 @@ use scx_nurbs_surface::closure::{Tol, closes};
 use scx_nurbs_surface::{Boundary, ParamAxis};
 
 use super::sides::{form_of, side_on};
-use crate::geodesic_offset::{Way, geodesic_way};
+use crate::geodesic_offset::{WAY_SLACK, Way, geodesic_way, settled_way};
 use crate::procedural::Definition;
 use crate::{GeodesicOffsetError, Surface, SurfaceError};
 
@@ -133,6 +133,9 @@ fn hold_in(
     let mut to = from;
     let mut on = extend_as_itself(surface, to, budget, stop)?;
     let mut before: Vec<f64> = vec![f64::NEG_INFINITY; rays.len()];
+    // the geodesics settled from now on: they ended nearer a side than their own error when the
+    // search was about to answer by them
+    let mut close: Vec<bool> = vec![false; rays.len()];
     // the share of a move asked: halved each time the net refuses one
     let mut share = 1.0;
     let mut roomed = false;
@@ -143,11 +146,18 @@ fn hold_in(
         // whether the last move took any of them on
         let mut least: Option<(f64, usize, f64)> = None;
         let mut gains = false;
-        for (i, (ray, was)) in rays.iter().zip(&mut before).enumerate() {
-            let way = geodesic_way(
-                &on, &to, ray.from, ray.along, ray.length, tolerance, budget, stop,
-            )?;
+        let mut unsure: Vec<usize> = Vec::new();
+        for (i, ((ray, was), close)) in rays.iter().zip(&mut before).zip(&close).enumerate() {
             let length = ray.length.mm();
+            let mut shoot = |shot: Shot| {
+                shot(
+                    &on, &to, ray.from, ray.along, ray.length, tolerance, budget, stop,
+                )
+            };
+            let way = shoot(if *close { settled_way } else { geodesic_way })?;
+            if !*close && margin(to, &way, length, left) <= WAY_SLACK * tolerance.mm() {
+                unsure.push(i);
+            }
             let ask = wanted(&on, to, &way, length);
             let mut held = true;
             for (side, (gone, spare)) in ask.into_iter().enumerate() {
@@ -170,6 +180,18 @@ fn hold_in(
             }
             *was = way.ran;
         }
+        let lacking = lacks.iter().any(|&l| l > 0.0);
+        let runs_out = !gains && least.is_some();
+        let holds = !lacking && (roomed || room.iter().all(|&r| r == 0.0));
+        if (runs_out || holds) && !unsure.is_empty() {
+            for i in unsure {
+                if let (Some(c), Some(was)) = (close.get_mut(i), before.get_mut(i)) {
+                    // read another way from here on: what it gains is counted anew
+                    (*c, *was) = (true, f64::NEG_INFINITY);
+                }
+            }
+            continue;
+        }
         // Named only once none is taken on: one still gaining may yet pass the others.
         if !gains && let Some((_, ray, ran)) = least {
             return Err(HoldError::Ends {
@@ -177,8 +199,7 @@ fn hold_in(
                 reach: Length::from_mm(ran),
             });
         }
-        let lacking = lacks.iter().any(|&l| l > 0.0);
-        if !lacking && (roomed || room.iter().all(|&r| r == 0.0)) {
+        if holds {
             return Ok(Held {
                 surface: on,
                 to,
@@ -255,6 +276,46 @@ pub fn extend_as_itself(
         return Ok(super::offset_over(o, base, base_to, budget, stop)?.0);
     }
     Ok(super::extend(surface, to)?.surface)
+}
+
+/// [`geodesic_way`] or [`settled_way`].
+type Shot = fn(
+    &Surface,
+    &Extent2d,
+    Point3,
+    Vec3,
+    Length,
+    Length,
+    &mut Budget,
+    &Stop,
+) -> Result<Way, GeodesicOffsetError>;
+
+/// How much of its length `way`, of a geodesic `length` long, has left at the side of `to` it
+/// leaves by; or, ending in the box, how much farther it would go to a side at its rate there. A
+/// side in `left` is not counted. Within the way's own error of nothing, whether it leaves is not
+/// known: it is settled then, as the offset that follows settles its own.
+fn margin(to: Extent2d, way: &Way, length: f64, left: [bool; 4]) -> f64 {
+    if way.leaves {
+        return length - way.ran;
+    }
+    let [low_u, high_u, low_v, high_v] = left;
+    let past = |x: f64, low: f64, high: f64, rate: f64, (no_low, no_high): (bool, bool)| {
+        if rate < 0.0 && !no_low {
+            (x - low) / -rate
+        } else if rate > 0.0 && !no_high {
+            (high - x) / rate
+        } else {
+            f64::INFINITY
+        }
+    };
+    let (at, (a, b)) = (way.end, way.rate);
+    past(at.x, to.x_min(), to.x_max(), a, (low_u, high_u)).min(past(
+        at.y,
+        to.y_min(),
+        to.y_max(),
+        b,
+        (low_v, high_v),
+    ))
 }
 
 /// How far past each side of `to` (u low, u high, v low, v high) `way`, of a geodesic `length`

@@ -250,6 +250,39 @@ impl Scene {
         })
     }
 
+    /// Which faces the picture leaves out, in words, `None` where it is whole (PF7205). A body
+    /// whose check passes looks broken where the mesher gave a face up, so this says that the
+    /// holes are the picture's: what the body is worth is the check's to say.
+    #[must_use]
+    pub fn undrawn(&self) -> Option<String> {
+        /// The most faces named; the panel lists every one, with why.
+        const NAMED: usize = 8;
+        let n = self.unmeshed.len();
+        if n == 0 {
+            return None;
+        }
+        let names: Vec<&str> = self
+            .unmeshed
+            .iter()
+            .take(NAMED)
+            .map(|u| u.split(" not meshed").next().unwrap_or(u))
+            .collect();
+        let more = if n > NAMED {
+            format!(" and {} more", n - NAMED)
+        } else {
+            String::new()
+        };
+        let (faces, holes) = if n == 1 {
+            ("face", "hole")
+        } else {
+            ("faces", "holes")
+        };
+        Some(format!(
+            "{n} {faces} could not be drawn: {}{more}. The {holes} in this picture may not be in the body.",
+            names.join(", ")
+        ))
+    }
+
     /// Marks the faces, edges and vertices of `entities` that `body` (the body this scene
     /// was made [`of`](Self::of)) has, as an error names them; how many of them are drawn: a
     /// face the mesh left out or an edge with no segment is marked but not counted. Shells
@@ -531,7 +564,33 @@ fn segment_nearest(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> (f64, f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{ray_triangle, segment_distance};
+    use super::{Scene, ray_triangle, segment_distance};
+
+    #[test]
+    fn faces_left_out_of_the_picture_are_said_and_named() {
+        // PF7205: a sound body drawn with holes read as a broken one.
+        let mut s = Scene::default();
+        assert_eq!(s.undrawn(), None);
+        s.unmeshed.push("f21 not meshed: why".to_string());
+        assert_eq!(
+            s.undrawn().unwrap(),
+            "1 face could not be drawn: f21. The hole in this picture may not be in the body."
+        );
+        s.unmeshed.push("cut: f27 not meshed: why".to_string());
+        assert_eq!(
+            s.undrawn().unwrap(),
+            "2 faces could not be drawn: f21, cut: f27. The holes in this picture may not be in \
+             the body."
+        );
+        s.unmeshed
+            .extend((0..9).map(|i| format!("pin face {i} not meshed: why")));
+        let long = s.undrawn().unwrap();
+        assert!(
+            long.starts_with("11 faces could not be drawn: f21, "),
+            "{long}"
+        );
+        assert!(long.contains("pin face 5 and 3 more. "), "{long}");
+    }
 
     #[test]
     fn a_ray_meets_a_triangle_inside_and_misses_outside() {

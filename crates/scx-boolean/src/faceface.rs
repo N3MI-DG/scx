@@ -6631,7 +6631,70 @@ fn rim_crossings(ix: &Index, found: &[Point], faces: [FaceId; 2]) -> Vec<general
             });
             let on_rim = other.iter().any(|o| matches!(o, On::Edge { .. }));
             if let (Some(uv), true) = (inside, on_rim) {
-                out.push(general::RimCrossing { side, uv });
+                out.push(general::RimCrossing::Through { side, uv });
+            }
+        }
+    }
+    out
+}
+
+/// The nodes of the face pair `faces` that the stated tangent contacts `stated` name (row
+/// PF6586): each of stage 3's merged points on a stated edge that bounds one of the two faces, a
+/// face tangent to a support along it, and on an edge that bounds the other face and that
+/// support. Where the other face is tangent to the support too (the intersector proves it on the
+/// two surfaces, [`general::RimCrossing::Node`]) the pair's section passes through the point.
+fn stated_nodes(
+    ops: Operands<'_>,
+    ix: &Index,
+    found: &[Point],
+    stated: &[crate::given::TangentPair],
+    faces: [FaceId; 2],
+) -> Vec<general::RimCrossing> {
+    let [fa, fb] = faces;
+    let mut out = Vec::new();
+    for &(_, _, side, fact) in stated {
+        let crate::Fact::TangentAlong {
+            edge,
+            own,
+            face: support,
+            ..
+        } = fact
+        else {
+            continue;
+        };
+        let (mine, other) = match side {
+            Side::A => (fa, fb),
+            Side::B => (fb, fa),
+        };
+        if own != mine || support == other {
+            continue;
+        }
+        let bounds = |e: EdgeId| {
+            ops.of(side.other()).edge(e).is_some_and(|e| {
+                let on = |f: FaceId| e.fins().any(|fin| fin.face == f);
+                on(other) && on(support)
+            })
+        };
+        for i in ix.through(fa, fb) {
+            let Some(p) = found.get(i) else {
+                continue;
+            };
+            let [on_a, on_b] = &p.on;
+            let (here, there) = match side {
+                Side::A => (on_a, on_b),
+                Side::B => (on_b, on_a),
+            };
+            if here
+                .iter()
+                .any(|o| matches!(*o, On::Edge { edge: e, .. } if e == edge))
+                && there
+                    .iter()
+                    .any(|o| matches!(*o, On::Edge { edge: e, .. } if bounds(e)))
+            {
+                let node = general::RimCrossing::Node { at: p.at };
+                if !out.contains(&node) {
+                    out.push(node);
+                }
             }
         }
     }
@@ -6833,6 +6896,25 @@ fn pairs<'o>(
                 }
                 _ => crate::tangent_along::Contact::TANGENT,
             };
+            // a cone's round (row PF6586): proved from its definition, not its net's rows
+            if let (Surface::Cone(cone), crate::Fact::TangentAlong { order: 1, .. }) = (plane, fact)
+            {
+                let met = read.map_or(crate::tangent_ball::Contact::NoProof, |read| {
+                    crate::tangent_ball::meets_along(cone, own, &read, reach)
+                });
+                match met {
+                    crate::tangent_ball::Contact::Proved => {}
+                    crate::tangent_ball::Contact::Estimated => {
+                        out.sampled.push(([fa, fb], Owed::TangentContact));
+                    }
+                    crate::tangent_ball::Contact::NoProof => {
+                        return Err(BooleanError::Unsupported(BooleanUnsupported::TangentFact {
+                            fact,
+                        }));
+                    }
+                }
+                continue;
+            }
             let met = read.map_or(crate::tangent_along::Tangent::NoProof, |read| {
                 crate::tangent_along::meets_along(plane, plane_uv, &read, reach, contact)
             });
@@ -7044,7 +7126,14 @@ fn pairs<'o>(
                     _ if sampled => Route::Sampled,
                     _ => Route::Proved,
                 };
-                let crossings = rim_crossings(&ix, &found.points, [fa, fb]);
+                let mut crossings = rim_crossings(&ix, &found.points, [fa, fb]);
+                crossings.extend(stated_nodes(
+                    ops,
+                    &ix,
+                    &found.points,
+                    &found.tangent,
+                    [fa, fb],
+                ));
                 let ask = Ask {
                     faces: [fa, fb],
                     surfaces: [na.clone(), nb.clone()],

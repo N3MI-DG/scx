@@ -1767,6 +1767,11 @@ impl App {
                 ui.label(&n.marks);
                 ui.separator();
             }
+            // nor is a picture with faces missing (PF7205)
+            if let Some(u) = self.scene().and_then(Scene::undrawn) {
+                ui.label(RichText::new(u).color(Color32::LIGHT_RED).strong());
+                ui.separator();
+            }
             if self.beside {
                 self.beside_table(ui);
                 self.pin_view_panel(ui);
@@ -2254,6 +2259,9 @@ impl App {
             if let Err(e) = &b.scene {
                 lines.push((e.clone(), Color32::from_rgb(200, 40, 40)));
             }
+            if let Some(u) = b.scene.as_ref().ok().and_then(Scene::undrawn) {
+                lines.push((u, Color32::from_rgb(200, 40, 40)));
+            }
             if let Some(n) = &b.failed {
                 lines.push((n.headline(), Color32::from_rgb(200, 40, 40)));
                 lines.push((n.reason.clone(), Color32::from_rgb(200, 40, 40)));
@@ -2309,7 +2317,11 @@ impl App {
             backed(&painter, vec![(pos, galley)]);
         }
         if let Some(r) = pin_rect {
-            overlay(ui, r, self.pin_lines());
+            let mut lines = self.pin_lines();
+            if let Some(u) = self.pin_scene().and_then(Scene::undrawn) {
+                lines.push((u, Color32::from_rgb(200, 40, 40)));
+            }
+            overlay(ui, r, lines);
         }
         self.show_hover(ui, response, rect, pin_rect);
     }

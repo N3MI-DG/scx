@@ -151,11 +151,14 @@ pub(crate) enum OpenGaps {
 /// What a record states, in mm: its accuracy as given, and the zone where there is none
 /// (row `PF2744`). The one reading of an entity's record in the check: an edge, a vertex or
 /// a use with no record lies within the body's resolution (`scx_brep::Edge::accuracy`), not
-/// on its geometry exactly, so `None` is never read as 0. A proof that bounds a distance by
+/// on its geometry exactly, so `None` is never read as 0, nor is a record made only to carry a
+/// debt ([`Recorded::stated`]). A proof that bounds a distance by
 /// records reads them so ([`trim_bound`]); an allowance floors them at the zone too
 /// ([`reach`]).
 pub(crate) fn stated(recorded: Option<&Recorded>, zone: f64) -> f64 {
-    recorded.map_or(zone, |r| r.acc.length().mm())
+    recorded
+        .and_then(Recorded::stated)
+        .map_or(zone, |a| a.length().mm())
 }
 
 /// The reach of a recorded accuracy: finish's rule, [`stated`] and at least the zone.
