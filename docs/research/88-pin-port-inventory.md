@@ -148795,3 +148795,60 @@ The case lab only; no kernel code. `scx-lab/src/swept.rs` `pick` replaces a test
   crossing's feet in the box where its root is alone. A knot of the spine among the parameters is refused as before.
 - Prove builds the nine at the integral's volumes to 1e-6 (scx-lab `an_arcs_nurbs_twin_is_built_in_prove_too`).
 - sampled: none. retries: none.
+## PF6992 as built (2026-12-22): rails guide a loft through sections on to a point
+
+- #34991. `loft_rails_to_point` takes `sections`, one or more, where it took one. Without rails, a loft through sections on to a point was built
+  already, and refused where the point is not past the last one (`ApexNotAhead`); the pin's cases for it pass unchanged.
+- Not ported: `loft_row_params`, the pin's spacing of the sections by the mean of their walls' starts. scx keeps the chord lengths its plain
+  lofts have. On one cone or pyramid the two agree, and a cut in a drawn curve moves neither. Elsewhere, both run (release, pin 6fc7c8262c with
+  the app's fixes; volumes in mm3):
+
+  | sections, then the point | truth | pin | scx |
+  |---|---|---|---|
+  | squares of a dome of radius 30 at z 0, 24; 30 | 72000 | 103500, 73.5 wide on a base 60 wide | 67895, 60 wide |
+  | the same dome at z 0, 15, 26; 30 | 72000 | 64490, up to 5.0 off it | 71860, up to 0.94 off it, at the tip |
+  | squares of half side 15, 10 at z 0, 20; 30 | none | 17775, 31.25 wide on a base 30 wide | 16126, 30 wide |
+  | circles of a ball of radius 30 at z 0, 24; 30, each whole | 56549 | 55149 | 54225 |
+  | the same circles, each in two halves | 56549 | 81289 | the same body as whole |
+  | squares of half side 10, 6, the second 12 aside at z 8; (20, 0, 30) | none | 2887.536 | 2887.575, walls 0.004 apart |
+  | squares of half side 20, 6 at z 0, 2; 40 | none | 274851, walls through its axis, out to 58.8 | refused, `BackThroughEnd` |
+
+  So the pin's rule is not ported: docs/12 `loft-to-point-spaced-by-centres`. The app gives the pin a full circle as one piece, whose one start
+  is a point of its rim, so its circles are spaced by chords of the wall after all.
+
+- #36339, the pin's own loft (three slanted sections in space along three straight rails; 2126.425 before the pin's change, 3/4 of two triangles
+  = 2123.2416 after): scx has always built the second. It skins the sections first and adds a station only where a rail is not held, and that
+  skin holds these rails, so no station is warped. `three_rails_to_one_point_through_slanted_sections_give_flat_walls` pins it in three orders.
+  The option that keeps an older design's leaning walls (`leaning_warp`) is not carried.
+- Rails that do need stations beside a slanted section in space (three curved ones) reach the fit that change mends: PF7185, below.
+- Tests: the pin's, restated on scx's calls, in `loft_to_point.rs`, `loft_rails.rs` and `loft_rails_space.rs`. sampled: none. retries: none.
+  slow-downs: none.
+- Cost of one loft of the dome's two squares to the point, instructions, release: pin 81.0 M, scx 3.0 M.
+
+## PF7185 as built (2026-12-23): a station along three rails does not lean off a slanted section
+
+- #36339's fit in `scx_make::loft::warp::warp_station`: the affine fit leaves out each guided point's part along the station's normal, which the
+  move keeps as well, so it no longer counts twice. It matters only where the guided points lie across the normal: a section in space, whose
+  stations take the loft's direction for their normal.
+- Measured on two lines through (-20, 0, 0), (10, 20, 40) and (40, 0, -10) carried 60 up along three equal bowed rails, tolerance 1e-3, at 81
+  places along by 82 across. The truth is the lines moved along the bow. Before: up to 0.489 off, though every rail was held within the
+  tolerance. Now, and in the pin (6fc7c8262c): 0 to the six places printed. With its `leaning_warp` on, the pin refuses this input.
+- Lofts through plane sections whose guided points lie in their stations' planes do not change: the part left out is zero. A square bent a
+  quarter turn on its four corners' rails (17 wires), the rails round or bowed out too, has the same volume, distances and wires before and
+  after to every digit printed.
+- A section straight only within the tolerance does change, a little: PF3557's bow, bulging `f` of the tolerance (0.011) out of the plane it is
+  given. The sheet moves by at most 0.0061 (`f` 0.99), in proportion to `f` and by nothing at `f` 0; the wires and the refusals are the same.
+  Every area comes nearer the straight bow's:
+
+  | `u` | straight bow | `f` 0.5, before | now | `f` 0.99, before | now |
+  |---|---|---|---|---|---|
+  | 0.15 | 4939.440 | 4939.066 | 4939.233 | 4938.706 | 4939.037 |
+  | 0.3 | 4194.567 | 4194.356 | 4194.419 | 4194.179 | 4194.304 |
+  | 0.5 | 3777.989 | 3777.887 | 3777.896 | 3777.806 | 3777.823 |
+
+  The pin builds the straight bow (4939.522, 4194.594, 3777.993) and refuses every bulged one, its `leaning_warp` on or off. The six areas
+  `a_rail_meeting_a_nearly_straight_bow_inside_its_bulge_moves_the_plane_to_it` expects are now the new ones.
+- One rule, for saved lofts too (ruling of 12-22): the pin's `leaning_warp` for older designs is not carried.
+- Cost of that sheet, instructions, release: pin 243.7 M; scx 5.21 M before, 5.19 M now.
+- Tests: the pin's `a_station_on_its_rails_stays_there_whichever_way_its_normal_leans`, and
+  `a_slanted_section_along_three_curved_rails_sweeps_its_lines`, both red on the old fit. sampled: none. retries: none. slow-downs: none.
