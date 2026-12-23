@@ -10,6 +10,7 @@
 use scx_lab::case::{Node, Value};
 use scx_lab::run::{Mode, ModeReport, blend_targets, run};
 use scx_lab::{Point, load};
+use scx_num::vector3d::Point3;
 
 const CASE: &str = include_str!("../cases/twisted_star_sweeps.rhai");
 const PI: f64 = core::f64::consts::PI;
@@ -263,7 +264,7 @@ fn a_fitted_helix_is_cut_only_where_its_walls_crease() {
     let fit: Vec<_> = (0..=n)
         .map(|i| {
             let th = 0.25 * PI * f64::from(i) / f64::from(n);
-            scx_num::vector3d::Point3::new(
+            Point3::new(
                 rh * th.cos() - rh,
                 (c * rh * th.sin() - rh * c * th) / s,
                 (rh * rh * th.sin() + c * c * th) / s,
@@ -437,7 +438,8 @@ fn a_half_turn_s_caps_are_told_apart_by_the_corners_that_move() {
                 .map(|&e| scx_bodyq::edge_middle(&body, e).unwrap_or_else(|| unreachable!()))
                 .collect();
             // both caps lie in z = 0, the start's at x < rp and the end's at x > rp
-            let (rims, paths): (Vec<_>, Vec<_>) = mids.iter().partition(|m| m.z.abs() < 1e-6);
+            let (rims, paths): (Vec<Point3>, Vec<Point3>) =
+                mids.into_iter().partition(|m| m.z.abs() < 1e-6);
             let past = rims.iter().filter(|m| m.x > rp).count();
             let want = match edges {
                 "cap1" => (16, 16, 0),
