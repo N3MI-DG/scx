@@ -180,6 +180,7 @@ fn cube(name: &str, s: f64, pin: Answer, expect: Expect) -> TestPoint {
         mode: Mode::Sample,
         values,
         pin,
+        pin_wrong: None,
         expect,
         twin_known: Vec::new(),
         equivalence: None,

@@ -93,6 +93,7 @@ point narrow_chamfer_nurbs
   param tilt 0.0
   param zA 8.0
   pin {"area":1280.4432955531788,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":4182.792779536078}
+  pin_wrong pin-chamfer-volume-changes-over-nurbs
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
   twin scx PF6004 verdict right=analytic
@@ -193,6 +194,7 @@ point shallow_chamfer_nurbs
   param tilt 0.0
   param zA 7.0
   pin {"area":1282.18380431399,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":4141.659856821578}
+  pin_wrong pin-chamfer-volume-changes-over-nurbs
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
   twin scx PF6004 verdict right=analytic
@@ -261,6 +263,7 @@ point chamfer_runs_round_nurbs
   param tilt 0.0
   param zA 6.15
   pin {"area":1310.4249232298334,"edges":30,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":4146.619238347626}
+  pin_wrong pin-closing-groove-chamfer-end-set-by-box
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
   twin scx PF6004 verdict right=analytic
@@ -403,6 +406,7 @@ point cyl_tip_1_2
   param tilt 0.0
   param zA 6.15
   pin {"area":5714.758689333991,"edges":29,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":25102.07677003575}
+  pin_wrong pin-groove-rim-chamfer-short-of-option-f
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
 
@@ -420,6 +424,7 @@ point cyl_tip_1_2_nurbs
   param tilt 0.0
   param zA 6.15
   pin {"area":5714.758838200489,"edges":27,"faces":12,"outcome":"valid","rank":4,"vertices":18,"volume":25102.076770035746}
+  pin_wrong pin-groove-rim-chamfer-short-of-option-f
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
 
@@ -437,6 +442,7 @@ point cyl_below_sstar
   param tilt 0.0
   param zA 6.15
   pin {"area":5713.354453899266,"edges":29,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":25096.803668913446}
+  pin_wrong pin-groove-rim-chamfer-short-of-option-f
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
 
@@ -454,6 +460,7 @@ point cyl_below_sstar_nurbs
   param tilt 0.0
   param zA 6.15
   pin {"area":5713.354611042205,"edges":27,"faces":12,"outcome":"valid","rank":4,"vertices":18,"volume":25096.803668913446}
+  pin_wrong pin-groove-rim-chamfer-short-of-option-f
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
 
@@ -471,6 +478,7 @@ point cyl_above_sstar
   param tilt 0.0
   param zA 6.15
   pin {"area":5713.303321754613,"edges":29,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":25096.556005109185}
+  pin_wrong pin-groove-rim-chamfer-short-of-option-f
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
 
@@ -488,6 +496,7 @@ point cyl_above_sstar_nurbs
   param tilt 0.0
   param zA 6.15
   pin {"area":5713.303479017167,"edges":27,"faces":12,"outcome":"valid","rank":4,"vertices":18,"volume":25096.55600510921}
+  pin_wrong pin-groove-rim-chamfer-short-of-option-f
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
 
@@ -505,6 +514,7 @@ point cyl_wrap
   param tilt 0.0
   param zA 6.15
   pin {"area":5712.951179136975,"edges":29,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":25094.602359412733}
+  pin_wrong pin-groove-rim-chamfer-short-of-option-f
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
 
@@ -522,6 +532,7 @@ point cyl_wrap_nurbs
   param tilt 0.0
   param zA 6.15
   pin {"area":5712.951359347856,"edges":27,"faces":12,"outcome":"valid","rank":4,"vertices":18,"volume":25094.60235941293}
+  pin_wrong pin-groove-rim-chamfer-short-of-option-f
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
 
@@ -539,6 +550,7 @@ point cyl_wrap_prove
   param tilt 0.0
   param zA 6.15
   pin {"area":5712.9511781248875,"edges":29,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":25094.602359412733}
+  pin_wrong pin-groove-rim-chamfer-short-of-option-f
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
 
@@ -556,6 +568,7 @@ point cyl_wrap_prove_nurbs
   param tilt 0.0
   param zA 6.15
   pin {"area":5712.951359511785,"edges":27,"faces":12,"outcome":"valid","rank":4,"vertices":18,"volume":25094.602359412936}
+  pin_wrong pin-groove-rim-chamfer-short-of-option-f
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
 
@@ -589,6 +602,7 @@ point torus_tip_1_2_nurbs
   param tilt 0.0
   param zA 6.15
   pin {"area":13877.29537612502,"edges":37,"faces":11,"outcome":"valid","rank":4,"vertices":27,"volume":69056.38569071391}
+  pin_wrong pin-groove-rim-chamfer-short-of-option-f
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
   twin scx PF6337 verdict right=analytic
@@ -624,6 +638,7 @@ point torus_wrap_nurbs
   param tilt 0.0
   param zA 6.15
   pin {"area":13875.504925490312,"edges":37,"faces":11,"outcome":"valid","rank":4,"vertices":27,"volume":69048.89238687546}
+  pin_wrong pin-groove-rim-chamfer-short-of-option-f
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
   twin scx PF6337 verdict right=analytic
@@ -643,6 +658,7 @@ point torus_tilt_wrap
   param tilt 15.0
   param zA 6.15
   pin {"area":13878.781144033494,"edges":23,"faces":9,"outcome":"valid","rank":4,"vertices":15,"volume":69049.51952691855}
+  pin_wrong pin-groove-rim-chamfer-short-of-option-f
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
 
@@ -660,6 +676,7 @@ point torus_tilt_wrap_nurbs
   param tilt 15.0
   param zA 6.15
   pin {"area":13878.78117348794,"edges":38,"faces":10,"outcome":"valid","rank":4,"vertices":29,"volume":69049.51952691849}
+  pin_wrong pin-groove-rim-chamfer-short-of-option-f
   expect known
   scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":5,"outcome":"blend_corner_solve","rank":0,"volume":null}
 
@@ -677,6 +694,7 @@ point torus_tilt_between
   param tilt 15.0
   param zA 6.15
   pin {"area":13879.063621458932,"edges":23,"faces":9,"outcome":"valid","rank":4,"vertices":15,"volume":69051.49450369208}
+  pin_wrong pin-groove-rim-chamfer-short-of-option-f
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
 
@@ -694,6 +712,7 @@ point torus_tilt_between_nurbs
   param tilt 15.0
   param zA 6.15
   pin {"area":13879.063642732395,"edges":38,"faces":10,"outcome":"valid","rank":4,"vertices":29,"volume":69051.49450369213}
+  pin_wrong pin-groove-rim-chamfer-short-of-option-f
   expect known
   scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":5,"outcome":"blend_corner_solve","rank":0,"volume":null}
 
@@ -947,6 +966,7 @@ point cyl_wrap_za6
   param tilt 0.0
   param zA 6.0
   pin {"area":5716.346313604825,"edges":29,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":25092.310660186115}
+  pin_wrong pin-groove-rim-chamfer-short-of-option-f
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
 
@@ -964,6 +984,7 @@ point cyl_wrap_za6_nurbs
   param tilt 0.0
   param zA 6.0
   pin {"area":5716.346517543913,"edges":27,"faces":12,"outcome":"valid","rank":4,"vertices":18,"volume":25092.3106601862}
+  pin_wrong pin-groove-rim-chamfer-short-of-option-f
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
 
@@ -998,6 +1019,7 @@ point cyl_tilt_chamfer_nurbs
   param tilt 20.0
   param zA 6.0
   pin {"area":5721.7563362849205,"edges":24,"faces":11,"outcome":"valid","rank":4,"vertices":16,"volume":25092.370719798993}
+  pin_wrong pin-groove-rim-chamfer-short-of-option-f
   expect known
   scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":5,"outcome":"blend_corner_solve","rank":0,"volume":null}
   twin pin PF6375 verdict right=undecided
