@@ -2856,7 +2856,7 @@ fn report(ui: &mut egui::Ui, scope: Scope, r: &ModeReport) {
 const POINT_LINES: f32 = 4.0;
 
 /// The lines about the test point `p` (`None`: the values are none of the points), each in
-/// its colour: its standing, note, signature, a truth point's comparison (PF6093) and how it
+/// its colour: its standing, why the pin's body is wrong where it is (PF7275), note, signature, a truth point's comparison (PF6093) and how it
 /// stands against `full`, the Full check of what was just built, where there is one.
 fn point_lines(
     p: Option<&scx_lab::points::TestPoint>,
@@ -2874,6 +2874,9 @@ fn point_lines(
         crate::picker::status_colour(&word, known),
     )];
     let plain = Color32::LIGHT_GRAY;
+    for line in points::pin_wrong_lines(p).into_iter().flatten() {
+        out.push((line, Color32::LIGHT_YELLOW));
+    }
     out.push((p.note.clone(), plain));
     if let Some(sig) = &p.signature {
         out.push((format!("signature {sig}"), plain));

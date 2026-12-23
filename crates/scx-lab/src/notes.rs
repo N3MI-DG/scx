@@ -323,7 +323,7 @@ impl CaseSnap {
                                 .collect(),
                             row: p.row.clone(),
                             expect: p.expect.word().to_string(),
-                            pin_wrong: p.pin_wrong.clone(),
+                            pin_wrong: p.pin_wrong.as_ref().map(|w| w.bug.clone()),
                             scx: None,
                             pin: None,
                             error: None,
@@ -951,16 +951,22 @@ fn results(old: Option<&Snapshot>, new: &Snapshot, e: &mut Entry) {
         built(|p| p.scx.as_ref()),
         built(|p| p.pin.as_ref())
     );
-    let wrong = new
+    let (wrong, gaps) = new
         .cases
         .iter()
         .flat_map(|c| &c.points)
-        .filter(|p| p.pin_wrong.is_some() && p.pin.as_ref().is_some_and(|o| o.built))
-        .count();
-    if wrong > 0 {
+        .filter(|p| p.pin.as_ref().is_some_and(|o| o.built))
+        .filter(|p| p.scx.as_ref().is_some_and(|o| !o.built))
+        // nothing is to be built at a refused point, so the pin's body there is wrong too
+        .partition::<Vec<_>, _>(|p| p.pin_wrong.is_some() || p.expect == "refused");
+    if !wrong.is_empty() {
         let _ = write!(
             summary,
-            " {wrong} of the pin's bodies are known to be wrong."
+            " Only the pin builds {}: {} of those bodies are known to be wrong (docs/12), the \
+             other {} are scx's gaps.",
+            wrong.len() + gaps.len(),
+            wrong.len(),
+            gaps.len()
         );
     }
     if not_run > 0 {

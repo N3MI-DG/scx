@@ -135,7 +135,7 @@ pub fn refresh(
 /// A point marked `pin_wrong` whose pin answer changed (any measure of a body, or a refusal in
 /// its place): its name, docs/12 slug and both answers. `None` for any other.
 fn unjudged_line(p: &TestPoint, pin: &Answer) -> Option<String> {
-    let bug = p.pin_wrong.as_ref().filter(|_| *pin != p.pin)?;
+    let bug = &p.pin_wrong.as_ref().filter(|_| *pin != p.pin)?.bug;
     Some(format!(
         "{} (docs/12 {bug}): {} -> {}",
         p.name,

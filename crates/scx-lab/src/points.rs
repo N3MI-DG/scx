@@ -50,9 +50,11 @@
 //!
 //! A note written or changed says "failure" (or "fails") or "open question" in so many words.
 //!
-//! `pin_wrong SLUG` on a known point says the pin's body is wrong though its own check passes it
-//! (PF7108), SLUG the docs/12 entry: the point is scx's gap, not a body only the pin builds, and a
-//! valid body of scx's there is judged by hand, never adopted for agreeing with the pin.
+//! `pin_wrong SLUG truth V` on a known point says the pin's body is wrong though its own check
+//! passes it (PF7108, PF7275): SLUG the docs/12 entry, which holds the pin's figure, V and how V,
+//! the true volume (mm^3), was derived outside both kernels; `pin_wrong SLUG refuse` where nothing
+//! is to be built. The point is scx's gap, not a body only the pin builds, and a valid body of
+//! scx's there is judged by hand, never adopted for agreeing with the pin.
 //!
 //! A `truth` point (PF6093) is for where both kernels may build but the pin is wrong, and the
 //! right answer is derived from the construction: `expect truth V tol T bug SLUG`, V the true
@@ -421,6 +423,41 @@ pub struct Truth {
     pub bug: String,
 }
 
+/// Why a pin's body that passes its own check is wrong (PF7275). In the file:
+/// `pin_wrong SLUG truth V`, or `pin_wrong SLUG refuse`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PinWrong {
+    /// The docs/12 entry: the pin's figure, the truth and its derivation.
+    pub bug: String,
+    /// The true volume (mm^3); `None` where the right answer is to build nothing.
+    pub truth: Option<f64>,
+}
+
+impl PinWrong {
+    /// Its words after `pin_wrong `.
+    #[must_use]
+    pub fn words(&self) -> String {
+        match self.truth {
+            Some(v) => format!("{} truth {v}", self.bug),
+            None => format!("{} refuse", self.bug),
+        }
+    }
+
+    /// The words after `pin_wrong `: `SLUG truth V`, V finite, or `SLUG refuse`.
+    fn parse(rest: &str) -> Option<Self> {
+        let w: Vec<&str> = rest.split_whitespace().collect();
+        let (slug, truth) = match w.as_slice() {
+            [slug, "refuse"] => (slug, None),
+            [slug, "truth", v] => (slug, Some(v.parse::<f64>().ok().filter(|x| x.is_finite())?)),
+            _ => return None,
+        };
+        plain_slug(slug).then(|| Self {
+            bug: (*slug).to_string(),
+            truth,
+        })
+    }
+}
+
 /// Whose answer reaches a [`Truth`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TruthRight {
@@ -550,9 +587,9 @@ pub struct TestPoint {
     pub values: Point,
     /// The pin's recorded answer.
     pub pin: Answer,
-    /// The docs/12 slug of the pin's body, where it is wrong though its check passes it: at a
-    /// known point only (a truth or a refusal names its own).
-    pub pin_wrong: Option<String>,
+    /// Why the pin's body is wrong, where it is though its check passes it: at a known point only
+    /// (a truth or a refusal names its own).
+    pub pin_wrong: Option<PinWrong>,
     /// What scx is expected to do.
     pub expect: Expect,
     /// The twin gate's known discrepancies at this point, a NURBS twin ([`twin_compare`]):
@@ -766,7 +803,7 @@ struct Draft {
     mode: Option<Mode>,
     values: Point,
     pin: Option<Answer>,
-    pin_wrong: Option<String>,
+    pin_wrong: Option<PinWrong>,
     expect: Option<String>,
     scx: Option<Answer>,
     twin_known: Vec<TwinKnown>,
@@ -954,10 +991,10 @@ impl PointFile {
                         }
                         "pin_wrong" => {
                             once(d.pin_wrong.is_some())?;
-                            if !plain_slug(rest) {
-                                return Err(bad("`pin_wrong SLUG`: the docs/12 entry"));
-                            }
-                            d.pin_wrong = Some(rest.to_string());
+                            let w = PinWrong::parse(rest).ok_or_else(|| {
+                                bad("`pin_wrong SLUG truth V` or `pin_wrong SLUG refuse`: the docs/12 entry")
+                            })?;
+                            d.pin_wrong = Some(w);
                         }
                         "expect" => {
                             once(d.expect.is_some())?;
@@ -1019,8 +1056,8 @@ impl PointFile {
                 let _ = writeln!(out, "  param {k} {}", v.text());
             }
             let _ = writeln!(out, "  pin {}", p.pin.json().line());
-            if let Some(b) = &p.pin_wrong {
-                let _ = writeln!(out, "  pin_wrong {b}");
+            if let Some(w) = &p.pin_wrong {
+                let _ = writeln!(out, "  pin_wrong {}", w.words());
             }
             let _ = writeln!(out, "  expect {}", p.expect.line());
             if let Expect::Known(a) = &p.expect {
@@ -1523,11 +1560,15 @@ pub fn judge(p: &TestPoint, answer: &Answer) -> Status {
                 // a valid body in place of a valid one, or one that lost a recorded measure:
                 // the pin agreeing, or failing, does not say it is right
                 Status::Regressed(by_hand(answer, was))
-            } else if let (true, Some(bug)) = (answer.valid(), &p.pin_wrong) {
+            } else if let (true, Some(w)) = (answer.valid(), &p.pin_wrong) {
+                let to = w.truth.map_or_else(
+                    || "nothing is to be built there".to_string(),
+                    |v| format!("the truth is {v}: judge it by hand and write `expect truth`"),
+                );
                 Status::Regressed(format!(
-                    "scx builds now ({}), and the pin's body is wrong (docs/12 {bug}): judge it \
-                     against the derivation by hand and write `expect truth`",
-                    describe(answer)
+                    "scx builds now ({}), and the pin's body is wrong (docs/12 {}): {to}",
+                    describe(answer),
+                    w.bug
                 ))
             } else if answer.valid() && !matches!(now, Agreement::Differ(_)) {
                 // a refusal built, or an invalid body repaired (its volume may move with it)
@@ -1804,8 +1845,8 @@ pub fn new_point(
 #[cfg(test)]
 mod tests {
     use super::{
-        Agreement, Answer, Checked, Expect, PointFile, Status, TestPoint, Truth, TruthRight, adopt,
-        judge, remark, report_line,
+        Agreement, Answer, Checked, Expect, PinWrong, PointFile, Status, TestPoint, Truth,
+        TruthRight, adopt, judge, remark, report_line,
     };
     use crate::case::{Point, Value};
     use crate::run::Mode;
@@ -1859,8 +1900,26 @@ mod tests {
     fn a_wrong_pin_body_is_not_a_fix_to_reach() {
         let mut p = point(clean(10.0), Expect::Known(refused(3, "blend_trim")));
         assert!(matches!(judge(&p, &clean(10.0)), Status::Fixed(_)));
-        p.pin_wrong = Some("a-slug".to_string());
-        assert!(matches!(judge(&p, &clean(10.0)), Status::Regressed(_)));
+        for truth in [None, Some(9.5)] {
+            p.pin_wrong = Some(PinWrong {
+                bug: "a-slug".to_string(),
+                truth,
+            });
+            assert!(matches!(judge(&p, &clean(10.0)), Status::Regressed(_)));
+            let f = PointFile {
+                pin_commit: "6b3886e7c2".to_string(),
+                points: vec![p.clone()],
+            };
+            assert_eq!(PointFile::parse(&f.to_text()), Ok(f));
+        }
+        for bad in [
+            "a-slug",
+            "a-slug truth",
+            "a-slug truth NaN",
+            "a slug refuse",
+        ] {
+            assert_eq!(PinWrong::parse(bad), None, "{bad}");
+        }
         assert!(matches!(
             judge(&p, &refused(3, "blend_trim")),
             Status::Holds
@@ -1869,8 +1928,6 @@ mod tests {
             pin_commit: "6b3886e7c2".to_string(),
             points: vec![p],
         };
-        let f = file(p.clone());
-        assert_eq!(PointFile::parse(&f.to_text()), Ok(f));
         for bad in [
             TestPoint {
                 expect: Expect::Match,

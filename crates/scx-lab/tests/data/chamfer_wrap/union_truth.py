@@ -27,6 +27,9 @@ The torus's slit turned 15 degrees, zA 6.15, half 5 (rays 800 4000, 1600 8000; s
 1024 128 16):
   s 1.5       69010.530020 69010.530017; 69010.536344 69010.531105
   s 1.412966  69019.163012 69019.163009; 69019.159133 69019.163840
+Turned 20 degrees (rays 200 1000; sweep 512 64 16), a foot 11.4 from the axis:
+  s 1.2       69036.747492; 69036.747421
+  s 1.5       69010.710353; 69010.705818
 (the sweep at 1024 128 16 is 5e-4 off on the untilted torus at s 1.5, 1.1e-3 on the sphere).
 """
 import math
@@ -41,6 +44,7 @@ import wrap_truth as wt  # noqa: E402
 
 RM = 35.0
 KEEP = 60  # Fourier terms of a foot's loop
+REACH = 14.0  # the rays' outer radius; `rays` refuses where the slit reaches it
 NT = 8192  # table steps round a loop
 
 
@@ -161,7 +165,7 @@ class Groove:
         return np.where(ok, cut(-b - o, -b + o) - cut(-b - i, -b + i), 0)
 
     def rays(self, nth, nr):
-        h = 11.0 / nr
+        h = REACH / nr
         rad = (np.arange(nr) + 0.5) * h
         split = 400
         off = (np.arange(split) + 0.5) / split
@@ -173,8 +177,10 @@ class Groove:
         for k in range(nth):
             a = (k + 0.5) * 2 * math.pi / nth
             v = f(rad, a)
+            if v[-1] != 0:
+                raise SystemExit("the slit reaches past the rays")
             d = np.abs(np.diff(v, 2, prepend=v[0], append=v[-1]))
-            b = np.where(d > 2e-3 * h * 1000 / 11)[0]
+            b = np.where(d > 2e-3 * h * 1000 / REACH)[0]
             b = np.unique(np.concatenate([b - 1, b, b + 1]))
             b = b[(b >= 0) & (b < nr)]
             m = (v.sum() - v[b].sum()) * h
