@@ -426,6 +426,7 @@ pub fn node_label(case: &Case, i: usize) -> String {
                 num(s.scale)
             )
         }
+        Some(Node::Revolved(r)) => format!("revolved {}", profile_about(&r.profile)),
         None => "unknown".to_string(),
     };
     format!("node {i} ({what})")

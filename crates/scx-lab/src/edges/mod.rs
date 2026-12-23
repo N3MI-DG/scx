@@ -341,6 +341,12 @@ pub fn check_spec(spec: &Spec, params: &[Param]) -> Result<(), String> {
             return Err(format!("no parameter {} to scan", a.name));
         };
         match &p.range {
+            Range::Number { whole: true, .. } => {
+                return Err(format!(
+                    "scan {}: whole numbers only, nothing between them to scan",
+                    a.name
+                ));
+            }
             Range::Number { min, max, .. } if *min <= a.lo && a.hi <= *max => {}
             Range::Number { min, max, .. } => {
                 return Err(format!(

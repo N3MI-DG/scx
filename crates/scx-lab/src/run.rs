@@ -807,6 +807,10 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
             let (a, b) = (get(*body)?, get(*tool)?);
             crate::sheet::split(&a.body, &b.body, *at, i, cx).map(|done| Made::cut(done, a, b))
         }
+        Some(Node::Revolved(r)) => {
+            let f = frame(&r.at).ok_or_else(|| lab_refusal(i, "lab_frame_degenerate"))?;
+            crate::revolve::build(r, i, &f, cx).map(|b| Made::new(b, i, &[]))
+        }
         Some(Node::Boolean {
             op: Op::Imprint,
             a,

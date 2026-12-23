@@ -106,10 +106,18 @@ fn params(source: &str) -> Result<String, String> {
                 .with("name", p.name.as_str())
                 .with("default", p.default.text());
             match &p.range {
-                Range::Number { min, max, unit } => j
-                    .with("min", *min)
-                    .with("max", *max)
-                    .with("unit", unit.as_str()),
+                Range::Number {
+                    min,
+                    max,
+                    unit,
+                    whole,
+                } => {
+                    let j = j
+                        .with("min", *min)
+                        .with("max", *max)
+                        .with("unit", unit.as_str());
+                    if *whole { j.with("whole", true) } else { j }
+                }
                 Range::Choice(o) => j.with("options", o.clone()),
             }
         })

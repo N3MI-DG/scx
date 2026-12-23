@@ -1473,12 +1473,22 @@ impl App {
                 continue;
             };
             match (&p.range, v) {
-                (Range::Number { min, max, unit }, Value::Num(x)) => {
-                    let r = ui.add(
-                        egui::Slider::new(x, *min..=*max)
-                            .text(format!("{} ({unit})", p.name))
-                            .clamping(egui::SliderClamping::Always),
-                    );
+                (
+                    Range::Number {
+                        min,
+                        max,
+                        unit,
+                        whole,
+                    },
+                    Value::Num(x),
+                ) => {
+                    let mut slider = egui::Slider::new(x, *min..=*max)
+                        .text(format!("{} ({unit})", p.name))
+                        .clamping(egui::SliderClamping::Always);
+                    if *whole {
+                        slider = slider.integer();
+                    }
+                    let r = ui.add(slider);
                     if r.changed() {
                         changed = true;
                         held |= r.dragged();

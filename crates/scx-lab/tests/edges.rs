@@ -55,6 +55,7 @@ fn params() -> Vec<Param> {
             min: lo,
             max: hi,
             unit: String::new(),
+            whole: false,
         },
     };
     vec![

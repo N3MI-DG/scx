@@ -9,7 +9,8 @@
 //!
 //! The functions (lengths in mm, angles in degrees where the name says `deg`):
 //! - `describe(name, about)` (`case` is a word Rhai keeps);
-//! - `param(name, default, #{min, max, unit})` gives a number, `choice(name, default,
+//! - `param(name, default, #{min, max, unit, whole})` gives a number (`whole: true`: whole
+//!   numbers only, a count), `choice(name, default,
 //!   [options])` a string: the point's value, else the default;
 //! - `frame(origin, z)` and `frame(origin, z, x)`, each an array of three numbers;
 //! - `cylinder(frame, radius, height)`, `sphere(frame, radius)` (poles on the frame's z, seam
@@ -52,6 +53,8 @@
 //!   scaled along it; `sweep_edges(shape, "along" | "start" | "end")` the edges it made, kept to the
 //!   profile's corners at a distance from the path by `near_path(edges, lo, hi)` and to one
 //!   corner by `at_corner(edges, [x, y])` ([`crate::swept`], PF6366);
+//! - `revolve(frame, profile)`, the profile turned a whole turn about the frame's y axis
+//!   ([`crate::revolve`]);
 //! - `round(body, edges, radius)`, `chamfer(body, edges, distance)`, the edges `between`,
 //!   `in_plane`, `meeting`, `convex`, `concave`, `loft_seams` or `sweep_edges`, or an array of them (one blend
 //!   of all their edges), and an optional
@@ -669,10 +672,27 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
             let unit = opts
                 .get("unit")
                 .map_or_else(String::new, ToString::to_string);
+            let whole = match opts.get("whole") {
+                None => false,
+                Some(d) => match d.as_bool() {
+                    Ok(b) => b,
+                    Err(_) => return fail(format!("param {name}: whole is not true or false")),
+                },
+            };
+            if whole && (min.fract() != 0.0 || max.fract() != 0.0) {
+                return fail(format!(
+                    "param {name}: whole, and its min or max is not a whole number"
+                ));
+            }
             let p = Param {
                 name: name.to_string(),
                 default: Value::Num(num(&default, &name)?),
-                range: Range::Number { min, max, unit },
+                range: Range::Number {
+                    min,
+                    max,
+                    unit,
+                    whole,
+                },
             };
             match s
                 .lock()
@@ -788,6 +808,14 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
                 draft: finite(num(&draft, "draft")?, "draft")?,
             });
             Ok(s.lock().unwrap_or_else(PoisonError::into_inner).push(node))
+        },
+    );
+    let s = Rc::clone(state);
+    e.register_fn(
+        "revolve",
+        move |at: Place, profile: crate::taper::Profile| -> Shape {
+            let node = Node::Revolved(crate::revolve::Revolved { at, profile });
+            s.lock().unwrap_or_else(PoisonError::into_inner).push(node)
         },
     );
     for with_ends in [false, true] {

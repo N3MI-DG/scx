@@ -11,7 +11,7 @@ use solidcore_ops::Body;
 use solidcore_ops::sweep::{Curve, DraftCorner};
 
 /// The pin's curves of `profile`, `None` where [`Profile::pieces`] makes none.
-fn curves(profile: &Profile) -> Option<Vec<Curve>> {
+pub(crate) fn curves(profile: &Profile) -> Option<Vec<Curve>> {
     let p3 = |p: [f64; 2]| [p[0], p[1], 0.0];
     let arc = |centre: [f64; 2], radius: f64, start: f64, end: f64| Curve::Arc {
         center: p3(centre),

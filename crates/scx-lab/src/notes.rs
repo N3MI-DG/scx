@@ -284,8 +284,17 @@ impl CaseSnap {
                     .iter()
                     .map(|p| {
                         let (range, options) = match &p.range {
-                            Range::Number { min, max, unit } => {
-                                (format!("{} to {} {unit}", num(*min), num(*max)), Vec::new())
+                            Range::Number {
+                                min,
+                                max,
+                                unit,
+                                whole,
+                            } => {
+                                let whole = if *whole { "whole " } else { "" };
+                                (
+                                    format!("{whole}{} to {} {unit}", num(*min), num(*max)),
+                                    Vec::new(),
+                                )
                             }
                             Range::Choice(o) => (String::new(), o.clone()),
                         };

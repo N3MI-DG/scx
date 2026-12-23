@@ -25,7 +25,7 @@ use scx_lab::{Mode, Point, ScriptError, Value};
 
 /// The script a new case starts from: a block with a hole through it, two sliders.
 pub const NEW_CASE: &str = r#"// A new case: a block with a round hole through it.
-// param(name, default, #{min, max, unit}) gives a slider, choice(name, default, [options]) a
+// param(name, default, #{min, max, unit}) gives a slider (whole: true, whole numbers only), choice(name, default, [options]) a
 // list; show(shape) is what the viewer draws, expect(shape, #{check: "clean"}) what the lab
 // checks.
 

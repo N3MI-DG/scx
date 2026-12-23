@@ -39,6 +39,8 @@ pub enum Range {
         max: f64,
         /// The unit, as text ("mm", "deg").
         unit: String,
+        /// Whether it takes whole numbers only (a count).
+        whole: bool,
     },
     /// One of these options.
     Choice(Vec<String>),
@@ -60,7 +62,12 @@ impl Param {
     #[must_use]
     pub fn admits(&self, v: &Value) -> bool {
         match (&self.range, v) {
-            (Range::Number { min, max, .. }, Value::Num(x)) => (*min..=*max).contains(x),
+            (
+                Range::Number {
+                    min, max, whole, ..
+                },
+                Value::Num(x),
+            ) => (*min..=*max).contains(x) && (!whole || x.fract() == 0.0),
             (Range::Choice(options), Value::Text(s)) => options.contains(s),
             _ => false,
         }
@@ -336,6 +343,8 @@ pub enum Node {
         /// The point the piece kept is at.
         at: [f64; 3],
     },
+    /// A profile turned a whole turn about an axis ([`crate::revolve`]).
+    Revolved(crate::revolve::Revolved),
 }
 
 /// Which edges of its body a blend takes, chosen by the faces they bound.
@@ -715,7 +724,8 @@ impl Case {
                     | Node::Tapered(_)
                     | Node::Loft(_)
                     | Node::Swept(_)
-                    | Node::Sheet(_),
+                    | Node::Sheet(_)
+                    | Node::Revolved(_),
                 ) => {
                     out.insert(n);
                 }
@@ -802,7 +812,8 @@ impl Case {
             | Node::Tapered(_)
             | Node::Loft(_)
             | Node::Swept(_)
-            | Node::Sheet(_) => {
+            | Node::Sheet(_)
+            | Node::Revolved(_) => {
                 return None;
             }
         };

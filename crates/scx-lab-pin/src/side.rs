@@ -802,6 +802,7 @@ fn build(
                 .map_err(|e| pin_error(i, &e))?
                 .ok_or_else(|| lab_refusal(i, "lab_piece_undecided"))
         }
+        Some(Node::Revolved(r)) => primitive(i, &r.at, Names::None, || crate::revolve::make(r)),
         Some(Node::Boolean {
             op: Op::Imprint,
             a,
