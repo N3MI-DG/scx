@@ -148547,3 +148547,16 @@ may turn back within rounding is not on the rim.
 
 slow-downs: the disc on a plain rod, 1.33 times main (sunk 1.35). Reading the axes: `arc_gap` 4270 instructions a call against 3040, `circle_on_arc` 15600 against 14350. Over holes the work is 2 to 10 times less than main's. How discs compare with the pin is PF6780: the time is in the general surface intersection.
 sampled: none new. retries: none.
+
+
+## PF7298 as built (2026-12-23): a mirrored ball's or torus's cell is read at its own height
+
+- Fault, since PF6524: `scx_bodyq` `contact/profile.rs` `cell_turns` read a sphere's or torus's `v` along its frame's z axis. On a face of
+  reversed sense, as a mirror leaves it, `v` runs against that axis, so the cell's arc was put at the mirrored height and the certified
+  lower bound could pass the true distance. A cylinder's and a cone's were read from the surface's points and are right.
+- Now the axis is taken with the face's sense, for both.
+- Example: a post of radius 3 whose rim touches a mirrored half shell of inner radius 5 from inside.
+- Readers of the bound: `faces_contact`, `contact`, `faces_nearest` under Prove, `flush_contact` (its candidate pairs), so `interference`,
+  `thin_places` and scx-check's touch of two shells.
+- Tests: `a_mirrored_cell_meets_every_circle_on_it` (ball, torus, rod, cone, both senses), scx-bodyq `mirrored_seat`.
+- sampled: none. retries: none. slow-downs: none expected (one product a cell), not measured.
