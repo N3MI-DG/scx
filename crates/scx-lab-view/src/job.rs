@@ -371,7 +371,7 @@ pub fn failed_inputs(case: &Case, failed: &NotMade, mode: Mode) -> Option<(Scene
         Node::Blend { body, .. } => {
             // the input with the edges the blend took, by the build's own selection
             let (input, edges) = blend_targets(case, node, mode).ok()?;
-            let mut s = Scene::of(&input).ok()?;
+            let mut s = Scene::of(&input, mode.proofs()).ok()?;
             let ids: Vec<String> = edges.iter().map(ToString::to_string).collect();
             for e in &mut s.edges {
                 e.target = ids.contains(&e.id);
@@ -406,7 +406,7 @@ pub fn failed_inputs(case: &Case, failed: &NotMade, mode: Mode) -> Option<(Scene
         let Ok(body) = shown_body(&c, mode) else {
             continue;
         };
-        if let Ok(mut s) = Scene::of(&body) {
+        if let Ok(mut s) = Scene::of(&body, mode.proofs()) {
             let drawn = s.name(&body, &named_in(failed, n));
             if !counted.contains(&n) {
                 counted.push(n);
@@ -488,7 +488,7 @@ pub fn show_until(req: &Request, stop: &Stop) -> Shown {
             let at = crate::clock::now();
             let shown = match built.shown(c) {
                 Ok((b, origins)) => {
-                    let mut s = Scene::of(b);
+                    let mut s = Scene::of(b, req.mode.proofs());
                     if let Ok(s) = &mut s {
                         s.origins(&crate::about::origin_lines(c, b, &origins));
                     }
