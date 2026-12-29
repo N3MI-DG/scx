@@ -96,6 +96,7 @@ mod intersect;
 mod issue_near_touch;
 mod join;
 mod join_slit;
+mod kept_hole_limits;
 mod keyway_and_stops;
 mod leaning_gap;
 mod leaning_halves;
