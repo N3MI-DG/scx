@@ -5710,6 +5710,33 @@ fn on_face(
             }
         }
     }
+    // One the reach leaves out by the edge's own accuracy, where the walls touch.
+    if !clear {
+        let missed = crate::fitted_touch::missed(
+            (ops, side, touched),
+            ed,
+            fc,
+            (curve, interval),
+            (&surface, &over),
+            &hits,
+            reach,
+            on_surface,
+            budget,
+            stop,
+        )?;
+        for (t, at) in missed {
+            let at = on_the_face(ops, touched, (side, ed), fc, at, (acc, reach), budget, stop)?;
+            if let Some(x) = at {
+                hits.push(CurveSurfaceHit::Point {
+                    t,
+                    uv: x.uv,
+                    point: curve.point(t),
+                    contact: HitContact::Tangent,
+                });
+                fitted_touches.push((t, x));
+            }
+        }
+    }
     // PF4990: a NURBS edge lying along a NURBS face read as a plane, cylinder or torus meets
     // the reading where the face's own bend crosses it (a sheet's arch over a notch 0.5 wide,
     // the notch's top read as a plane 3e-7 off it): the hit says nothing of the face, which the
