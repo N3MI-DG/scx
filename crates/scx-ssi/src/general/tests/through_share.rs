@@ -110,6 +110,7 @@ fn a_run_whose_every_point_is_kept_is_proved_within_its_share() {
         false,
         tol,
         1e-8,
+        1e-5,
         Rule::CERTIFIED,
         &mut budget,
         &stop,

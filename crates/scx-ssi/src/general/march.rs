@@ -159,8 +159,12 @@
 //! across it to the step's share of the coincidence ([`FIT`]), and cut at them while it is
 //! off by more and cutting still brings it nearer (row PF1170 c): the step bound reads the curvature at one end only, and where
 //! it grows along the span the arc stood several times that share off the curve. The vertices
-//! are then proved as the march's own are. A point that will not solve or a span that will
-//! not prove gives no branch.
+//! are then proved as the march's own are, but a span the Krawczyk test proves only past the
+//! bound the caller needs is split on after six splits, while each split brings it nearer and
+//! it is above the rounding's floor (#1968): beside a near-tangent place a few spans in a
+//! thousand are that loose, and the caller has no use for the run while one is. Where they stay
+//! past it the branch is still given, with the distance it reached. A point that will not
+//! solve or a span that will not prove gives no branch.
 
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
@@ -1735,6 +1739,13 @@ pub(super) struct March<'a, 'b> {
     /// is split until it is within it, or keeps its bound where the split cannot shorten it.
     /// `None`: the march's own bar.
     aim: Option<f64>,
+    /// The bound past which the caller has no use for the branch ([`through`]'s): a span the
+    /// Krawczyk test proves only past it is split on after `NODE_DEPTH` splits, while that
+    /// brings it nearer. `None`: such a span keeps the bound it has there.
+    need: Option<f64>,
+    /// The splits past `NODE_DEPTH` still to be made for [`Self::need`]
+    /// (`certify::deep_work`).
+    deeper: u64,
     hmax: f64,
     seeds: Vec<SeedRec>,
     /// Seed indices by x.
@@ -1835,6 +1846,8 @@ impl<'a, 'b> March<'a, 'b> {
             tol,
             res,
             aim: aim.map(Length::mm),
+            need: None,
+            deeper: 0,
             seeds: Vec::new(),
             by_x: Vec::new(),
             nodes: Vec::new(),
@@ -1969,7 +1982,10 @@ pub(super) fn reader<'a, 'b>(
 /// uv on both surfaces), as the march writes and proves its own at the coincidence `tol`
 /// and resolution `res` (module docs, "Through traced points"): `None` where a point will
 /// not solve or a span will not prove. `closed`: the last point is the first, and the branch
-/// is a loop. Errs only when the budget or the stop cuts it.
+/// is a loop. `need`: the bound the caller needs of the branch's distance to the
+/// intersection, for which its loosest spans are split on past `NODE_DEPTH`; the branch may
+/// still miss it, and its certificate says what it reached. Errs only when the budget or the
+/// stop cuts it.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn through(
     surfaces: [&Surface; 2],
@@ -1978,6 +1994,7 @@ pub(super) fn through(
     closed: bool,
     tol: f64,
     res: f64,
+    need: f64,
     rule: Rule,
     budget: &mut Budget,
     stop: &Stop,
@@ -2006,10 +2023,14 @@ pub(super) fn through(
         return Ok(None);
     };
     let spans = verts.len().saturating_sub(1) as u64;
-    let prove = certify::refine_work(spans).saturating_add(thin.saturating_sub(spent));
+    let (deeper, deep) = certify::deep_work(spans);
+    let prove = certify::refine_work(spans)
+        .saturating_add(thin.saturating_sub(spent))
+        .saturating_add(deep);
     let (b, _) = on_share(budget, prove, |own| {
         let mut m = March::new(surfaces, extents, &[], tol, res, None, own, stop)?;
         m.rule = rule;
+        (m.need, m.deeper) = (Some(need), deeper);
         m.joined_by(|| pts.iter().map(|(uv, _)| *uv));
         proved_through(&mut m, verts, pts, closed)
     })?;

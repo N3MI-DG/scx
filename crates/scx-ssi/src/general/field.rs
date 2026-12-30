@@ -63,7 +63,9 @@
 //! leave the run to the cubic branch below, as before. The distance to the intersection is
 //! held to the larger of the bar and the run's rounding floor (row PF5303,
 //! [`super::march::rounding_floor`]): at a small crossing angle the enclosures' rounding over
-//! the angle floors every proof of it, which no split shrinks.
+//! the angle floors every proof of it, which no split shrinks. Where only that distance is
+//! missed, the march's branch and the cubic below are both written and the one that claims
+//! less is kept, with the distance it reached (#1968).
 //!
 //! # Cubic branches
 //!
@@ -5656,7 +5658,11 @@ enum Proof {
     /// Not for the march (an end at a crossing node or a pole): the dense cubic's, chosen up
     /// front.
     Cubic,
-    /// The march could not solve or prove it, or its bounds passed the bar.
+    /// The march's branch, proved on both surfaces within the bar, but only further from the
+    /// intersection than the bar and the run's rounding floor: its certificate says how far.
+    /// The dense cubic is written beside it, and the closer of the two kept ([`nearer`]).
+    Loose(Box<Branch>),
+    /// The march could not solve or prove it, or its residuals passed the bar.
     Refused,
 }
 
@@ -5757,10 +5763,12 @@ fn on_seams(
 /// march's step and proved span by span by its certificate at an eighth of the bar
 /// ([`super::march::through`]). [`Proof::Cubic`] where a run ends at a crossing node or a
 /// pole (of `nodes`): that route is chosen up front, and [`branch`] writes it.
-/// [`Proof::Refused`] where the march cannot solve or prove it, where its residuals pass the
-/// bar, or where its distance to the intersection passes the larger of the bar and the run's
-/// rounding floor: [`branch`] writes it then too, scx's own fallback (PF1216,
-/// [`Owed::ScxRetry`]).
+/// [`Proof::Refused`] where the march cannot solve or prove it, or where its residuals pass the
+/// bar: [`branch`] writes it then too, scx's own fallback (PF1216, [`Owed::ScxRetry`]).
+/// So it does where the distance to the intersection passes the larger of the bar and the run's
+/// rounding floor on a branch the march took by samples in part. [`Proof::Loose`] where a branch
+/// proved throughout misses by that distance alone: it is kept, with that distance, unless
+/// [`branch`]'s is closer.
 ///
 /// The floor (row PF5303, ruled 12-17 (a), [`super::march::rounding_floor`]) is read from the
 /// traced points alone: the least distance the march's Krawczyk test can prove at each, the
@@ -5810,7 +5818,7 @@ fn proved(
     // (`Ends::Closed`); at a seam node it is an arc from the node back to it.
     let looped = closed && matches!(ends, [End::Rim(_), End::Rim(_)]);
     let Some(mut b) = super::march::through(
-        surfaces, extents, &pts, looped, tol, out.floor, out.rule, budget, stop,
+        surfaces, extents, &pts, looped, tol, out.floor, out.bar, out.rule, budget, stop,
     )?
     else {
         return Ok(Proof::Refused);
@@ -5824,11 +5832,16 @@ fn proved(
     }
     // The distance's bar is the larger of the tolerance's and the run's rounding floor
     // (row PF5303), a function of the traced points alone.
+    let mut loose = false;
     // perf: the floor is read only for a proof past the tolerance's bar, whose answer it
     // decides; a run within that bar is kept whatever the floor.
     if d.mm() > out.bar {
         let floor = super::march::rounding_floor(surfaces, extents, &pts, budget, stop)?;
-        if d.mm() > floor {
+        loose = d.mm() > floor;
+        // A branch with a span the march's sampled arm took claims what its samples read, no
+        // proof to weigh against the cubic's: past the bar the cubic writes it, as before (two
+        // rods leaning 0.1 degrees, read at 3.6e-3 in 7 pieces, were refused as uncertified).
+        if loose && b.certificate.read.is_some() {
             return Ok(Proof::Refused);
         }
     }
@@ -5836,7 +5849,23 @@ fn proved(
         [a, e] if closed && matches!((a, e), (End::Rim(_), End::Rim(_))) => Ends::Closed,
         [start, end] => Ends::Open { start, end },
     };
-    Ok(Proof::Proved(Box::new(b)))
+    let b = Box::new(b);
+    Ok(if loose {
+        Proof::Loose(b)
+    } else {
+        Proof::Proved(b)
+    })
+}
+
+/// Whether the march's branch `march`, proved past the bar ([`Proof::Loose`]), claims no more
+/// than the dense cubic `dense` of the same run: both bounds are proved, so the lesser is the
+/// closer answer, often in far fewer pieces too (#1968: 6.6e-7 against 1.6e-5, in a twentieth
+/// of them).
+fn nearer(march: &Branch, dense: &Branch) -> bool {
+    matches!(
+        (march.certificate.curve, dense.certificate.curve),
+        (CurveBound::ToIntersection(m), CurveBound::ToIntersection(d)) if m.mm() <= d.mm()
+    )
 }
 
 /// A run's vertices as a branch reads them (module docs), oriented along `n_a x n_b`, and its
@@ -9491,6 +9520,7 @@ pub(super) fn traced(
                 continue;
             }
             let over = over?;
+            let mut loose = None;
             let refused = match proved(
                 (&out, &over),
                 &vs,
@@ -9512,6 +9542,10 @@ pub(super) fn traced(
                     continue;
                 }
                 Proof::Cubic => false,
+                Proof::Loose(b) => {
+                    loose = Some(b);
+                    true
+                }
                 Proof::Refused => true,
             };
             // The march solved its ends on the seam itself (PF1528); the cubic's are moved
@@ -9583,6 +9617,14 @@ pub(super) fn traced(
                 (written, ..) => written?,
             };
             if let Some(mut b) = written {
+                // Past the bar both ways: the closer one, with the distance it reached, which
+                // the caller judges as any loose branch's. The march's is a proof of its own and
+                // owes no retry.
+                if let Some(m) = loose.filter(|m| nearer(m, &b)) {
+                    traced.branches.push(*m);
+                    hulls.push(hull);
+                    continue;
+                }
                 if grazes {
                     // Owed::RimCornerLeave (row PF8326, the proof row PF8507): the run comes
                     // from a piece where a curve leaves a rim of both surfaces at a corner, and
