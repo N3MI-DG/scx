@@ -47,14 +47,17 @@ pub(super) const fn refine_work(spans: u64) -> u64 {
 
 /// The splits past [`NODE_DEPTH`] that [`March::certify`] may make on `spans` spans for the
 /// caller's need ([`March::need`]), and the work they cost: a split solves one vertex and
-/// tests two spans, and each pass past that depth costs one unit. As much again as the splits
+/// tests two spans, each pass past that depth costs one unit, and the least bound the run can
+/// have reads each vertex once ([`March::least`]). As much again as the splits
 /// to [`NODE_DEPTH`]: at a near-tangent place a few spans of a thousand need them (#1968: 11 of
 /// 1,428). Counted apart from the budget, so a run whose splits do not help keeps the bounds it has.
 pub(super) const fn deep_work(spans: u64) -> (u64, u64) {
     let splits = spans.saturating_mul(1 << NODE_DEPTH);
     (
         splits,
-        splits.saturating_mul(3).saturating_add(MAX_DEPTH as u64),
+        splits
+            .saturating_mul(4)
+            .saturating_add(MAX_DEPTH as u64 + 1),
     )
 }
 
@@ -1262,7 +1265,10 @@ impl March<'_, '_> {
                     // The run claims its loosest span's bound, so none needs one under the
                     // least the test can prove at the run's worst vertex.
                     // perf: read once a run, and only for one with a span past the need.
-                    let least = *least.get_or_insert_with(|| self.least(&vs));
+                    let least = match least {
+                        Some(l) => l,
+                        None => *least.insert(self.least(&vs)?),
+                    };
                     let left = self.deeper.checked_sub(1).filter(|_| p.dist > least);
                     verdict = if let Some(left) = left {
                         self.deeper = left;
@@ -2375,14 +2381,19 @@ impl March<'_, '_> {
 
     /// The greatest [`point_floor`] over the vertices `vs`: the least distance to the
     /// intersection the test can prove of a run through them all. 0 where a side has no NURBS
-    /// form or no vertex gives a floor.
-    fn least(&self, vs: &[Vert]) -> f64 {
-        let (Some(na), Some(nb)) = (&self.side(0).n, &self.side(1).n) else {
-            return 0.0;
-        };
-        vs.iter()
-            .filter_map(|v| point_floor([na, nb], v.uv))
-            .fold(0.0, f64::max)
+    /// form or no vertex gives a floor. One unit a vertex.
+    fn least(&mut self, vs: &[Vert]) -> Result<f64, SsiError> {
+        let mut least = 0.0_f64;
+        for v in vs {
+            self.budget.charge(1)?;
+            self.stop.check()?;
+            if let (Some(na), Some(nb)) = (&self.side(0).n, &self.side(1).n)
+                && let Some(d) = point_floor([na, nb], v.uv)
+            {
+                least = least.max(d);
+            }
+        }
+        Ok(least)
     }
 
     /// The sampled arm of `DecisionSite::MarchCert` for the span from `a` to `b` (its cubic

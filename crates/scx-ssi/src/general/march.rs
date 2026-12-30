@@ -1984,8 +1984,9 @@ pub(super) fn reader<'a, 'b>(
 /// not solve or a span will not prove. `closed`: the last point is the first, and the branch
 /// is a loop. `need`: the bound the caller needs of the branch's distance to the
 /// intersection, for which its loosest spans are split on past `NODE_DEPTH`; the branch may
-/// still miss it, and its certificate says what it reached. Errs only when the budget or the
-/// stop cuts it.
+/// still miss it, and its certificate says what it reached. `None`: every span keeps the bound
+/// it has there. Also whether a span was split so: only then can the answer differ from the one
+/// without a need. Errs only when the budget or the stop cuts it.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn through(
     surfaces: [&Surface; 2],
@@ -1994,14 +1995,14 @@ pub(super) fn through(
     closed: bool,
     tol: f64,
     res: f64,
-    need: f64,
+    need: Option<f64>,
     rule: Rule,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Branch>, SsiError> {
+) -> Result<(Option<Branch>, bool), SsiError> {
     let n = pts.len();
     if n < 2 || (closed && n < 4) {
-        return Ok(None);
+        return Ok((None, false));
     }
     // The run may cost at most the work its rules allow (a branch that will not prove, as
     // along a crease, gives up there): a few units a traced point for thinning, what it
@@ -2020,21 +2021,24 @@ pub(super) fn through(
         thinned(&mut m, pts, closed)
     })?;
     let Some(verts) = verts else {
-        return Ok(None);
+        return Ok((None, false));
     };
     let spans = verts.len().saturating_sub(1) as u64;
-    let (deeper, deep) = certify::deep_work(spans);
+    let (deeper, deep) = need.map_or((0, 0), |_| certify::deep_work(spans));
+    let mut split = false;
     let prove = certify::refine_work(spans)
         .saturating_add(thin.saturating_sub(spent))
         .saturating_add(deep);
     let (b, _) = on_share(budget, prove, |own| {
         let mut m = March::new(surfaces, extents, &[], tol, res, None, own, stop)?;
         m.rule = rule;
-        (m.need, m.deeper) = (Some(need), deeper);
+        (m.need, m.deeper) = (need, deeper);
         m.joined_by(|| pts.iter().map(|(uv, _)| *uv));
-        proved_through(&mut m, verts, pts, closed)
+        let b = proved_through(&mut m, verts, pts, closed);
+        split = m.deeper < deeper;
+        b
     })?;
-    Ok(b)
+    Ok((b, split))
 }
 
 /// `work` on its own budget of `share` units, charged to the caller's `budget` either way,

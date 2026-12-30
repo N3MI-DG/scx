@@ -5770,6 +5770,11 @@ fn on_seams(
 /// proved throughout misses by that distance alone: it is kept, with that distance, unless
 /// [`branch`]'s is closer.
 ///
+/// The run is asked to the bar, for which the march splits its loosest spans deeper (#1968).
+/// Those splits give up the bounds the spans had, and a half may prove none, or a looser one, so
+/// where they end in no proof within the bar or the floor the run is proved once more without
+/// them: one that has a proof without them is never lost to them.
+///
 /// The floor (row PF5303, ruled 12-17 (a), [`super::march::rounding_floor`]) is read from the
 /// traced points alone: the least distance the march's Krawczyk test can prove at each, the
 /// surfaces' enclosures' rounding at the point's size over the angle they cross at, and its
@@ -5817,10 +5822,40 @@ fn proved(
     // A run that returns to its start is a loop only where both its ends are on the rim
     // (`Ends::Closed`); at a seam node it is an arc from the node back to it.
     let looped = closed && matches!(ends, [End::Rim(_), End::Rim(_)]);
-    let Some(mut b) = super::march::through(
-        surfaces, extents, &pts, looped, tol, out.floor, out.bar, out.rule, budget, stop,
-    )?
-    else {
+    let mut asked = |need: Option<f64>| {
+        let (b, split) = super::march::through(
+            surfaces, extents, &pts, looped, tol, out.floor, need, out.rule, budget, stop,
+        )?;
+        let run = (surfaces, extents, &pts[..]);
+        let proof = judged(out, run, b, ends, closed, budget, stop)?;
+        Ok::<_, SsiError>((proof, split))
+    };
+    let (deep, split) = asked(Some(out.bar))?;
+    if !split || matches!(deep, Proof::Proved(_)) {
+        return Ok(deep);
+    }
+    // perf: a second proof of the run, only where the deeper splits were made and failed it.
+    let (plain, _) = asked(None)?;
+    Ok(match (deep, plain) {
+        (Proof::Loose(d), Proof::Loose(p)) => Proof::Loose(if nearer(&d, &p) { d } else { p }),
+        (deep @ Proof::Loose(_), Proof::Refused) => deep,
+        (_, plain) => plain,
+    })
+}
+
+/// What [`proved`] makes of the march's branch `b` through the traced points of `run` (the
+/// surfaces, their extents and the points): held to `out`'s bar, or the run's rounding floor.
+#[allow(clippy::type_complexity)]
+fn judged(
+    out: &Out<'_>,
+    (surfaces, extents, pts): ([&Surface; 2], [&Extent2d; 2], &[([Point2; 2], Point3)]),
+    b: Option<Branch>,
+    ends: [End; 2],
+    closed: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Proof, SsiError> {
+    let Some(mut b) = b else {
         return Ok(Proof::Refused);
     };
     let within = |o: &OnSurface| matches!(o, OnSurface::Within(l) if l.mm() <= out.bar);
@@ -5836,7 +5871,7 @@ fn proved(
     // perf: the floor is read only for a proof past the tolerance's bar, whose answer it
     // decides; a run within that bar is kept whatever the floor.
     if d.mm() > out.bar {
-        let floor = super::march::rounding_floor(surfaces, extents, &pts, budget, stop)?;
+        let floor = super::march::rounding_floor(surfaces, extents, pts, budget, stop)?;
         loose = d.mm() > floor;
         // A branch with a span the march's sampled arm took claims what its samples read, no
         // proof to weigh against the cubic's: past the bar the cubic writes it, as before (two
