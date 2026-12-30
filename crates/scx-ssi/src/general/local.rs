@@ -43,6 +43,10 @@
 //! the grid of `s / 4` ([`step`]). A smaller pair keeps the grid of `4s`, where its rounding is
 //! nothing to the proof, and so does one with a NURBS side, all of whose control points would
 //! have to move exactly.
+//!
+//! The finer grid is not better for every pair: where two surfaces touch almost exactly, the answer
+//! depends on the frame's place at any size, and a small such pair could claim more on it than on the
+//! grid of `4s`.
 
 use std::sync::Arc;
 
