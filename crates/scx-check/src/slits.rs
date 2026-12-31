@@ -63,10 +63,25 @@ pub(crate) fn run(
         |only| only.iter().filter_map(|&f| body.face(f)).collect(),
     );
     for face in faces {
+        // perf: the edges it uses twice, few or none, before anything is read of an edge
+        let mut ids: Vec<EdgeId> = (face.record().loops.iter())
+            .flat_map(|l| l.uses.iter().map(|u| u.edge))
+            .collect();
+        ids.sort_unstable();
+        let is_twice = |e: EdgeId| {
+            let from = ids.partition_point(|&x| x < e);
+            ids.get(from + 1) == Some(&e)
+        };
+        if ids.windows(2).all(|w| matches!(w, [a, b] if a != b)) {
+            continue;
+        }
         // Each use with a pcurve of an edge with a curve, by edge.
         let mut uses: Vec<(EdgeId, &Curve2, f64)> = Vec::new();
         for u in face.uses() {
             let e = u.edge();
+            if !is_twice(e.id()) {
+                continue;
+            }
             let (EdgeShape::Curve { interval, .. }, UseGeom::Pcurve { curve, .. }) =
                 (e.shape(), u.geom())
             else {
