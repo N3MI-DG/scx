@@ -89,7 +89,61 @@ fn scan(rec: &FaceRecord) -> Vec<Failed> {
     out
 }
 
+/// [`scan`] of the questions about a loop of `fresh` alone.
+fn scan_since(rec: &FaceRecord, fresh: &[bool]) -> Vec<Failed> {
+    let all: Vec<_> = rec.loops.iter().map(|lp| Alone::of(rec, lp)).collect();
+    let holds = |a: &Alone, p| a.holds::<()>(p, &mut |_| Ok(())).unwrap();
+    let outer = all.first().filter(|a| a.ccw == Some(true));
+    let first = usize::from(outer.is_some());
+    let mut out = Vec::new();
+    for (inner, lp) in rec.loops.iter().enumerate().skip(first) {
+        let Some(p) = sample(lp) else { continue };
+        let asked = |j: usize| j != inner && (fresh[inner] || fresh[j]);
+        let side = outer.filter(|_| asked(0)).and_then(|o| holds(o, p));
+        let failed = match side {
+            Some(side @ (UvSide::Outside | UvSide::Near)) => Some((None, side)),
+            _ => (first..all.len())
+                .find(|&j| asked(j) && holds(&all[j], p) == Some(UvSide::Inside))
+                .map(|j| (Some(j), UvSide::Inside)),
+        };
+        out.extend(failed.map(|(within, side)| Failed {
+            inner,
+            within,
+            side,
+        }));
+    }
+    out
+}
+
+/// [`unnested_since`] against the scan, for each loop changed alone, each two, all and none, with the boxes
+/// kept with the face and without.
+fn compare_since(rec: &FaceRecord) {
+    let n = rec.loops.len();
+    let mut sets = vec![vec![false; n], vec![true; n]];
+    let some = |on: [usize; 2]| (0..n).map(|k| on.contains(&k)).collect::<Vec<_>>();
+    // of a long list, its ends and some between
+    let few: Vec<usize> = (0..n)
+        .filter(|k| n <= 12 || k % (n / 6) == 0 || k + 1 == n)
+        .collect();
+    sets.extend(
+        few.iter()
+            .flat_map(|&i| few.iter().map(move |&j| some([i, j]))),
+    );
+    let cold = FaceRecord::new(rec.surface.clone(), rec.sides, rec.loops.clone());
+    let warm = cold.clone();
+    let _ = warm.is_bounded_region();
+    for fresh in &sets {
+        let expected = scan_since(rec, fresh);
+        for rec in [&cold, &warm] {
+            let found = unnested_since(rec, fresh, |_| Ok::<_, ()>(())).unwrap();
+            assert_eq!(found, expected, "{fresh:?}");
+        }
+    }
+    assert_eq!(scan_since(rec, &vec![true; n]), scan(rec));
+}
+
 fn compare(rec: &FaceRecord, expected: &[(usize, Option<usize>)]) -> u64 {
+    compare_since(rec);
     let mut budget = Budget::new(u64::MAX);
     let found = unnested(rec, |n| budget.charge(n)).unwrap();
     assert_eq!(found, scan(rec));
@@ -424,4 +478,27 @@ fn two_loops_of_many_edges_are_paid_for_as_they_are_read() {
             assert_eq!(seen, late + 1);
         }
     }
+}
+
+/// One more hole in a plate of many is asked against the outline alone, and reads two loops.
+#[test]
+fn one_more_hole_is_asked_about_alone() {
+    let grid = |n: u32| (0..n).map(|k| hole(f64::from(k % 40), f64::from(k / 40), 0.3));
+    let work = |n: u32| {
+        let mut loops = vec![circle(100.0, Sense::Forward)];
+        loops.extend(grid(n));
+        loops.push(hole(-20.0, -20.0, 0.3));
+        let rec = plane(loops);
+        let _ = rec.is_bounded_region();
+        let mut fresh = vec![false; rec.loops.len()];
+        *fresh.last_mut().unwrap() = true;
+        let mut asks = 0;
+        let count = |w| {
+            asks += u64::from(matches!(w, Work::Ask));
+            Ok::<_, ()>(())
+        };
+        assert_eq!(unnested_since(&rec, &fresh, count).unwrap(), []);
+        asks
+    };
+    assert_eq!((work(10), work(400)), (1, 1));
 }

@@ -160,6 +160,7 @@ use crate::carried;
 use crate::clearance;
 use crate::cross::{self, Touching};
 use crate::curves;
+use crate::edited::Edited;
 use crate::error::CheckError;
 use crate::fold;
 use crate::gaps::{self, Found};
@@ -2249,14 +2250,15 @@ pub fn check_since(
 /// asking what [`check`] asks under `scope` and no more, with the gaps, the folds and the loops' pairs
 /// scoped as [`check_since`] scopes them (row `PF2822`): under [`Scope::Feature`] an edge's gaps are
 /// asked only where [`Brep::edges_since`] lists it, a face's folds only where [`faces_since`]
-/// does, two edges of a face only where one is in a loop the edit made or changed, and every other
+/// does, two edges of a face, and whether one loop is within another, only where one is in, or is, a loop
+/// the edit made or changed, and every other
 /// edge, face and pair is taken as `base` passed it. No face pair is asked under
 /// [`Scope::Feature`], as [`check`] asks none; that is what sets it apart from [`check_since`],
 /// which also asks the pairs the edit could have changed. Under every other scope it asks what
 /// [`check`] asks. Reads only.
 ///
-/// The findings are [`check`]'s under `scope`, less the gaps, the folds and the crossings of a face's own
-/// edges `base` already had on edges, faces and loops the edit left as they were (the caller checked
+/// The findings are [`check`]'s under `scope`, less the gaps, the folds, the loops not nested and the crossings
+/// of a face's own edges `base` already had on edges, faces and loops the edit left as they were (the caller checked
 /// `base` at its own feature), and less the creases of the surfaces `base` has a face on, as [`check_since`] leaves them out.
 /// The records past the ratio limit and the curves' shapes `base` had are told apart, in
 /// [`Findings::carried`].
@@ -2561,7 +2563,18 @@ fn checked(
         {
             flaws = health::less_creases_of(flaws, body, base, budget, cx.stop)?;
         }
-        let unnested = nest_loops::run(body, budget, cx.stop)?;
+        // `since` is of an edit, under `Scope::Feature` alone
+        let moved = since
+            .as_ref()
+            .filter(|_| edit.is_some_and(|e| !e.every_face))
+            .map(|(_, records)| crate::touched_faces(body, records));
+        let edited = match (&since, moved.as_deref(), only.as_deref()) {
+            (Some((base, _)), Some(faces), Some(edges)) => {
+                Some(Edited::new(body, base, faces, edges))
+            }
+            _ => None,
+        };
+        let unnested = nest_loops::run(body, edited.as_ref(), budget, cx.stop)?;
         list.extend(found.list);
         list.extend(clear.list);
         list.extend(twins.list);
@@ -2634,27 +2647,13 @@ fn checked(
                 }
                 vanishing_touches = crossed.touches;
             }
-            // `since` is of an edit, under `Scope::Feature` alone
-            let moved = since
-                .as_ref()
-                .filter(|_| edit.is_some_and(|e| !e.every_face))
-                .map(|(_, records)| crate::touched_faces(body, records));
             let folds = fold::run(body, moved.as_deref(), budget, cx.stop)?;
             list.extend(folds.list);
             undecided.extend(folds.undecided);
             unchecked.extend(folds.unchecked);
             list.extend(pinched_walls::run(body, budget, cx.stop)?);
             list.extend(slits::run(body, budget, cx.stop)?);
-            let edited = match (&since, moved.as_deref(), only.as_deref()) {
-                (Some((base, _)), Some(faces), Some(edges)) => Some(loops::Edited {
-                    now: body,
-                    base,
-                    faces,
-                    edges,
-                }),
-                _ => None,
-            };
-            let looped = loops::run(body, edited, budget, cx.stop)?;
+            let looped = loops::run(body, edited.as_ref(), budget, cx.stop)?;
             list.extend(looped.list);
             // read before the site below may file one of them as owed
             short |= looped.short || looped.undecided.iter().any(Undecided::ran_short);

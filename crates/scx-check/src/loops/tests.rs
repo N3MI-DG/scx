@@ -2174,17 +2174,13 @@ fn after(base: &Brep, now: &Brep) -> (Option<Asked>, u64) {
     let since = now.changed_since(base).unwrap();
     let edges = now.edges_since(base, &since);
     let faces = crate::touched_faces(now, &since);
-    let edit = Edited {
-        now,
-        base,
-        faces: &faces,
-        edges: &edges,
-    };
+    let edit = Edited::new(now, base, &faces, &edges);
     let (mut budget, stop) = (Budget::new(1 << 32), Stop::new());
-    let found = run(now, Some(edit), &mut budget, &stop).unwrap();
+    let found = run(now, Some(&edit), &mut budget, &stop).unwrap();
     assert!(found.list.is_empty() && found.undecided.is_empty());
     let face = now.faces().next().unwrap();
-    let asked = (edit.faces().contains(&face.id())).then(|| edit.asked(face).unwrap());
+    let asked =
+        (faces_after(&edit).contains(&face.id())).then(|| Asked::after(&edit, face).unwrap());
     (asked, budget.used())
 }
 
@@ -2234,13 +2230,9 @@ fn a_loop_near_a_new_one_is_read() {
             now.edges_since(&base, &since),
             crate::touched_faces(&now, &since),
         );
-        let edit = Edited {
-            now: &now,
-            base: &base,
-            faces: &faces,
-            edges: &edges,
-        };
-        edit.asked(now.faces().next().unwrap()).unwrap().loops
+        let edit = Edited::new(&now, &base, &faces, &edges);
+        let face = now.faces().next().unwrap();
+        Asked::after(&edit, face).unwrap().loops
     };
     assert_eq!(read(1.5 * zone), [false, true, false, true]);
     assert_eq!(read(1e-2), [false, false, false, true]);

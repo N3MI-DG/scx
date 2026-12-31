@@ -137,7 +137,6 @@
 //! halvings of an edge against itself, is [`Why::Ceiling`]. Each pair has at most one undecided
 //! entry, its first; a share spent after that is told apart from it ([`Found::short`]).
 
-use std::cell::OnceCell;
 use std::collections::BTreeSet;
 use std::collections::btree_map::{BTreeMap, Entry};
 use std::ops::ControlFlow;
@@ -145,8 +144,7 @@ use std::rc::Rc;
 
 use scx_algo::box_tree::{BoxTree, Overlaps};
 use scx_brep::{
-    Brep, Edge, EdgeId, EdgeShape, EdgeUse, Face, FaceId, LoopRecord, UseGeom, VertexId,
-    ends_rounding,
+    Brep, Edge, EdgeId, EdgeShape, Face, FaceId, LoopRecord, UseGeom, VertexId, ends_rounding,
 };
 use scx_curve::{Circle, Curve, Curve2, CurveError};
 use scx_num::budget::{Budget, Stop};
@@ -164,6 +162,7 @@ use scx_surface::{Aim, Bracket, GapError, Short, Surface, curve_curve_gap};
 
 use crate::clearance::{Extent, Limit, Off, Place, Sought, seek};
 use crate::cross::off_curve;
+use crate::edited::{Changed, Edited};
 use crate::error::CheckError;
 use crate::findings::{Finding, Undecided, Why};
 use crate::gaps::{Found, NEAR, reach, stated};
@@ -205,19 +204,6 @@ const WINDOWS: usize = 40;
 /// are unit and perpendicular to a few ulps, and this is thousands.
 const FRAME: f64 = 1e-12;
 
-/// What an edit made or changed in the body it started from (module doc, after an edit).
-#[derive(Clone, Copy)]
-pub(crate) struct Edited<'a> {
-    /// The body asked about.
-    pub(crate) now: &'a Brep,
-    /// The body before.
-    pub(crate) base: &'a Brep,
-    /// The faces the edit could have moved ([`crate::touched_faces`]), in id order.
-    pub(crate) faces: &'a [FaceId],
-    /// The edges whose own geometry differs ([`Brep::edges_since`]), in id order.
-    pub(crate) edges: &'a [EdgeId],
-}
-
 /// What is asked of a face after an edit.
 struct Asked {
     /// The edges with a use in a loop the edit made or changed: a pair without one of them is the base's.
@@ -226,57 +212,44 @@ struct Asked {
     loops: Vec<bool>,
 }
 
-impl Edited<'_> {
-    /// The faces that are asked at all: those the edit could have moved, and those with an edge that is
-    /// asked against itself.
-    ///
-    /// perf: one pass over the edges finds the splines, so a face the edit left alone is not looked at.
-    fn faces(&self) -> BTreeSet<FaceId> {
-        let splines = self.now.edges().filter(|e| is_spline(*e));
-        (self.faces.iter().copied())
-            .chain(splines.flat_map(|e| e.fins().map(|fin| fin.face)))
-            .collect()
-    }
+/// The faces that are asked at all after `edit`: those it could have moved, and those with an edge that is
+/// asked against itself.
+///
+/// perf: one pass over the edges finds the splines, so a face the edit left alone is not looked at.
+fn faces_after(edit: &Edited<'_>) -> BTreeSet<FaceId> {
+    let splines = edit.now.edges().filter(|e| is_spline(*e));
+    (edit.faces().iter().copied())
+        .chain(splines.flat_map(|e| e.fins().map(|fin| fin.face)))
+        .collect()
+}
 
-    /// What is asked of `f`, one of [`Self::faces`]. `None` where that cannot be told and every pair is: the
-    /// base has no such face, or an edge of a loop left as it was is in another loop too, so the boundary
-    /// runs from one into the other.
+impl Asked {
+    /// What is asked of `f`, one of [`faces_after`] `edit`. `None` where every pair is: the face is new, or an
+    /// edge of a loop left as it was is in another loop too, so the boundary runs from one into the other.
     ///
     /// perf: a loop left as it was is read only where an edge of it comes near a changed loop, or is asked
     /// against itself. Two edges whose boxes ([`Edge::bounding_box`], each grown by at least the edge's
     /// reach) stand apart are further apart than their allowance, so no pair the search would open is
     /// passed over. The box is kept with the edge's record from one feature to the next.
-    fn asked(&self, f: Face<'_>) -> Option<Asked> {
+    fn after(edit: &Edited<'_>, f: Face<'_>) -> Option<Self> {
         let new = &f.record().loops;
-        if self.faces.binary_search(&f.id()).is_err() {
-            return Some(Asked {
-                fresh: BTreeSet::new(),
-                loops: vec![true; new.len()],
-            });
-        }
-        let old = &self.base.face(f.id())?.record().loops;
-        let first = |l: &LoopRecord| l.uses.first().map(|u| u.edge);
-        // The loops before by their first edge, for one that is not at its old place. Of two that start on
-        // one edge the last is kept, and the other is asked again.
-        let by_first = OnceCell::new();
-        let was = |k: usize, l: &LoopRecord| {
-            old.get(k).filter(|w| first(w) == first(l)).or_else(|| {
-                let map: &BTreeMap<EdgeId, &LoopRecord> = by_first
-                    .get_or_init(|| old.iter().filter_map(|w| Some((first(w)?, w))).collect());
-                map.get(&first(l)?).copied()
-            })
+        let mut loops = match edit.of(f.id()) {
+            Changed::No => {
+                return Some(Self {
+                    fresh: BTreeSet::new(),
+                    loops: vec![true; new.len()],
+                });
+            }
+            Changed::Face => return None,
+            Changed::Loops(l) => l.to_vec(),
         };
-        let changed = |u: &EdgeUse| self.edges.binary_search(&u.edge).is_ok();
-        let mut loops: Vec<bool> = (new.iter().enumerate())
-            .map(|(k, l)| !was(k, l).is_some_and(|w| same_run(l, w)) || l.uses.iter().any(changed))
-            .collect();
         let fresh: BTreeSet<EdgeId> = (new.iter().zip(&loops))
             .filter(|(_, fresh)| **fresh)
             .flat_map(|(l, _)| l.uses.iter().map(|u| u.edge))
             .collect();
         // `None` where a changed edge has no box: every loop is read.
         let near: Option<Vec<Extent3d>> = (fresh.iter())
-            .filter_map(|e| self.now.edge(*e))
+            .filter_map(|e| edit.now.edge(*e))
             .filter(|e| is_curve(*e))
             .map(Edge::bounding_box)
             .collect();
@@ -290,21 +263,15 @@ impl Edited<'_> {
         };
         for (l, read) in new.iter().zip(&mut loops).filter(|(_, fresh)| !**fresh) {
             for u in &l.uses {
-                let e = self.now.edge(u.edge)?;
+                let e = edit.now.edge(u.edge)?;
                 if in_two_loops(f.id(), l, e) {
                     return None;
                 }
                 *read = *read || (is_curve(e) && (is_spline(e) || meets(e)));
             }
         }
-        Some(Asked { fresh, loops })
+        Some(Self { fresh, loops })
     }
-}
-
-/// Whether two loops run through the same edges the same way, in the same order from the same first one.
-fn same_run(a: &LoopRecord, b: &LoopRecord) -> bool {
-    a.uses.len() == b.uses.len()
-        && (a.uses.iter().zip(&b.uses)).all(|(x, y)| x.edge == y.edge && x.sense == y.sense)
 }
 
 /// Whether `face`, whose loop `l` has a use of `e`, has another in another loop.
@@ -332,20 +299,25 @@ fn is_spline(e: Edge<'_>) -> bool {
 /// have changed (see the module doc).
 pub(crate) fn run(
     body: &Brep,
-    edit: Option<Edited<'_>>,
+    edit: Option<&Edited<'_>>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Found, CheckError> {
     let mut out = Found::default();
     let faces: Vec<Face<'_>> = edit.map_or_else(
         || body.faces().collect(),
-        |e| e.faces().into_iter().filter_map(|f| body.face(f)).collect(),
+        |e| {
+            faces_after(e)
+                .into_iter()
+                .filter_map(|f| body.face(f))
+                .collect()
+        },
     );
     let n = faces.len();
     let (mut read, far) = (Read::new(), Extent::of(body, stop));
     for (i, f) in faces.into_iter().enumerate() {
         stop.check().map_err(|_| CheckError::Cancelled)?;
-        let asked = edit.and_then(|e| e.asked(f));
+        let asked = edit.and_then(|e| Asked::after(e, f));
         if asked.as_ref().is_some_and(|a| !a.loops.contains(&true)) {
             continue;
         }
