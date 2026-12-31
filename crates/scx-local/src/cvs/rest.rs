@@ -232,7 +232,9 @@ fn settled_before(body: &Brep, before: &Findings, f: &Finding) -> bool {
 ///
 /// The body stands, owing [`Owed::EditPairs`], where a question about a face of the edit is not
 /// settled, and where the result has a fault that the check of the body before does not settle
-/// it was free of ([`settled_before`]). Either check cut short by the budget ends the edit as
+/// it was free of ([`settled_before`]). A pair that `body`'s own check left undecided, both of it as it was, is not
+/// asked again: that debt belongs to the feature that made the pair and stays noted on the body, and
+/// [`Scope::Full`] lists the pair. Either check cut short by the budget ends the edit as
 /// out of work, before any fault is named. The work is charged to `budget`, the edit's.
 // perf: a proving check of the result for each net edit of a solid (PF5257, PF6870), as the pin
 // runs two, of the body and of its result; the body's own only where the result has a fault.

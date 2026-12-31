@@ -1446,7 +1446,8 @@ impl Leaves {
 /// With `only`, the edges an edit made or changed ([`Brep::edges_since`]) in id order, those alone are asked: an
 /// edge's order is told by the edge, its fins and their faces. Where `proofs` defers, every other one is listed as
 /// owing [`Owed::RadialOrderAtPoint`] unasked, as the check of the body before owed it too; where it proves, it is
-/// taken as passed there.
+/// taken as passed there. An order that rests on an estimated lens is listed as owing [`Owed::LensBends`] under every
+/// mode until its edge is asked again: a debt is not proved for not being asked.
 pub(crate) fn run(
     body: &Brep,
     only: Option<&[EdgeId]>,
@@ -1466,6 +1467,12 @@ pub(crate) fn run(
     if !proofs.proves() {
         let owing = left.iter().map(|e| (e.id(), Owed::RadialOrderAtPoint));
         out.unchecked.extend(owing);
+    }
+    // perf: only an edge of three fins or more has a lens; one reading at its middle, no certificate
+    for e in left.iter().filter(|e| e.fins().len() > 2) {
+        stop.check().map_err(|_| CheckError::Cancelled)?;
+        let owed = Edgewise::new(*e, zone).and_then(|w| w.lens_owed());
+        out.unchecked.extend(owed.map(|owed| (e.id(), owed)));
     }
     let n = edges.len();
     for (i, edge) in edges.into_iter().enumerate() {

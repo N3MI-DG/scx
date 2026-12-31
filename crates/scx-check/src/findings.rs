@@ -140,7 +140,7 @@
 use std::collections::BTreeSet;
 
 use crate::knee::Knee;
-use scx_brep::op::Cx;
+use scx_brep::op::{Cx, Warning, WarningKind};
 use scx_brep::{
     Brep, CrossProof, CrossWhy, EdgeId, Entity, FaceId, Fin, ShellId, Since, UseProof, VertexId,
 };
@@ -1780,6 +1780,22 @@ fn own_deferrals(body: &Brep, only: Option<&[EdgeId]>) -> Vec<(Entity, Owed)> {
     out
 }
 
+/// What `body` owes of the pairs a local edit before this one left undecided ([`Owed::EditPairs`]), where `base`
+/// owed it already: none of them is asked again for an edit elsewhere, and none is proved by that. The debt stays on
+/// the body through its edits ([`Brep::noted`]).
+fn pairs_left(body: &Brep, base: &Brep) -> Vec<(Entity, Owed)> {
+    let is_owed = |b: &Brep| b.noted().iter().any(|n| n.owes() == Some(Owed::EditPairs));
+    if !is_owed(base) || !is_owed(body) {
+        return Vec::new();
+    }
+    let of = |w: Warning| match w.kind {
+        WarningKind::Sampled { owed } if owed == Owed::EditPairs => Some((w.entity, owed)),
+        _ => None,
+    };
+    let all = scx_brep::op::marked(Vec::new(), body);
+    all.into_iter().filter_map(of).collect()
+}
+
 /// Each face of `body` whose surface is defined on an estimate, with what it owes
 /// ([`scx_surface::Surface::rests_on`], row PF7215): what the check proves of it, it proves of the
 /// surface so defined.
@@ -2226,8 +2242,14 @@ pub fn check_proved(
 /// The radial order ([`Finding::RadialOrder`]) is asked of the edges [`Brep::edges_since`] lists alone. In a cx that
 /// does not prove, every other curve edge with two fins or more is listed as owing [`Owed::RadialOrderAtPoint`]
 /// without being asked, as `base`'s check owed it too: [`Findings::is_proved`] is not true for an edge nobody
-/// looked at. In one that proves, such an edge is taken as `base` passed it, with no entry. [`check_feature`] and
+/// looked at. In one that proves, such an edge is taken as `base` passed it, with no entry. An order that rests on an
+/// estimated lens is listed as owing [`Owed::LensBends`] in every mode, asked or not. [`check_feature`] and
 /// [`Scope::Full`] ask every edge.
+///
+/// Where `base` has a pair a local edit left undecided ([`Owed::EditPairs`], [`Brep::noted`]), the debt belongs to
+/// the feature that made the pair: a later one does not ask it again, and [`Scope::Full`] does and lists it. So
+/// that [`Findings::is_proved`] doesn't turn true for a pair nobody asked, `base`'s debt is listed in
+/// [`Findings::unchecked`], at the entity it is recorded on or at the outside region.
 ///
 /// A crease ([`Flaw::Crease`](scx_surface::Flaw::Crease)) of a surface `base` has a face on is
 /// not listed again, whether or not the edit trimmed the face (row PF11304): it is the surface's
@@ -2281,7 +2303,9 @@ pub fn check_since(
 /// [`Findings::carried`].
 /// An edge's radial order is asked where its gaps are; in a cx that does not prove, every other curve edge with two
 /// fins or more is listed as owing [`Owed::RadialOrderAtPoint`] unasked, so [`Findings::is_proved`] stays false for
-/// it, and in one that proves it is taken as `base` passed it, with no entry.
+/// it, and in one that proves it is taken as `base` passed it, with no entry. What `base` owes already of an order
+/// that rests on an estimated lens ([`Owed::LensBends`]) and of a pair a local edit left undecided
+/// ([`Owed::EditPairs`]) stays listed in every mode, as for [`check_since`].
 /// Nothing is carried between calls: what is reused is found by comparing `body` with `base` record by record
 /// ([`Brep::changed_since`]), so the caller holds only `base`. A `base` of another resolution
 /// scopes nothing, and the result is [`check`]'s.
@@ -2581,6 +2605,9 @@ fn checked(
         let twins = clearance::edges(body, edges, budget, cx.stop)?;
         let chained = clearance::chains(body, edges, budget, cx.stop)?;
         let tubes = tube::run(body, scope, budget, cx.stop)?;
+        if let Some((base, _)) = since.as_ref().filter(|_| scoped) {
+            unchecked.extend(pairs_left(body, base));
+        }
         let changed = only.as_deref().filter(|_| scoped);
         let order = radial::run(body, changed, scope, cx.settings.proofs, budget, cx.stop)?;
         unchecked.extend(
