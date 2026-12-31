@@ -2220,7 +2220,8 @@ pub fn check_proved(
 /// [`Finding::EdgeAlongChain`]) only where [`Brep::edges_since`] lists one of them.
 ///
 /// What is counted as rounding between two edges or vertices hangs on how far out the whole body stands. Where
-/// the edit moves that, every pair of edges and vertices is asked again, and what `base` had there listed.
+/// the edit moves that, every pair of edges and vertices is asked again, and what `base` had there listed. A slit ([`Finding::Slit`]) is
+/// asked of the faces a fold is.
 ///
 /// A crease ([`Flaw::Crease`](scx_surface::Flaw::Crease)) of a surface `base` has a face on is
 /// not listed again, whether or not the edit trimmed the face (row PF11304): it is the surface's
@@ -2266,7 +2267,7 @@ pub fn check_since(
 /// which also asks the pairs the edit could have changed. Under every other scope it asks what
 /// [`check`] asks. Reads only.
 ///
-/// The findings are [`check`]'s under `scope`, less the gaps, the folds, the loops not nested, the vertices and edges
+/// The findings are [`check`]'s under `scope`, less the gaps, the folds, the slits, the loops not nested, the vertices and edges
 /// within coincidence and the crossings of a face's own edges `base` already had on vertices, edges, faces and
 /// loops the edit left as they were (the caller checked `base` at its own feature), and less the creases of the
 /// surfaces `base` has a face on, as [`check_since`] leaves them out.
@@ -2675,7 +2676,7 @@ fn checked(
             undecided.extend(folds.undecided);
             unchecked.extend(folds.unchecked);
             list.extend(pinched_walls::run(body, budget, cx.stop)?);
-            list.extend(slits::run(body, budget, cx.stop)?);
+            list.extend(slits::run(body, moved.as_deref(), budget, cx.stop)?);
             let same = edited.as_ref().filter(|_| steady);
             let looped = loops::run(body, same, budget, cx.stop)?;
             list.extend(looped.list);
