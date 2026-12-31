@@ -1528,7 +1528,7 @@ pub fn loops_cross(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckError>
             mut undecided,
             short,
             ..
-        } = loops::run(body, budget, cx.stop)?;
+        } = loops::run(body, None, budget, cx.stop)?;
         list.sort_by_key(gaps::finding_key);
         undecided.sort_by_key(gaps::undecided_key);
         Ok(Findings {
@@ -2207,12 +2207,17 @@ pub fn check_proved(
 /// owing [`Owed::BlendFaceFold`] unasked, as the body keeps no record of what `base`'s check left
 /// open. [`check_feature`] and [`Scope::Full`] ask every face.
 ///
+/// Two edges of a face are asked whether they cross or lie along each other ([`Finding::LoopsCross`],
+/// [`Finding::EdgesOverlap`]) only where one of them has a use in a loop the edit made or changed: every other
+/// pair is taken as `base` passed it, and what `base` had or left undecided there is not listed again (issue
+/// #2468). An edge against itself is asked on every face. [`check_feature`] and [`Scope::Full`] ask every pair.
+///
 /// A crease ([`Flaw::Crease`](scx_surface::Flaw::Crease)) of a surface `base` has a face on is
 /// not listed again, whether or not the edit trimmed the face (row PF11304): it is the surface's
 /// alone. A crease on a surface the edit made is, and so is a kink of an edge the edit made.
 ///
 /// A `base` of another resolution scopes nothing. [`check_edit`] is the same check without
-/// the face pairs: [`check`]'s questions, the gaps and the folds scoped.
+/// the face pairs: [`check`]'s questions, the gaps, the folds and the loops' pairs scoped.
 ///
 /// For a caller that holds the body each feature started from: the operation does not check
 /// its own result, the caller asks, with the proofs the operation returned.
@@ -2233,7 +2238,7 @@ pub fn check_since(
         Some(Edit {
             base,
             pairs: Some(cross),
-            every_fold: false,
+            every_face: false,
         }),
         cx,
         scope,
@@ -2241,17 +2246,18 @@ pub fn check_since(
 }
 
 /// [`check`] of `body`, the result of an edit of `base` (the body the feature started from),
-/// asking what [`check`] asks under `scope` and no more, with the gaps and the folds scoped as
-/// [`check_since`] scopes them (row `PF2822`): under [`Scope::Feature`] an edge's gaps are
+/// asking what [`check`] asks under `scope` and no more, with the gaps, the folds and the loops' pairs
+/// scoped as [`check_since`] scopes them (row `PF2822`): under [`Scope::Feature`] an edge's gaps are
 /// asked only where [`Brep::edges_since`] lists it, a face's folds only where [`faces_since`]
-/// does, and every other edge and face is taken as `base` passed it. No face pair is asked under
+/// does, two edges of a face only where one is in a loop the edit made or changed, and every other
+/// edge, face and pair is taken as `base` passed it. No face pair is asked under
 /// [`Scope::Feature`], as [`check`] asks none; that is what sets it apart from [`check_since`],
 /// which also asks the pairs the edit could have changed. Under every other scope it asks what
 /// [`check`] asks. Reads only.
 ///
-/// The findings are [`check`]'s under `scope`, less the gaps and the folds `base` already had on
-/// edges and faces the edit left as they were (the caller checked `base` at its own feature),
-/// and less the creases of the surfaces `base` has a face on, as [`check_since`] leaves them out.
+/// The findings are [`check`]'s under `scope`, less the gaps, the folds and the crossings of a face's own
+/// edges `base` already had on edges, faces and loops the edit left as they were (the caller checked
+/// `base` at its own feature), and less the creases of the surfaces `base` has a face on, as [`check_since`] leaves them out.
 /// The records past the ratio limit and the curves' shapes `base` had are told apart, in
 /// [`Findings::carried`].
 /// Nothing is carried between calls: what is reused is found by comparing `body` with `base` record by record
@@ -2278,7 +2284,7 @@ pub fn check_edit(
         Some(Edit {
             base,
             pairs: None,
-            every_fold: false,
+            every_face: false,
         }),
         cx,
         scope,
@@ -2335,7 +2341,7 @@ pub fn check_feature(
             Some(Edit {
                 base,
                 pairs: None,
-                every_fold: true,
+                every_face: true,
             }),
             cx,
             Scope::Full,
@@ -2344,7 +2350,7 @@ pub fn check_feature(
             let edit = Edit {
                 base,
                 pairs: Some(cross),
-                every_fold: true,
+                every_face: true,
             };
             let mut found = checked(body, &[], Some(edit), cx, Scope::Feature)?;
             // The body's whole owed list, as `Scope::Full` lists it (PF3765 review F2):
@@ -2395,8 +2401,9 @@ impl FeatureScope {
 struct Edit<'a> {
     base: &'a Brep,
     pairs: Option<&'a [CrossProof]>,
-    /// Whether every face is asked for folds: [`check_feature`]'s owed list is the whole body's.
-    every_fold: bool,
+    /// Whether every face is asked for folds and for crossings of its own edges: [`check_feature`]'s owed
+    /// list is the whole body's.
+    every_face: bool,
 }
 
 /// Two faces of one body, the lower id first.
@@ -2550,7 +2557,7 @@ fn checked(
         unchecked.dedup();
         let mut flaws = health::run(body, cx.scratch, cx.settings.proofs, budget, cx.stop)?;
         if let (Some(e), Some((base, _))) = (edit, &since)
-            && !e.every_fold
+            && !e.every_face
         {
             flaws = health::less_creases_of(flaws, body, base, budget, cx.stop)?;
         }
@@ -2630,7 +2637,7 @@ fn checked(
             // `since` is of an edit, under `Scope::Feature` alone
             let moved = since
                 .as_ref()
-                .filter(|_| edit.is_some_and(|e| !e.every_fold))
+                .filter(|_| edit.is_some_and(|e| !e.every_face))
                 .map(|(_, records)| crate::touched_faces(body, records));
             let folds = fold::run(body, moved.as_deref(), budget, cx.stop)?;
             list.extend(folds.list);
@@ -2638,7 +2645,16 @@ fn checked(
             unchecked.extend(folds.unchecked);
             list.extend(pinched_walls::run(body, budget, cx.stop)?);
             list.extend(slits::run(body, budget, cx.stop)?);
-            let looped = loops::run(body, budget, cx.stop)?;
+            let edited = match (&since, moved.as_deref(), only.as_deref()) {
+                (Some((base, _)), Some(faces), Some(edges)) => Some(loops::Edited {
+                    now: body,
+                    base,
+                    faces,
+                    edges,
+                }),
+                _ => None,
+            };
+            let looped = loops::run(body, edited, budget, cx.stop)?;
             list.extend(looped.list);
             // read before the site below may file one of them as owed
             short |= looped.short || looped.undecided.iter().any(Undecided::ran_short);
