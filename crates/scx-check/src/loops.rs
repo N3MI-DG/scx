@@ -125,8 +125,9 @@
 //! are of the same loops. A loop is as it was where the body before has the face on the same surface with a loop
 //! of the same uses in the same order, and none of its edges differs ([`Brep::edges_since`]). So a pair of
 //! two such loops, or of one, is taken as the base passed it: a fault it had there, and a pair its check left
-//! undecided, are not listed again. Only how far out the body's places stand is read of the whole body: an
-//! edit that moves it changes what is counted as rounding, and asks no pair again for that. An edge against
+//! undecided, are not listed again. [`Scope::Full`](crate::Scope::Full) lists them.
+//! Only how far out the body's places stand is read of the whole body: where an edit moves it, what is counted as
+//! rounding changes, and the caller has every pair asked again. An edge against
 //! itself is asked on every face, as its open answer is owed under
 //! [`Proofs::Sample`](scx_num::cert::Proofs::Sample) and what a body owes is listed whole.
 //!

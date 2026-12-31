@@ -83,9 +83,11 @@ fn square([x, y]: [f64; 2], side: f64) -> Vec<[f64; 2]> {
     ]
 }
 
-/// A plate 40 by 20 with no hole.
+/// A plate 40 by 20 with no hole, and a small face far off: no edit of the plate moves how far out the body stands.
 fn plate() -> Brep {
-    flat(&[[0.0, 0.0], [40.0, 0.0], [40.0, 20.0], [0.0, 20.0]]).polygons(&[&[0, 1, 2, 3]])
+    let plate = flat(&[[0.0, 0.0], [40.0, 0.0], [40.0, 20.0], [0.0, 20.0]]);
+    let plate = plate.polygons(&[&[0, 1, 2, 3]]);
+    with_ring(&plate, None, &square([60.0, 60.0], 2.0), 20.0)
 }
 
 fn only_face(b: &Brep) -> FaceId {
@@ -233,6 +235,22 @@ fn a_new_face_is_asked_and_an_old_one_is_not() {
     let new = pairs(&scoped);
     assert_eq!(new.len(), 1);
     assert!(new.is_disjoint(&pairs(&whole(&base))));
+}
+
+/// An edit that moves how far out the body stands, out or back in, asks every pair again: what counts as rounding
+/// hangs on it.
+#[test]
+fn every_pair_is_asked_where_the_extent_moves() {
+    let base = holed(&plate(), &square([40.0, 5.0], 3.0));
+    let ring = square([60.0, 60.0], 2.0);
+    for (z, moves) in [(10.0, false), (20.0, false), (20.5, true), (-30.0, true)] {
+        let b = with_ring(&base, None, &ring, z);
+        for (b, base) in [(&b, &base), (&base, &b)] {
+            let (all, scoped) = (own(&whole(b)), own(&edit(b, base)));
+            assert_eq!(all.len(), 2);
+            assert_eq!(scoped, if moves { all } else { vec![] }, "{z}");
+        }
+    }
 }
 
 /// A spline is asked against itself on every face, as what a body owes is listed whole.

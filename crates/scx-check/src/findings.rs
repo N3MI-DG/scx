@@ -2135,7 +2135,7 @@ pub fn tube_clearance(
 pub fn vertex_clearance(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckError> {
     cx.stop.check().map_err(|_| CheckError::Cancelled)?;
     charged(cx, |cx, budget| {
-        let clear = clearance::run(body, budget, cx.stop)?;
+        let clear = clearance::run(body, None, budget, cx.stop)?;
         let balls = tube::balls(body, Scope::Full, budget, cx.stop)?;
         let (mut list, mut undecided) = (clear.list, clear.undecided);
         list.extend(balls.list);
@@ -2213,6 +2213,15 @@ pub fn check_proved(
 /// pair is taken as `base` passed it, and what `base` had or left undecided there is not listed again (issue
 /// #2468). An edge against itself is asked on every face. [`check_feature`] and [`Scope::Full`] ask every pair.
 ///
+/// In the same way a loop is asked whether it lies within another ([`Finding::LoopNotNested`]) only where the edit
+/// made or changed one of the two, two vertices whether they are one place
+/// ([`Finding::VerticesWithinCoincidence`]) only where one of them differs from `base`'s, and two edges, or an edge
+/// and a chain of two, whether they lie along each other ([`Finding::EdgesWithinCoincidence`],
+/// [`Finding::EdgeAlongChain`]) only where [`Brep::edges_since`] lists one of them.
+///
+/// What is counted as rounding between two edges or vertices hangs on how far out the whole body stands. Where
+/// the edit moves that, every pair of edges and vertices is asked again, and what `base` had there listed.
+///
 /// A crease ([`Flaw::Crease`](scx_surface::Flaw::Crease)) of a surface `base` has a face on is
 /// not listed again, whether or not the edit trimmed the face (row PF11304): it is the surface's
 /// alone. A crease on a surface the edit made is, and so is a kink of an edge the edit made.
@@ -2257,9 +2266,10 @@ pub fn check_since(
 /// which also asks the pairs the edit could have changed. Under every other scope it asks what
 /// [`check`] asks. Reads only.
 ///
-/// The findings are [`check`]'s under `scope`, less the gaps, the folds, the loops not nested and the crossings
-/// of a face's own edges `base` already had on edges, faces and loops the edit left as they were (the caller checked
-/// `base` at its own feature), and less the creases of the surfaces `base` has a face on, as [`check_since`] leaves them out.
+/// The findings are [`check`]'s under `scope`, less the gaps, the folds, the loops not nested, the vertices and edges
+/// within coincidence and the crossings of a face's own edges `base` already had on vertices, edges, faces and
+/// loops the edit left as they were (the caller checked `base` at its own feature), and less the creases of the
+/// surfaces `base` has a face on, as [`check_since`] leaves them out.
 /// The records past the ratio limit and the curves' shapes `base` had are told apart, in
 /// [`Findings::carried`].
 /// Nothing is carried between calls: what is reused is found by comparing `body` with `base` record by record
@@ -2544,9 +2554,22 @@ fn checked(
         unchecked.extend(scx_brep::op::decided(body));
         // a face whose surface is defined on an estimate, whatever is proved about it (row PF7215)
         unchecked.extend(on_estimates(body));
-        let clear = clearance::run(body, budget, cx.stop)?;
-        let twins = clearance::edges(body, budget, cx.stop)?;
-        let chained = clearance::chains(body, budget, cx.stop)?;
+        // What an edit left as it was is not asked again but where every face is.
+        let scoped = edit.is_some_and(|e| !e.every_face);
+        // How far out the whole body stands says what counts as rounding: where an edit moves that, what reads
+        // it (the clearance, the loops' pairs) asks everything again.
+        let steady = match &since {
+            Some((base, records)) if scoped => {
+                clearance::same_extent((body, base), records, budget, cx.stop)?
+            }
+            _ => false,
+        };
+        let vertices = since.as_ref().filter(|_| steady);
+        let vertices = vertices.map(|(_, records)| &records.vertices[..]);
+        let edges = only.as_deref().filter(|_| steady);
+        let clear = clearance::run(body, vertices, budget, cx.stop)?;
+        let twins = clearance::edges(body, edges, budget, cx.stop)?;
+        let chained = clearance::chains(body, edges, budget, cx.stop)?;
         let tubes = tube::run(body, scope, budget, cx.stop)?;
         let order = radial::run(body, scope, cx.settings.proofs, budget, cx.stop)?;
         unchecked.extend(
@@ -2566,7 +2589,7 @@ fn checked(
         // `since` is of an edit, under `Scope::Feature` alone
         let moved = since
             .as_ref()
-            .filter(|_| edit.is_some_and(|e| !e.every_face))
+            .filter(|_| scoped)
             .map(|(_, records)| crate::touched_faces(body, records));
         let edited = match (&since, moved.as_deref(), only.as_deref()) {
             (Some((base, _)), Some(faces), Some(edges)) => {
@@ -2653,7 +2676,8 @@ fn checked(
             unchecked.extend(folds.unchecked);
             list.extend(pinched_walls::run(body, budget, cx.stop)?);
             list.extend(slits::run(body, budget, cx.stop)?);
-            let looped = loops::run(body, edited.as_ref(), budget, cx.stop)?;
+            let same = edited.as_ref().filter(|_| steady);
+            let looped = loops::run(body, same, budget, cx.stop)?;
             list.extend(looped.list);
             // read before the site below may file one of them as owed
             short |= looped.short || looped.undecided.iter().any(Undecided::ran_short);
