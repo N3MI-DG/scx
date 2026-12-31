@@ -95,6 +95,13 @@ pub(super) struct Graph<'a> {
     from: Vec3,
     e: Vec3,
     ee: f64,
+    /// Whether `s` is a swept wall ([`swept`]).
+    swept: bool,
+}
+
+/// Whether `s` is a profile carried by a motion.
+pub(super) fn swept(s: &Surface) -> bool {
+    matches!(s, Surface::Procedural(p) if matches!(p.definition(), Definition::Sweep(_)))
 }
 
 /// A place on the section: its `tau`, the parameters and what is read there.
@@ -120,6 +127,7 @@ impl<'a> Graph<'a> {
             from,
             e,
             ee,
+            swept: swept(s),
         })
     }
 
@@ -140,6 +148,7 @@ impl<'a> Graph<'a> {
             from,
             e,
             ee,
+            swept: swept(s),
         };
         g.settled(near, 0.0).map(|(_, _, at)| at.p)
     }
@@ -171,19 +180,34 @@ impl<'a> Graph<'a> {
     /// Newton from `x` onto the node's point, and the system there; `None` where it does not settle.
     /// A step small beside the parameters ends it only on the section: where one parameter is large
     /// (a height on a cylinder whose frame stands far along its axis) it says nothing of the other.
+    ///
+    /// On a swept wall ([`swept`]) it also ends where the step after this one would be under the
+    /// parameters' rounding: Newton's steps fall by their square, `s'' / s'^2` near `s' / s^2`.
+    // perf: of the five reads a node of a swept wall took, one or two were of a place it had already
     pub(super) fn settled(&self, mut x: Point2, node: f64) -> Option<Place> {
+        let mut at = self.read(x, node, ABOVE)?;
+        let mut last = f64::INFINITY;
         for _ in 0..8 {
-            let Read { g, inv, .. } = self.read(x, node, ABOVE)?;
+            let Read { g, inv, .. } = at;
             let du = inv[0] * g[0] + inv[1] * g[1];
             let dv = inv[2] * g[0] + inv[3] * g[1];
             x = Point2::new(x.x - du, x.y - dv);
-            if du.abs() + dv.abs() <= f64::EPSILON * (1.0 + x.x.abs() + x.y.abs())
-                && let Some(at) = self.landed(x, node, self.read(x, node, ABOVE)?)
+            at = self.read(x, node, ABOVE)?;
+            let (step, fall) = (du.abs() + dv.abs(), (du.abs() + dv.abs()) / last);
+            let least = f64::EPSILON * (1.0 + x.x.abs() + x.y.abs());
+            let next = if self.swept && last.is_finite() {
+                fall * fall * step
+            } else {
+                step
+            };
+            if next.min(step) <= least
+                && let Some(there) = self.landed(x, node, at)
             {
-                return Some(at);
+                return Some(there);
             }
+            last = step;
         }
-        self.landed(x, node, self.read(x, node, ABOVE)?)
+        self.landed(x, node, at)
     }
 
     /// The place `at`, read at `x`, where its point is the node's.
@@ -803,6 +827,12 @@ impl Cut {
         (parts.into_iter())
             .map(|(u, v)| {
                 let at = Self::inside(u, v);
+                if let Surface::Procedural(p) = s
+                    && let Definition::Sweep(sweep) = p.definition()
+                    && let Some(slopes) = sweep.slopes_over([u, v], at.x, [d, e])
+                {
+                    return Some(slopes);
+                }
                 let patch = Patch::at(s, at)?;
                 let mid = patch.jet1(Ivl::from(at.x), Ivl::from(at.y))?;
                 let j = patch.jet(u, v)?;

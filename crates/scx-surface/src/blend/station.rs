@@ -2396,8 +2396,14 @@ fn root_near(
     // `PF3837`), not at the first step that does not shrink (a knot 1.3e-3 short of the root on
     // the leaning wall's run on past its end, when the Jacobian still held the distances fixed;
     // row PF5609 put their change in it, [`held_columns`])
+    // perf: beside a swept wall two iterates in five were read past the root, each two sections
+    // followed
     let settle = if size.from_edge() {
-        Settle::Residual
+        if blend.supports().iter().any(|s| cover::swept(s.surface())) {
+            Settle::Falling
+        } else {
+            Settle::Residual
+        }
     } else {
         settle
     };
