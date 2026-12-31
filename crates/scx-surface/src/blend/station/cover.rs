@@ -574,6 +574,8 @@ pub(super) struct Cut {
     period: [Option<f64>; 2],
     /// The net the surface's points are exactly, where that is not the surface as given.
     net: Option<Surface>,
+    /// Whether the surface is a sweep, whose partials turn with its motion ([`stretch`]).
+    swept: bool,
 }
 
 impl Cut {
@@ -601,7 +603,7 @@ impl Cut {
             Generator::Nurbs(n) | Generator::Meridian { source: n, .. } => lines(n.knot_vector()),
             Generator::Line { .. } | Generator::Conic { .. } => Vec::new(),
         };
-        let (mut period, mut net) = ([None; 2], None);
+        let (mut period, mut net, mut swept) = ([None; 2], None, false);
         let lines = match s {
             Surface::Nurbs(n) => {
                 period = [ParamAxis::U, ParamAxis::V].map(|a| n.period(a));
@@ -622,15 +624,38 @@ impl Cut {
                     net = Some(Surface::Nurbs(b.shared_net().clone()));
                     both(b.net())
                 }
-                // their fits are cut at every line of what they are fits of
-                Definition::Sweep(_) | Definition::InVolume(_) | Definition::Offset(_) => {
-                    both(p.net())
+                // read from its definition, not from its fit: that has knots of its own, which are no
+                // lines of the surface, and none at the profile's
+                Definition::Sweep(s) => {
+                    swept = true;
+                    let with_ends = |own: Vec<f64>, axis| {
+                        let d = p.net().knot_vector(axis).domain();
+                        let own = own.into_iter().filter(|k| d.min() < *k && *k < d.max());
+                        let all = [d.min()].into_iter().chain(own).chain([d.max()]);
+                        all.map(|k| (k, GROWN)).collect()
+                    };
+                    let [joints, breaks] = s.breaks();
+                    let across = match s.generator() {
+                        g @ Generator::Nurbs(_) => along(&g),
+                        // its section is fitted: how smooth it is at a knot is not known
+                        Generator::Meridian { .. } => with_ends(breaks, ParamAxis::V),
+                        // a conic's arcs are one curve's
+                        Generator::Line { .. } | Generator::Conic { .. } => Vec::new(),
+                    };
+                    [with_ends(joints, ParamAxis::U), across]
                 }
+                // by the fit's own knots
+                Definition::InVolume(_) | Definition::Offset(_) => both(p.net()),
             },
             _ => return None,
         };
         let inside = lines.iter().any(|l| l.len() > 2) || period.iter().any(Option::is_some);
-        inside.then_some(Self { lines, period, net })
+        inside.then_some(Self {
+            lines,
+            period,
+            net,
+            swept,
+        })
     }
 
     /// The lines of `axis` strictly between `lo` and `hi`, increasing, each with the widths of the
@@ -1064,30 +1089,42 @@ fn stretch(
     });
     let back = Ivl::new(-step, 0.0);
     let reached = |[ru, rv]: [Ivl; 2]| [Ivl::from(a.1.x) + back * ru, Ivl::from(a.1.y) + back * rv];
-    let mut run = None;
-    for _ in 0..2 {
-        let rates = g.rates(cut, held, Slopes::Boxed, work)?;
-        let to = reached(rates);
-        let inside = to
-            .iter()
-            .zip(&held)
-            .all(|(t, h)| h.lo < t.lo && t.hi < h.hi);
-        if inside {
-            run = Some((rates, to));
-            break;
+    let first = held;
+    let mut proved = |by: Slopes, work: &mut Work<'_>| {
+        held = first;
+        for _ in 0..2 {
+            let rates = g.rates(cut, held, by, work)?;
+            let to = reached(rates);
+            let inside = (to.iter().zip(&held)).all(|(t, h)| h.lo < t.lo && t.hi < h.hi);
+            if inside {
+                return Some((held, rates, to));
+            }
+            // once more over the box the section may have reached
+            for (h, t) in held.iter_mut().zip(to) {
+                let room = 0.125 * (t.hi - t.lo);
+                *h = Ivl::new(h.lo.min(t.lo - room), h.hi.max(t.hi + room));
+            }
         }
-        // once more over the box the section may have reached
-        for (h, t) in held.iter_mut().zip(to) {
-            let room = 0.125 * (t.hi - t.lo);
-            *h = Ivl::new(h.lo.min(t.lo - room), h.hi.max(t.hi + room));
-        }
-    }
-    let (rates, to) = run?;
+        None
+    };
+    // perf: a sweep's partials turn with its motion, so over a box of any length the first way says
+    // little: on a wall twisted by 60 degrees two stretches in five were halved for it, and an eighth
+    // as many are asked for the second way
+    let centred = if cut.swept {
+        proved(Slopes::Centred, work)
+    } else {
+        None
+    };
+    let (held, rates, to) = match centred {
+        Some(run) => run,
+        None if work.ended() => return None,
+        None => proved(Slopes::Boxed, work)?,
+    };
     match lines_met(g, cut, [a, b], held, (rates, to), work)? {
         Lines::Met(crossed) => Some(crossed),
         // The box is proved to hold the section, so rates known better over it say better how far the
         // section comes. perf: a section 1e-6 of a turn beside a line of a ball's net took 4145 units of
-        // work a reading and takes 1073; the second partials are read only here
+        // work a reading and takes 1073; but for a sweep the second partials are read only here
         Lines::Unsure => {
             let rates = g.rates(cut, held, Slopes::Centred, work)?;
             match lines_met(g, cut, [a, b], held, (rates, reached(rates)), work)? {

@@ -1773,6 +1773,15 @@ impl Sweep {
         )
     }
 
+    /// Where the definition changes its formula, by `u` and `v`, increasing: the motion's joints (a
+    /// path's pieces', a screw's inner stations) and the profile's breaks inside its range. A joint may
+    /// be outside the domain. The net has a knot at each joint in it, none for a break, and more of
+    /// its own where the fit asked for them.
+    pub(crate) fn breaks(&self) -> [Vec<f64>; 2] {
+        let (joints, _) = path::motion_joints(&self.motion);
+        [joints, path::profile_breaks(&self.profile)]
+    }
+
     /// The certified distance of a meridian section's fit from the section; `None` for any
     /// other generator.
     #[must_use]
