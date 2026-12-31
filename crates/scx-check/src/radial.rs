@@ -81,7 +81,7 @@
 
 use core::f64::consts::TAU;
 
-use scx_brep::{Brep, Edge, EdgeShape, Fin, UseGeom};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Fin, UseGeom};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
@@ -1442,8 +1442,14 @@ impl Leaves {
 
 /// The radial order of every curve edge of `body` with two fins or more, the edges sharing
 /// what is left of `budget` as the gaps do (74 R6).
+///
+/// With `only`, the edges an edit made or changed ([`Brep::edges_since`]) in id order, those alone are asked: an
+/// edge's order is told by the edge, its fins and their faces. Where `proofs` defers, every other one is listed as
+/// owing [`Owed::RadialOrderAtPoint`] unasked, as the check of the body before owed it too; where it proves, it is
+/// taken as passed there.
 pub(crate) fn run(
     body: &Brep,
+    only: Option<&[EdgeId]>,
     scope: Scope,
     proofs: Proofs,
     budget: &mut Budget,
@@ -1452,10 +1458,15 @@ pub(crate) fn run(
     let zone = body.resolution().zone().mm();
     let contact = body.resolution().contact();
     let mut out = Found::default();
-    let edges: Vec<Edge<'_>> = body
+    let is_asked = |e: &Edge<'_>| only.is_none_or(|only| only.binary_search(&e.id()).is_ok());
+    let (edges, left): (Vec<Edge<'_>>, Vec<Edge<'_>>) = body
         .edges()
         .filter(|e| e.fins().len() >= 2 && matches!(e.shape(), EdgeShape::Curve { .. }))
-        .collect();
+        .partition(is_asked);
+    if !proofs.proves() {
+        let owing = left.iter().map(|e| (e.id(), Owed::RadialOrderAtPoint));
+        out.unchecked.extend(owing);
+    }
     let n = edges.len();
     for (i, edge) in edges.into_iter().enumerate() {
         stop.check().map_err(|_| CheckError::Cancelled)?;
@@ -2576,7 +2587,7 @@ mod tests {
         let ask = |limit: u64| {
             let mut budget = Budget::new(limit);
             let (scope, proofs, stop) = (Scope::Full, Proofs::Prove, Stop::new());
-            let found = run(&body, scope, proofs, &mut budget, &stop).unwrap();
+            let found = run(&body, None, scope, proofs, &mut budget, &stop).unwrap();
             (found, budget.used())
         };
         let (whole, used) = ask(1 << 30);

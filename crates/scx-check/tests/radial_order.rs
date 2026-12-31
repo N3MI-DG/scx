@@ -32,10 +32,11 @@ use scx_brep::{
     Brep, Document, Draft, EdgeId, EdgeShape, FaceId, FaceSide, FinishCause, GeometryCause, UseGeom,
 };
 use scx_check::{
-    Breach, Contacts, ContractError, Finding, Findings, Scope, Undecided, Why, check, contract,
+    Breach, Contacts, ContractError, Finding, Findings, Scope, Undecided, Why, check, check_edit,
+    check_feature, check_since, contract,
 };
 use scx_num::budget::Stop;
-use scx_num::cert::{Basis, Owed, Recorded};
+use scx_num::cert::{Basis, Owed, Proofs, Recorded};
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
@@ -226,7 +227,7 @@ fn roots() -> [f64; 2] {
 }
 
 /// The bumped NURBS for planar `face`, tilting it at `edge` toward the point `toward`.
-fn bumped(body: &Brep, face: FaceId, edge: EdgeId, toward: Point3) -> Surface {
+fn bumped(body: &Brep, face: FaceId, edge: EdgeId, toward: Point3, k: f64) -> Surface {
     let f = body.face(face).unwrap();
     let s = f.surface().clone();
     let bx = f.uv_box().unwrap();
@@ -277,7 +278,7 @@ fn bumped(body: &Brep, face: FaceId, edge: EdgeId, toward: Point3) -> Surface {
     };
     let mid = curve.point(0.5 * (interval.min() + interval.max()));
     let into = toward - mid;
-    let c = -into.dot(normal).signum() * K * across;
+    let c = -into.dot(normal).signum() * k * across;
     let (nu, nv) = (6usize, 4usize);
     let (du, dv) = if along_u { (5, 3) } else { (3, 5) };
     let (nu, nv) = if along_u { (nu, nv) } else { (nv, nu) };
@@ -322,12 +323,17 @@ fn centre(body: &Brep, face: FaceId) -> Point3 {
 
 /// `body` with the faces of `edge`'s first two fins bumped toward each other.
 fn swapped(body: &Brep, edge: EdgeId) -> Brep {
+    swapped_by(body, edge, K)
+}
+
+/// [`swapped`] with the tilt's scale `k`.
+fn swapped_by(body: &Brep, edge: EdgeId, k: f64) -> Brep {
     let e = body.edge(edge).unwrap();
     let faces: Vec<FaceId> = e.fins().map(|f| f.face).take(2).collect();
     let (fa, fb) = (faces[0], faces[1]);
     assert_ne!(fa, fb);
-    let sa = bumped(body, fa, edge, centre(body, fb));
-    let sb = bumped(body, fb, edge, centre(body, fa));
+    let sa = bumped(body, fa, edge, centre(body, fb), k);
+    let sb = bumped(body, fb, edge, centre(body, fa), k);
     let mut d = body.clone().into_draft();
     d.face_mut(fa).unwrap().surface = sa;
     d.face_mut(fb).unwrap().surface = sb;
@@ -384,6 +390,79 @@ fn a_block_whose_faces_cross_mid_edge_is_found() {
 /// four-fin edge pass through each other along it are in order at the middle (finish
 /// accepts them, as the contract did before `CF2c`) and are refused now, while every valid
 /// touching body is still proved; `check` brackets the place.
+/// An edit that leaves an edge alone does not ask its radial order: a swap there is the check's of the body before.
+/// The edge still owes its order where the check does not prove, so that it is not proved for not being looked at,
+/// and `check_feature` and `Scope::Full` ask it. An edit of the edge asks it again.
+#[test]
+fn an_edge_the_edit_left_alone_is_owed_and_not_asked() {
+    use scx_brep::Entity;
+    let body = kind(Kind::Block, 0, 1);
+    let edge = body.edges().next().unwrap().id();
+    // past each other at the one point a check that does not prove reads, and not at the middle
+    let k = 130.0;
+    assert!(k * g(0.456).abs() > 1.1 && k * g(0.5).abs() < 0.9);
+    let base = swapped_by(&body, edge, k);
+    let ends = base.edge(edge).unwrap().ends();
+    let away = (base.edges())
+        .find(|e| e.ends().iter().all(|v| !ends.contains(v)))
+        .unwrap()
+        .id();
+    let widened = |e: EdgeId| {
+        let mut d = base.edit();
+        d.edge_mut(e).unwrap().accuracy = Some(Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(2e-5)).unwrap(),
+            basis: Basis::Measured,
+        }));
+        finish(d)
+    };
+    let with = |b: &Brep, proofs: Proofs, f: &dyn Fn(&mut Cx<'_>) -> Findings| {
+        let doc = Document::with_resolution(b.resolution());
+        let settings = Settings::new().with_proofs(proofs);
+        let (stop, mut scratch) = (Stop::new(), Scratch::default());
+        f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+    };
+    let owing = |f: &Findings| -> Vec<Entity> {
+        let of = |x: &&(Entity, Owed)| x.1 == Owed::RadialOrderAtPoint;
+        f.unchecked.iter().filter(of).map(|x| x.0).collect()
+    };
+    let every: Vec<Entity> = base.edges().map(|e| Entity::Edge(e.id())).collect();
+    for (b, asked) in [(widened(away), false), (widened(edge), true)] {
+        let listed = b.edges_since(&base, &b.changed_since(&base).unwrap());
+        assert_eq!(listed.contains(&edge), asked);
+        for proofs in Proofs::ALL {
+            let plain = with(&b, proofs, &|cx| check(&b, cx, Scope::Feature).unwrap());
+            let edited = with(&b, proofs, &|cx| {
+                check_edit(&b, &base, cx, Scope::Feature).unwrap()
+            });
+            let since = with(&b, proofs, &|cx| {
+                check_since(&b, &base, &[], cx, Scope::Feature).unwrap()
+            });
+            let feature = with(&b, proofs, &|cx| check_feature(&b, &base, &[], cx).unwrap());
+            // the check of the whole finds the swap, so an edge that is asked shows it
+            assert_eq!(order_findings(&plain).len(), 1, "{proofs:?}");
+            assert_eq!(
+                order_findings(&feature),
+                order_findings(&plain),
+                "{proofs:?}"
+            );
+            for scoped in [&edited, &since] {
+                let expected = if asked {
+                    order_findings(&plain)
+                } else {
+                    vec![]
+                };
+                assert_eq!(order_findings(scoped), expected, "{proofs:?} {asked}");
+                if proofs.proves() {
+                    assert!(owing(scoped).is_empty(), "{:?}", scoped.unchecked);
+                } else {
+                    assert_eq!(owing(scoped), every, "{proofs:?}");
+                    assert!(!scoped.is_proved(), "{proofs:?}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn contract_refuses_a_radial_edge_that_swaps_along_it() {
     let b = kind(Kind::Touching, 0, 1);

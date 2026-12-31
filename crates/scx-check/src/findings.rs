@@ -2223,6 +2223,12 @@ pub fn check_proved(
 /// the edit moves that, every pair of edges and vertices is asked again, and what `base` had there listed. A slit ([`Finding::Slit`]) is
 /// asked of the faces a fold is.
 ///
+/// The radial order ([`Finding::RadialOrder`]) is asked of the edges [`Brep::edges_since`] lists alone. In a cx that
+/// does not prove, every other curve edge with two fins or more is listed as owing [`Owed::RadialOrderAtPoint`]
+/// without being asked, as `base`'s check owed it too: [`Findings::is_proved`] is not true for an edge nobody
+/// looked at. In one that proves, such an edge is taken as `base` passed it, with no entry. [`check_feature`] and
+/// [`Scope::Full`] ask every edge.
+///
 /// A crease ([`Flaw::Crease`](scx_surface::Flaw::Crease)) of a surface `base` has a face on is
 /// not listed again, whether or not the edit trimmed the face (row PF11304): it is the surface's
 /// alone. A crease on a surface the edit made is, and so is a kink of an edge the edit made.
@@ -2273,6 +2279,9 @@ pub fn check_since(
 /// surfaces `base` has a face on, as [`check_since`] leaves them out.
 /// The records past the ratio limit and the curves' shapes `base` had are told apart, in
 /// [`Findings::carried`].
+/// An edge's radial order is asked where its gaps are; in a cx that does not prove, every other curve edge with two
+/// fins or more is listed as owing [`Owed::RadialOrderAtPoint`] unasked, so [`Findings::is_proved`] stays false for
+/// it, and in one that proves it is taken as `base` passed it, with no entry.
 /// Nothing is carried between calls: what is reused is found by comparing `body` with `base` record by record
 /// ([`Brep::changed_since`]), so the caller holds only `base`. A `base` of another resolution
 /// scopes nothing, and the result is [`check`]'s.
@@ -2572,7 +2581,8 @@ fn checked(
         let twins = clearance::edges(body, edges, budget, cx.stop)?;
         let chained = clearance::chains(body, edges, budget, cx.stop)?;
         let tubes = tube::run(body, scope, budget, cx.stop)?;
-        let order = radial::run(body, scope, cx.settings.proofs, budget, cx.stop)?;
+        let changed = only.as_deref().filter(|_| scoped);
+        let order = radial::run(body, changed, scope, cx.settings.proofs, budget, cx.stop)?;
         unchecked.extend(
             order
                 .unchecked
