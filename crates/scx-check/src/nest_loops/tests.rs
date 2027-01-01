@@ -502,3 +502,35 @@ fn one_more_hole_is_asked_about_alone() {
     };
     assert_eq!((work(10), work(400)), (1, 1));
 }
+
+/// Each step of a question about one changed loop is paid for before it is done, the index of the boxes with it:
+/// work refused at any of them ends it there.
+#[test]
+fn a_changed_hole_s_work_ends_where_it_is_not_paid() {
+    let mut loops = vec![circle(100.0, Sense::Forward)];
+    loops.extend((0..400).map(|k| hole(f64::from(k % 40), f64::from(k / 40), 0.3)));
+    let rec = plane(loops);
+    let _ = rec.is_bounded_region();
+    let mut fresh = vec![false; rec.loops.len()];
+    *fresh.last_mut().unwrap() = true;
+    let (mut steps, mut looks) = (0, 0);
+    let count = |w| {
+        steps += 1;
+        if let Work::Look(n) = w {
+            looks += n;
+        }
+        Ok::<_, ()>(())
+    };
+    assert_eq!(unnested_since(&rec, &fresh, count).unwrap(), []);
+    // 400 boxes read, one and then all placed, and a tree of eight levels over them
+    assert!(looks >= (400 + 1 + 400 + 400 * 8) / LOOKS, "{looks}");
+    for late in 0..steps {
+        let mut seen = 0;
+        let pay = |_| {
+            seen += 1;
+            if seen > late { Err(()) } else { Ok(()) }
+        };
+        assert!(unnested_since(&rec, &fresh, pay).is_err());
+        assert_eq!(seen, late + 1);
+    }
+}

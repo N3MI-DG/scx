@@ -317,13 +317,19 @@ fn unnested_since<E>(
     let first_inner = usize::from(outer.is_some());
     let mut looks = Looks(0);
     // Of each inner loop; one with none is asked about every sample.
-    let boxes: Vec<Option<Extent2d>> = (first_inner..rec.loops.len())
-        .map(|k| rec.kept_loop_box(k).or_else(|| read(k)?.hull()))
-        .collect();
+    let mut boxes: Vec<Option<Extent2d>> = Vec::with_capacity(rec.loops.len());
+    for k in first_inner..rec.loops.len() {
+        looks.pay(1, &mut pay)?;
+        boxes.push(rec.kept_loop_box(k).or_else(|| read(k)?.hull()));
+    }
     let inner = || (first_inner..).zip(boxes.iter().copied());
-    let changed = Boxes::new(inner().filter(|(k, _)| is_fresh(*k)));
+    let changed = Boxes::new(inner().filter(|(k, _)| is_fresh(*k)), &mut looks, &mut pay)?;
     // looked at for a changed loop alone
-    let every = (!changed.is_empty()).then(|| Boxes::new(inner()));
+    let every = if changed.is_empty() {
+        None
+    } else {
+        Some(Boxes::new(inner(), &mut looks, &mut pay)?)
+    };
     let domain = rec.surface.domain();
     let mut hits = Vec::new();
     for (inner, lp) in rec.loops.iter().enumerate().skip(first_inner) {
@@ -383,9 +389,15 @@ struct Boxes {
 }
 
 impl Boxes {
-    fn new(loops: impl Iterator<Item = (usize, Option<Extent2d>)>) -> Self {
+    /// The index of `loops`, each box looked at and the tree built once it is paid for.
+    fn new<E>(
+        loops: impl Iterator<Item = (usize, Option<Extent2d>)>,
+        looks: &mut Looks,
+        pay: &mut impl FnMut(Work) -> Result<(), E>,
+    ) -> Result<Self, E> {
         let (mut at, mut placed, mut unplaced) = (Vec::new(), Vec::new(), Vec::new());
         for (k, b) in loops {
+            looks.pay(1, pay)?;
             if let Some(b) = b {
                 at.push(k);
                 placed.push(b);
@@ -393,13 +405,21 @@ impl Boxes {
                 unplaced.push(k);
             }
         }
-        Self {
+        let tree = if placed.len() > FEW {
+            // the tree sorts its boxes: a look at each for every level
+            let levels = u64::from(placed.len().checked_ilog2().unwrap_or(0));
+            looks.pay(placed.len() as u64 * levels, pay)?;
+            Some(BoxTree::new(&placed))
+        } else {
+            None
+        };
+        Ok(Self {
             all: placed.iter().copied().reduce(Extent2d::union),
-            tree: (placed.len() > FEW).then(|| BoxTree::new(&placed)),
+            tree,
             at,
             placed,
             unplaced,
-        }
+        })
     }
 
     const fn is_empty(&self) -> bool {

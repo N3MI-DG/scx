@@ -453,8 +453,9 @@ fn an_edge_the_edit_left_alone_is_owed_and_not_asked() {
                 };
                 assert_eq!(order_findings(scoped), expected, "{proofs:?} {asked}");
                 if proofs.proves() {
-                    // one entry for the orders of `base` that were not handed over
-                    assert!(matches!(owing(scoped)[..], [Entity::Region(_)]));
+                    // one entry for the orders of `base` that were not handed over, and no edge
+                    assert!(owing(scoped).is_empty());
+                    assert!(not_given(scoped), "{:?}", scoped.unchecked);
                 } else {
                     assert_eq!(owing(scoped), every, "{proofs:?}");
                 }
@@ -477,6 +478,13 @@ fn proving_edit(b: &Brep, base: &Brep, earlier: Option<&Findings>) -> Findings {
     assert_eq!(orders_owed(&edited), orders_owed(&since));
     assert_eq!(edited.is_proved(), since.is_proved());
     edited
+}
+
+/// Whether one entry, at a region, says that the earlier result was not handed over.
+fn not_given(f: &Findings) -> bool {
+    let of = |x: &&(scx_brep::Entity, Owed)| x.1 == Owed::BaseOrdersNotGiven;
+    let listed: Vec<_> = f.unchecked.iter().filter(of).collect();
+    matches!(listed[..], [(scx_brep::Entity::Region(_), _)])
 }
 
 /// The entities listed as owing a radial order.
@@ -534,7 +542,7 @@ fn an_undecided_order_is_owed_after_an_edit_elsewhere() {
     let without = proving_edit(&after, &base, None);
     assert!(without.is_clean());
     assert!(
-        matches!(without.unchecked[..], [(Entity::Region(r), Owed::RadialOrderAtPoint)]
+        matches!(without.unchecked[..], [(Entity::Region(r), Owed::BaseOrdersNotGiven)]
             if after.region(r).unwrap().is_outside()),
         "{:?}",
         without.unchecked
@@ -553,6 +561,37 @@ fn an_undecided_order_is_owed_after_an_edit_elsewhere() {
     assert!(orders_owed(&asked).is_empty(), "{:?}", asked.unchecked);
 }
 
+/// What a check of one part found says nothing of the radial orders, so handed in as the earlier result it is as none:
+/// on a body with an undecided order, and on one with nothing open.
+#[test]
+fn the_result_of_a_check_of_one_part_hands_over_no_orders() {
+    let sound = kind(Kind::Block, 0, 1);
+    let edge = sound.edges().next().unwrap().id();
+    let most = (1..10_000).map(|i| g(f64::from(i) * A / 1e4).abs());
+    let open = swapped_by(&sound, edge, 1.0 / most.fold(0.0, f64::max));
+    for base in [&sound, &open] {
+        let after = recorded(base, away_from(base, edge), 2e-5);
+        let doc = Document::with_resolution(base.resolution());
+        let (settings, stop) = (Settings::new(), Stop::new());
+        let part = |f: &dyn Fn(&mut Cx<'_>) -> Findings| {
+            let mut scratch = Scratch::default();
+            f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+        };
+        for earlier in [
+            part(&|cx| scx_check::gaps(base, cx, Scope::Full).unwrap()),
+            part(&|cx| scx_check::edge_gaps(base, &[], cx).unwrap()),
+            part(&|cx| scx_check::shapes(base, &[], cx).unwrap()),
+            part(&|cx| scx_check::faces_cross(base, cx).unwrap()),
+            part(&|cx| scx_check::loops_cross(base, cx).unwrap()),
+            part(&|cx| scx_check::vertex_clearance(base, cx).unwrap()),
+        ] {
+            let edited = proving_edit(&after, base, Some(&earlier));
+            assert!(not_given(&edited), "{:?}", edited.unchecked);
+            assert!(!edited.is_proved());
+        }
+    }
+}
+
 /// A body with nothing left open is proved after an edit once its own result is handed in, and is not without it.
 /// A result that does not prove leaves every edge the edit left alone owed, and an order found wrong stays owed too.
 #[test]
@@ -568,7 +607,7 @@ fn a_proved_body_is_proved_after_an_edit_with_its_earlier_result() {
     assert!(with.is_proved(), "{with:?}");
     let without = proving_edit(&after, &base, None);
     assert!(without.is_clean() && !without.is_proved());
-    assert!(matches!(orders_owed(&without)[..], [Entity::Region(_)]));
+    assert!(not_given(&without) && orders_owed(&without).is_empty());
     // and on to a second edit
     let again = recorded(&after, away, 3e-5);
     assert!(proving_edit(&again, &after, Some(&with)).is_proved());

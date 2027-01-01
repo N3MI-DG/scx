@@ -1096,7 +1096,7 @@ pub struct Findings {
     /// [`Findings::undecided`].
     /// Under Prove [`check_edit`] and [`check_since`] list so each edge they left unasked whose radial order the
     /// check of the body before left open, owing [`Owed::RadialOrderAtPoint`]; where that check's result was not
-    /// handed over, the outside region owes it, in one entry for all.
+    /// handed over, one entry at the outside region says so, [`Owed::BaseOrdersNotGiven`].
     /// Each face of a wall and a plane read as touching along tangent curves alone, where a meeting
     /// beside them is not ruled out, is listed in every mode and every scope that asks the pair,
     /// owing [`Owed::BesideTangent`] (row `PF7402`).
@@ -1115,6 +1115,9 @@ pub struct Findings {
     /// Whether a question ran out of its share of the budget that `undecided` does not say it
     /// of ([`Findings::ran_short`]).
     short: bool,
+    /// Whether the radial orders were a question of the check: [`gaps`] and the other checks of one part
+    /// do not ask them, so their findings say nothing of them ([`orders_left`]).
+    orders: bool,
 }
 
 impl Findings {
@@ -1187,6 +1190,7 @@ pub fn faces_cross(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckError>
             vanishing_touches: crossed.touches,
             unchecked: listed(crossed.owed),
             short: false,
+            orders: false,
         })
     })
 }
@@ -1231,6 +1235,7 @@ pub fn faces_cross_new(
             vanishing_touches: crossed.touches,
             unchecked: listed(crossed.owed),
             short: false,
+            orders: false,
         })
     })
 }
@@ -1348,6 +1353,7 @@ pub fn faces_cross_since(
             vanishing_touches: crossed.touches,
             unchecked: listed(crossed.owed),
             short: false,
+            orders: false,
         })
     })
 }
@@ -1411,6 +1417,7 @@ pub fn faces_cross_of_capped(
             vanishing_touches: crossed.touches,
             unchecked: listed(crossed.owed),
             short: false,
+            orders: false,
         })
     })
 }
@@ -1460,6 +1467,7 @@ pub fn faces_cross_lifted(
             vanishing_touches: crossed.touches,
             unchecked: listed(crossed.owed),
             short: false,
+            orders: false,
         })
     })?;
     Ok(lic.unproved(found))
@@ -1512,6 +1520,7 @@ pub fn faces_cross_except(
             vanishing_touches: crossed.touches,
             unchecked: listed(crossed.owed),
             short: false,
+            orders: false,
         })
     })
 }
@@ -1548,6 +1557,7 @@ pub fn loops_cross(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckError>
             vanishing_touches: Vec::new(),
             unchecked: Vec::new(),
             short,
+            orders: false,
         })
     })
 }
@@ -1803,8 +1813,10 @@ fn pairs_left(body: &Brep, base: &Brep) -> Vec<(Entity, Owed)> {
 /// What a check that proves owes of the radial orders of `body`'s curve edges with two fins or more that are not in
 /// `asked`, the edges an edit made or changed in id order ([`Owed::RadialOrderAtPoint`]). With `earlier`, what the
 /// check of the body before found, each of those edges whose order was left open there: undecided, owed or wrong.
-/// Without it nobody can say which those are, and the outside region owes them all in one entry; so it does where
-/// `earlier` has that entry itself. Nothing where every such edge is asked.
+/// Without it nobody can say which those are, and one entry at the outside region says so
+/// ([`Owed::BaseOrdersNotGiven`]); so it does where `earlier` has that entry itself, or is of a
+/// check that does not ask the orders. Nothing where every such edge is
+/// asked.
 // perf: one pass over the edges, no geometry
 fn orders_left(body: &Brep, asked: &[EdgeId], earlier: Option<&Findings>) -> Vec<(Entity, Owed)> {
     let Some(owed) = ORDER_OWED.deferred() else {
@@ -1819,7 +1831,8 @@ fn orders_left(body: &Brep, asked: &[EdgeId], earlier: Option<&Findings>) -> Vec
         return Vec::new();
     }
     let mut open: BTreeSet<EdgeId> = BTreeSet::new();
-    let mut handed = earlier.is_some();
+    let handed = earlier
+        .is_some_and(|f| f.orders && !f.unchecked.iter().any(|x| x.1 == Owed::BaseOrdersNotGiven));
     if let Some(f) = earlier {
         open.extend(f.undecided.iter().filter_map(|u| match u {
             Undecided::RadialOrder { edge, .. } => Some(*edge),
@@ -1829,14 +1842,10 @@ fn orders_left(body: &Brep, asked: &[EdgeId], earlier: Option<&Findings>) -> Vec
             Finding::RadialOrder { edge, .. } => Some(*edge),
             _ => None,
         }));
-        for (at, _) in f.unchecked.iter().filter(|x| x.1 == owed) {
-            match at {
-                Entity::Edge(e) => {
-                    open.insert(*e);
-                }
-                _ => handed = false,
-            }
-        }
+        open.extend(f.unchecked.iter().filter_map(|x| match *x {
+            (Entity::Edge(edge), o) if o == owed => Some(edge),
+            _ => None,
+        }));
     }
     let mut out: Vec<(Entity, Owed)> = left
         .filter(|e| open.contains(e))
@@ -1844,7 +1853,7 @@ fn orders_left(body: &Brep, asked: &[EdgeId], earlier: Option<&Findings>) -> Vec
         .collect();
     if !handed {
         let outside = body.regions().find(|r| r.is_outside());
-        out.extend(outside.map(|r| (Entity::Region(r.id()), owed)));
+        out.extend(outside.map(|r| (Entity::Region(r.id()), Owed::BaseOrdersNotGiven)));
     }
     out
 }
@@ -1957,6 +1966,7 @@ pub fn gaps(body: &Brep, cx: &mut Cx<'_>, scope: Scope) -> Result<Findings, Chec
             vanishing_touches: Vec::new(),
             unchecked: on_estimates(body),
             short: false,
+            orders: false,
         })
     })
 }
@@ -1988,6 +1998,7 @@ pub fn edge_gaps(body: &Brep, edges: &[EdgeId], cx: &mut Cx<'_>) -> Result<Findi
             vanishing_touches: Vec::new(),
             unchecked: Vec::new(),
             short: false,
+            orders: false,
         })
     })
 }
@@ -2050,6 +2061,7 @@ pub fn shapes(body: &Brep, edges: &[EdgeId], cx: &mut Cx<'_>) -> Result<Findings
             vanishing_touches: Vec::new(),
             unchecked,
             short: false,
+            orders: false,
         })
     })
 }
@@ -2192,6 +2204,7 @@ pub fn tube_clearance(
             vanishing_touches: Vec::new(),
             unchecked: Vec::new(),
             short: false,
+            orders: false,
         })
     })
 }
@@ -2229,6 +2242,7 @@ pub fn vertex_clearance(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckE
             vanishing_touches: Vec::new(),
             unchecked: Vec::new(),
             short: false,
+            orders: false,
         })
     })
 }
@@ -2298,20 +2312,24 @@ pub fn check_proved(
 /// the edit moves that, every pair of edges and vertices is asked again, and what `base` had there listed. A slit ([`Finding::Slit`]) is
 /// asked of the faces a fold is.
 ///
-/// The radial order ([`Finding::RadialOrder`]) is asked of the edges [`Brep::edges_since`] lists alone. In a cx that
+/// The radial order ([`Finding::RadialOrder`]) is asked of the edges [`Brep::edges_since`] lists, and of an edge of
+/// three fins or more on a face the edit touched where two of its faces leave it in one direction: how far from it
+/// the other edges of its faces stay says how far out its order can be read. In a cx that
 /// does not prove, every other curve edge with two fins or more is listed as owing [`Owed::RadialOrderAtPoint`]
 /// without being asked, as `base`'s check owed it too: [`Findings::is_proved`] is not true for an edge nobody
 /// looked at. In one that proves, `earlier` says what is left of them. An order that rests on an estimated lens is
 /// listed as owing [`Owed::LensBends`] in every mode, asked or not. [`check_feature`] and [`Scope::Full`] ask every
 /// edge.
 ///
-/// `earlier` is what the check of `base` itself found, by any check of this module, and is read in a cx that proves.
-/// With it, each edge the edit left alone whose radial order was open there (undecided, owed or wrong) is listed as
-/// owing [`Owed::RadialOrderAtPoint`], and every other is taken as proved there. Without it one entry, at the outside
-/// region, says that `base`'s orders were not handed over, and [`Findings::is_proved`] is false; the same where
-/// `earlier` has that entry. So a caller that wants a proved body after an edit hands in the earlier result, and one
-/// that checks edit after edit hands on each result to the next. The findings of another body, or of an older state
-/// of `base`, say nothing about `base` and must not be handed in.
+/// `earlier` is what the check of `base` itself found, by [`check`], [`check_proved`], [`check_feature`],
+/// [`check_edit`] or this, and is read in a cx that proves. With it, each edge the edit left alone whose radial order
+/// was open there (undecided, owed or wrong) is listed as owing [`Owed::RadialOrderAtPoint`], and every other is
+/// taken as proved there. Without it one entry, at the outside region, says that `base`'s orders were not handed over
+/// ([`Owed::BaseOrdersNotGiven`]), and [`Findings::is_proved`] is false; the same where `earlier` has that entry, or
+/// is of a check of one part that does not ask the orders ([`gaps`], [`shapes`] and the like). So a caller that wants
+/// a proved body after an edit hands in the earlier result, and one that checks edit after edit hands on each result
+/// to the next. The findings of another body, or of an older state of `base`, say nothing about `base` and must not
+/// be handed in.
 ///
 /// Where `base` has a pair a local edit left undecided ([`Owed::EditPairs`], [`Brep::noted`]), the debt belongs to
 /// the feature that made the pair: a later one does not ask it again, and [`Scope::Full`] does and lists it. So
@@ -2370,7 +2388,7 @@ pub fn check_since(
 /// surfaces `base` has a face on, as [`check_since`] leaves them out.
 /// The records past the ratio limit and the curves' shapes `base` had are told apart, in
 /// [`Findings::carried`].
-/// An edge's radial order is asked where its gaps are; in a cx that does not prove, every other curve edge with two
+/// An edge's radial order is asked where its gaps are, and where [`check_since`] says; in a cx that does not prove, every other curve edge with two
 /// fins or more is listed as owing [`Owed::RadialOrderAtPoint`] unasked, so [`Findings::is_proved`] stays false for
 /// it, and in one that proves `earlier`, what the check of `base` found, says which of them are owed, as for
 /// [`check_since`]: without it the result is not proved. What `base` owes already of an order
@@ -2685,7 +2703,14 @@ fn checked(
         if let Some((base, _)) = since.as_ref().filter(|_| scoped) {
             unchecked.extend(pairs_left(body, base));
         }
-        let changed = only.as_deref().filter(|_| scoped);
+        // `since` is of an edit, under `Scope::Feature` alone
+        let moved = since
+            .as_ref()
+            .filter(|_| scoped)
+            .map(|(_, records)| crate::touched_faces(body, records));
+        let changed = (only.as_deref().zip(moved.as_deref()))
+            .map(|(edges, faces)| radial::asked_since(body, edges, faces));
+        let changed = changed.as_deref();
         let order = radial::run(body, changed, scope, cx.settings.proofs, budget, cx.stop)?;
         if let (Some(asked), true) = (changed, cx.proves()) {
             unchecked.extend(orders_left(body, asked, edit.and_then(|e| e.earlier)));
@@ -2704,11 +2729,6 @@ fn checked(
         {
             flaws = health::less_creases_of(flaws, body, base, budget, cx.stop)?;
         }
-        // `since` is of an edit, under `Scope::Feature` alone
-        let moved = since
-            .as_ref()
-            .filter(|_| scoped)
-            .map(|(_, records)| crate::touched_faces(body, records));
         let edited = match (&since, moved.as_deref(), only.as_deref()) {
             (Some((base, _)), Some(faces), Some(edges)) => {
                 Some(Edited::new(body, base, faces, edges))
@@ -2880,6 +2900,7 @@ fn checked(
             vanishing_touches,
             unchecked,
             short,
+            orders: true,
         })
     })
 }

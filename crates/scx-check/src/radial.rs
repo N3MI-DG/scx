@@ -81,7 +81,7 @@
 
 use core::f64::consts::TAU;
 
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Fin, UseGeom};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId, Fin, UseGeom};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
@@ -1440,11 +1440,30 @@ impl Leaves {
     }
 }
 
+/// The edges of `body` whose radial order an edit can have changed, in id order: `changed`, those it made or changed
+/// ([`Brep::edges_since`]), and each with a tied pair among three fins or more on one of `faces`, the faces it
+/// touched, in id order. Any other order is told by the edge, its fins and their surfaces. A tied one is read in the
+/// ball round the edge that no other boundary of its faces enters ([`sections`], [`sides`]), so a trim made, moved or
+/// taken away beside the edge can change its answer.
+// perf: a look at each edge; the faces' directions at the middle only of those with three fins or more on such a face
+pub(crate) fn asked_since(body: &Brep, changed: &[EdgeId], faces: &[FaceId]) -> Vec<EdgeId> {
+    let zone = body.resolution().zone().mm();
+    let mut out = changed.to_vec();
+    out.extend(
+        body.edges()
+            .filter(|e| e.fins().len() > 2 && changed.binary_search(&e.id()).is_err())
+            .filter(|e| e.fins().any(|f| faces.binary_search(&f.face).is_ok()))
+            .filter(|e| Edgewise::new(*e, zone).is_some_and(|w| w.pairs.iter().any(|p| p.tied())))
+            .map(Edge::id),
+    );
+    out.sort_unstable();
+    out
+}
+
 /// The radial order of every curve edge of `body` with two fins or more, the edges sharing
 /// what is left of `budget` as the gaps do (74 R6).
 ///
-/// With `only`, the edges an edit made or changed ([`Brep::edges_since`]) in id order, those alone are asked: an
-/// edge's order is told by the edge, its fins and their faces. Where `proofs` defers, every other one is listed as
+/// With `only`, the edges whose order an edit can have changed ([`asked_since`]) in id order, those alone are asked. Where `proofs` defers, every other one is listed as
 /// owing [`Owed::RadialOrderAtPoint`] unasked, as the check of the body before owed it too; where it proves, the
 /// caller says what is left of them ([`crate::findings`]'s `orders_left`). An order that rests on an estimated lens is listed as owing [`Owed::LensBends`] under every
 /// mode until its edge is asked again: a debt is not proved for not being asked.
