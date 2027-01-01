@@ -561,10 +561,12 @@ fn an_undecided_order_is_owed_after_an_edit_elsewhere() {
     assert!(orders_owed(&asked).is_empty(), "{:?}", asked.unchecked);
 }
 
-/// What a check of one part found says nothing of the radial orders, so handed in as the earlier result it is as none:
-/// on a body with an undecided order, and on one with nothing open.
+/// What a check that asks less than [`Scope::Feature`] found can't say that nothing is open, so handed in as the
+/// earlier result it is as none, on a body with an undecided order and on one with nothing open: a check of one part,
+/// and one under [`Scope::Import`] or [`Scope::Stitched`], whose own edits hand on the same. One under
+/// [`Scope::Feature`] or [`Scope::Full`] counts, [`scx_check::check_proved`] as [`scx_check::check`].
 #[test]
-fn the_result_of_a_check_of_one_part_hands_over_no_orders() {
+fn the_result_of_a_check_that_asks_less_hands_over_no_orders() {
     let sound = kind(Kind::Block, 0, 1);
     let edge = sound.edges().next().unwrap().id();
     let most = (1..10_000).map(|i| g(f64::from(i) * A / 1e4).abs());
@@ -577,14 +579,30 @@ fn the_result_of_a_check_of_one_part_hands_over_no_orders() {
             let mut scratch = Scratch::default();
             f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
         };
-        for earlier in [
+        let whole = |scope| {
+            [
+                part(&|cx| check(base, cx, scope).unwrap()),
+                part(&|cx| scx_check::check_proved(base, &[], cx, scope).unwrap()),
+                part(&|cx| {
+                    let first = check(base, cx, Scope::Feature).unwrap();
+                    check_edit(base, base, Some(&first), cx, scope).unwrap()
+                }),
+            ]
+        };
+        for earlier in [Scope::Feature, Scope::Full].into_iter().flat_map(whole) {
+            let edited = proving_edit(&after, base, Some(&earlier));
+            assert!(!not_given(&edited), "{:?}", edited.unchecked);
+            assert_eq!(edited.is_proved(), std::ptr::eq(base, &raw const sound));
+        }
+        let less = [Scope::Import, Scope::Stitched].into_iter().flat_map(whole);
+        for earlier in less.chain([
             part(&|cx| scx_check::gaps(base, cx, Scope::Full).unwrap()),
             part(&|cx| scx_check::edge_gaps(base, &[], cx).unwrap()),
             part(&|cx| scx_check::shapes(base, &[], cx).unwrap()),
             part(&|cx| scx_check::faces_cross(base, cx).unwrap()),
             part(&|cx| scx_check::loops_cross(base, cx).unwrap()),
             part(&|cx| scx_check::vertex_clearance(base, cx).unwrap()),
-        ] {
+        ]) {
             let edited = proving_edit(&after, base, Some(&earlier));
             assert!(not_given(&edited), "{:?}", edited.unchecked);
             assert!(!edited.is_proved());

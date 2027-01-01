@@ -1115,9 +1115,10 @@ pub struct Findings {
     /// Whether a question ran out of its share of the budget that `undecided` does not say it
     /// of ([`Findings::ran_short`]).
     short: bool,
-    /// Whether the radial orders were a question of the check: [`gaps`] and the other checks of one part
-    /// do not ask them, so their findings say nothing of them ([`orders_left`]).
-    orders: bool,
+    /// Whether the check asked all that [`Scope::Feature`] asks, so that it can say of a body that nothing is
+    /// open there ([`orders_left`]): not where it was of one part ([`gaps`]), nor under [`Scope::Import`] or
+    /// [`Scope::Stitched`], which do not ask whether a face's own edges cross.
+    own: bool,
 }
 
 impl Findings {
@@ -1190,7 +1191,7 @@ pub fn faces_cross(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckError>
             vanishing_touches: crossed.touches,
             unchecked: listed(crossed.owed),
             short: false,
-            orders: false,
+            own: false,
         })
     })
 }
@@ -1235,7 +1236,7 @@ pub fn faces_cross_new(
             vanishing_touches: crossed.touches,
             unchecked: listed(crossed.owed),
             short: false,
-            orders: false,
+            own: false,
         })
     })
 }
@@ -1353,7 +1354,7 @@ pub fn faces_cross_since(
             vanishing_touches: crossed.touches,
             unchecked: listed(crossed.owed),
             short: false,
-            orders: false,
+            own: false,
         })
     })
 }
@@ -1417,7 +1418,7 @@ pub fn faces_cross_of_capped(
             vanishing_touches: crossed.touches,
             unchecked: listed(crossed.owed),
             short: false,
-            orders: false,
+            own: false,
         })
     })
 }
@@ -1467,7 +1468,7 @@ pub fn faces_cross_lifted(
             vanishing_touches: crossed.touches,
             unchecked: listed(crossed.owed),
             short: false,
-            orders: false,
+            own: false,
         })
     })?;
     Ok(lic.unproved(found))
@@ -1520,7 +1521,7 @@ pub fn faces_cross_except(
             vanishing_touches: crossed.touches,
             unchecked: listed(crossed.owed),
             short: false,
-            orders: false,
+            own: false,
         })
     })
 }
@@ -1557,7 +1558,7 @@ pub fn loops_cross(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckError>
             vanishing_touches: Vec::new(),
             unchecked: Vec::new(),
             short,
-            orders: false,
+            own: false,
         })
     })
 }
@@ -1815,8 +1816,7 @@ fn pairs_left(body: &Brep, base: &Brep) -> Vec<(Entity, Owed)> {
 /// check of the body before found, each of those edges whose order was left open there: undecided, owed or wrong.
 /// Without it nobody can say which those are, and one entry at the outside region says so
 /// ([`Owed::BaseOrdersNotGiven`]); so it does where `earlier` has that entry itself, or is of a
-/// check that does not ask the orders. Nothing where every such edge is
-/// asked.
+/// check that asked less than [`Scope::Feature`] does. Nothing where every such edge is asked.
 // perf: one pass over the edges, no geometry
 fn orders_left(body: &Brep, asked: &[EdgeId], earlier: Option<&Findings>) -> Vec<(Entity, Owed)> {
     let Some(owed) = ORDER_OWED.deferred() else {
@@ -1832,7 +1832,7 @@ fn orders_left(body: &Brep, asked: &[EdgeId], earlier: Option<&Findings>) -> Vec
     }
     let mut open: BTreeSet<EdgeId> = BTreeSet::new();
     let handed = earlier
-        .is_some_and(|f| f.orders && !f.unchecked.iter().any(|x| x.1 == Owed::BaseOrdersNotGiven));
+        .is_some_and(|f| f.own && !f.unchecked.iter().any(|x| x.1 == Owed::BaseOrdersNotGiven));
     if let Some(f) = earlier {
         open.extend(f.undecided.iter().filter_map(|u| match u {
             Undecided::RadialOrder { edge, .. } => Some(*edge),
@@ -1966,7 +1966,7 @@ pub fn gaps(body: &Brep, cx: &mut Cx<'_>, scope: Scope) -> Result<Findings, Chec
             vanishing_touches: Vec::new(),
             unchecked: on_estimates(body),
             short: false,
-            orders: false,
+            own: false,
         })
     })
 }
@@ -1998,7 +1998,7 @@ pub fn edge_gaps(body: &Brep, edges: &[EdgeId], cx: &mut Cx<'_>) -> Result<Findi
             vanishing_touches: Vec::new(),
             unchecked: Vec::new(),
             short: false,
-            orders: false,
+            own: false,
         })
     })
 }
@@ -2061,7 +2061,7 @@ pub fn shapes(body: &Brep, edges: &[EdgeId], cx: &mut Cx<'_>) -> Result<Findings
             vanishing_touches: Vec::new(),
             unchecked,
             short: false,
-            orders: false,
+            own: false,
         })
     })
 }
@@ -2204,7 +2204,7 @@ pub fn tube_clearance(
             vanishing_touches: Vec::new(),
             unchecked: Vec::new(),
             short: false,
-            orders: false,
+            own: false,
         })
     })
 }
@@ -2242,7 +2242,7 @@ pub fn vertex_clearance(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckE
             vanishing_touches: Vec::new(),
             unchecked: Vec::new(),
             short: false,
-            orders: false,
+            own: false,
         })
     })
 }
@@ -2322,14 +2322,15 @@ pub fn check_proved(
 /// edge.
 ///
 /// `earlier` is what the check of `base` itself found, by [`check`], [`check_proved`], [`check_feature`],
-/// [`check_edit`] or this, and is read in a cx that proves. With it, each edge the edit left alone whose radial order
-/// was open there (undecided, owed or wrong) is listed as owing [`Owed::RadialOrderAtPoint`], and every other is
-/// taken as proved there. Without it one entry, at the outside region, says that `base`'s orders were not handed over
-/// ([`Owed::BaseOrdersNotGiven`]), and [`Findings::is_proved`] is false; the same where `earlier` has that entry, or
-/// is of a check of one part that does not ask the orders ([`gaps`], [`shapes`] and the like). So a caller that wants
-/// a proved body after an edit hands in the earlier result, and one that checks edit after edit hands on each result
-/// to the next. The findings of another body, or of an older state of `base`, say nothing about `base` and must not
-/// be handed in.
+/// [`check_edit`] or this under [`Scope::Feature`] or [`Scope::Full`], and is read in a cx that proves. With it,
+/// each edge the edit left alone whose radial order was open there (undecided, owed or wrong) is listed as owing
+/// [`Owed::RadialOrderAtPoint`], and every other is taken as proved there. Without it one entry, at the outside
+/// region, says that `base`'s orders were not handed over ([`Owed::BaseOrdersNotGiven`]), and
+/// [`Findings::is_proved`] is false; the same where `earlier` has that entry, or is of a check that asked less: one
+/// of one part ([`gaps`], [`shapes`] and the like), or one under [`Scope::Import`] or [`Scope::Stitched`], which do
+/// not ask whether a face's own edges cross. So a caller that wants a proved body after an edit hands in the
+/// earlier result, and one that checks edit after edit hands on each result to the next. The findings of another
+/// body, or of an older state of `base`, say nothing about `base` and must not be handed in.
 ///
 /// Where `base` has a pair a local edit left undecided ([`Owed::EditPairs`], [`Brep::noted`]), the debt belongs to
 /// the feature that made the pair: a later one does not ask it again, and [`Scope::Full`] does and lists it. So
@@ -2900,7 +2901,7 @@ fn checked(
             vanishing_touches,
             unchecked,
             short,
-            orders: true,
+            own: scope.own_result(),
         })
     })
 }
