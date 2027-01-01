@@ -207,7 +207,7 @@ fn a_slit_is_listed_at_the_edits_that_touch_its_face() {
         let (settings, stop) = (Settings::new(), Stop::new());
         let (mut one, mut two) = (Scratch::default(), Scratch::default());
         let mut cx = Cx::new(&doc, &settings, &mut one, &stop, &NoTrace);
-        let edited = check_edit(&after, &base, &mut cx, Scope::Feature).unwrap();
+        let edited = check_edit(&after, &base, None, &mut cx, Scope::Feature).unwrap();
         let mut cx = Cx::new(&doc, &settings, &mut two, &stop, &NoTrace);
         let feature = check_feature(&after, &base, &[], &mut cx).unwrap();
         assert_eq!(of(&feature), all);

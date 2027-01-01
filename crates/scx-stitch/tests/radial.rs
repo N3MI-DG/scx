@@ -184,9 +184,12 @@ fn an_estimated_lens_is_owed_after_an_edit_elsewhere() {
         let mut cx = Cx::new(&doc, &settings, &mut a, &stop, &NoTrace);
         let before = scx_check::check(&base, &mut cx, Scope::Feature).unwrap();
         let mut cx = Cx::new(&doc, &settings, &mut b, &stop, &NoTrace);
-        let edited = scx_check::check_edit(&after, &base, &mut cx, Scope::Feature).unwrap();
+        let edited =
+            scx_check::check_edit(&after, &base, Some(&before), &mut cx, Scope::Feature).unwrap();
         let mut cx = Cx::new(&doc, &settings, &mut c, &stop, &NoTrace);
-        let since = scx_check::check_since(&after, &base, &[], &mut cx, Scope::Feature).unwrap();
+        let since =
+            scx_check::check_since(&after, &base, Some(&before), &[], &mut cx, Scope::Feature)
+                .unwrap();
         for found in [before, edited, since] {
             let owed = (scx_brep::Entity::Edge(edge), Owed::LensBends);
             assert!(

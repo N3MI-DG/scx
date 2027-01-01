@@ -248,7 +248,7 @@ pub(super) fn stays_solid(
         return Ok(());
     }
     let found = asked(budget, cx, |cx| {
-        check_since(made, body, &[], cx, Scope::Feature)
+        check_since(made, body, None, &[], cx, Scope::Feature)
     })?;
     let mut faults = found.list.iter().filter(|f| !is_kink(f)).peekable();
     let mut open = false;

@@ -432,10 +432,10 @@ fn an_edge_the_edit_left_alone_is_owed_and_not_asked() {
         for proofs in Proofs::ALL {
             let plain = with(&b, proofs, &|cx| check(&b, cx, Scope::Feature).unwrap());
             let edited = with(&b, proofs, &|cx| {
-                check_edit(&b, &base, cx, Scope::Feature).unwrap()
+                check_edit(&b, &base, None, cx, Scope::Feature).unwrap()
             });
             let since = with(&b, proofs, &|cx| {
-                check_since(&b, &base, &[], cx, Scope::Feature).unwrap()
+                check_since(&b, &base, None, &[], cx, Scope::Feature).unwrap()
             });
             let feature = with(&b, proofs, &|cx| check_feature(&b, &base, &[], cx).unwrap());
             // the check of the whole finds the swap, so an edge that is asked shows it
@@ -453,14 +453,146 @@ fn an_edge_the_edit_left_alone_is_owed_and_not_asked() {
                 };
                 assert_eq!(order_findings(scoped), expected, "{proofs:?} {asked}");
                 if proofs.proves() {
-                    assert!(owing(scoped).is_empty(), "{:?}", scoped.unchecked);
+                    // one entry for the orders of `base` that were not handed over
+                    assert!(matches!(owing(scoped)[..], [Entity::Region(_)]));
                 } else {
                     assert_eq!(owing(scoped), every, "{proofs:?}");
-                    assert!(!scoped.is_proved(), "{proofs:?}");
                 }
+                assert!(!scoped.is_proved(), "{proofs:?}");
             }
         }
     }
+}
+
+/// `b` checked as an edit of `base`, proving, by both checks of an edit, which say the same of the radial orders.
+fn proving_edit(b: &Brep, base: &Brep, earlier: Option<&Findings>) -> Findings {
+    let doc = Document::with_resolution(b.resolution());
+    let (settings, stop) = (Settings::new(), Stop::new());
+    let (mut one, mut two) = (Scratch::default(), Scratch::default());
+    let mut cx = Cx::new(&doc, &settings, &mut one, &stop, &NoTrace);
+    assert!(cx.proves());
+    let edited = check_edit(b, base, earlier, &mut cx, Scope::Feature).unwrap();
+    let mut cx = Cx::new(&doc, &settings, &mut two, &stop, &NoTrace);
+    let since = check_since(b, base, earlier, &[], &mut cx, Scope::Feature).unwrap();
+    assert_eq!(orders_owed(&edited), orders_owed(&since));
+    assert_eq!(edited.is_proved(), since.is_proved());
+    edited
+}
+
+/// The entities listed as owing a radial order.
+fn orders_owed(f: &Findings) -> Vec<scx_brep::Entity> {
+    let of = |x: &&(scx_brep::Entity, Owed)| x.1 == Owed::RadialOrderAtPoint;
+    f.unchecked.iter().filter(of).map(|x| x.0).collect()
+}
+
+/// `b` with `edge`'s record widened to `mm`.
+fn recorded(b: &Brep, edge: EdgeId, mm: f64) -> Brep {
+    let mut d = b.edit();
+    d.edge_mut(edge).unwrap().accuracy = Some(Arc::new(Recorded {
+        acc: Accuracy::new(Length::from_mm(mm)).unwrap(),
+        basis: Basis::Measured,
+    }));
+    finish(d)
+}
+
+/// An edge of `b` that shares no vertex with `edge`.
+fn away_from(b: &Brep, edge: EdgeId) -> EdgeId {
+    let ends = b.edge(edge).unwrap().ends();
+    let clear = |e: &scx_brep::Edge<'_>| e.ends().iter().all(|v| !ends.contains(v));
+    b.edges().find(clear).unwrap().id()
+}
+
+/// Two faces that come together at one point of their edge and part again: the check cannot decide their order, and
+/// the body owes nothing else. After an edit elsewhere it is not asked again, and the result is not proved: with the
+/// earlier result that edge alone is owed, without it the body's one entry says that it was not handed over. The same
+/// holds over a second edit, and where the earlier result is one that does not prove. An edit of the edge asks it.
+#[test]
+fn an_undecided_order_is_owed_after_an_edit_elsewhere() {
+    use scx_brep::Entity;
+    let body = kind(Kind::Block, 0, 1);
+    let edge = body.edges().next().unwrap().id();
+    let most = (1..10_000).map(|i| g(f64::from(i) * A / 1e4).abs());
+    let base = swapped_by(&body, edge, 1.0 / most.fold(0.0, f64::max));
+    let before = found(&base, Scope::Feature);
+    let open = order_undecided(&before);
+    assert!(
+        matches!(open[..], [Undecided::RadialOrder { edge: e, .. }] if e == edge),
+        "{open:?}"
+    );
+    assert_eq!(before.undecided.len(), 1, "{:?}", before.undecided);
+    assert!(before.list.is_empty() && before.unchecked.is_empty());
+
+    let away = away_from(&base, edge);
+    let after = recorded(&base, away, 2e-5);
+    let with = proving_edit(&after, &base, Some(&before));
+    assert!(with.is_clean(), "{:?} {:?}", with.list, with.undecided);
+    assert_eq!(
+        with.unchecked,
+        [(Entity::Edge(edge), Owed::RadialOrderAtPoint)]
+    );
+    assert!(!with.is_proved());
+    let without = proving_edit(&after, &base, None);
+    assert!(without.is_clean());
+    assert!(
+        matches!(without.unchecked[..], [(Entity::Region(r), Owed::RadialOrderAtPoint)]
+            if after.region(r).unwrap().is_outside()),
+        "{:?}",
+        without.unchecked
+    );
+    assert!(!without.is_proved());
+
+    // handed on to a second edit, each keeps what it owes
+    let again = recorded(&after, away, 3e-5);
+    for earlier in [&with, &without] {
+        let next = proving_edit(&again, &after, Some(earlier));
+        assert_eq!(next.unchecked, earlier.unchecked);
+    }
+    // an edit of the edge itself asks it again
+    let asked = proving_edit(&recorded(&after, edge, 2e-5), &after, Some(&with));
+    assert_eq!(order_undecided(&asked).len(), 1);
+    assert!(orders_owed(&asked).is_empty(), "{:?}", asked.unchecked);
+}
+
+/// A body with nothing left open is proved after an edit once its own result is handed in, and is not without it.
+/// A result that does not prove leaves every edge the edit left alone owed, and an order found wrong stays owed too.
+#[test]
+fn a_proved_body_is_proved_after_an_edit_with_its_earlier_result() {
+    use scx_brep::Entity;
+    let base = kind(Kind::Block, 0, 1);
+    let edge = base.edges().next().unwrap().id();
+    let away = away_from(&base, edge);
+    let after = recorded(&base, away, 2e-5);
+    let before = found(&base, Scope::Full);
+    assert!(before.is_proved());
+    let with = proving_edit(&after, &base, Some(&before));
+    assert!(with.is_proved(), "{with:?}");
+    let without = proving_edit(&after, &base, None);
+    assert!(without.is_clean() && !without.is_proved());
+    assert!(matches!(orders_owed(&without)[..], [Entity::Region(_)]));
+    // and on to a second edit
+    let again = recorded(&after, away, 3e-5);
+    assert!(proving_edit(&again, &after, Some(&with)).is_proved());
+
+    let doc = Document::with_resolution(base.resolution());
+    let settings = Settings::new().with_proofs(Proofs::Sample);
+    let (stop, mut scratch) = (Stop::new(), Scratch::default());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let sampled = check(&base, &mut cx, Scope::Feature).unwrap();
+    let changed = after.edges_since(&base, &after.changed_since(&base).unwrap());
+    let alone: Vec<Entity> = (after.edges().map(scx_brep::Edge::id))
+        .filter(|e| !changed.contains(e))
+        .map(Entity::Edge)
+        .collect();
+    let from_sampled = proving_edit(&after, &base, Some(&sampled));
+    assert_eq!(orders_owed(&from_sampled), alone);
+    assert!(!from_sampled.is_proved());
+
+    let wrong = swapped(&base, edge);
+    let earlier = found(&wrong, Scope::Feature);
+    assert_eq!(order_findings(&earlier).len(), 1);
+    let edited = proving_edit(&recorded(&wrong, away, 2e-5), &wrong, Some(&earlier));
+    assert_eq!(orders_owed(&edited), [Entity::Edge(edge)]);
+    assert!(!edited.is_proved());
 }
 
 #[test]

@@ -1294,10 +1294,12 @@ fn a_pair_left_undecided_is_not_proved_by_an_edit_elsewhere() {
                     ))
                 };
                 let before = ask(&|cx| scx_check::check(&base, cx, Scope::Full).unwrap());
-                let edited =
-                    ask(&|cx| scx_check::check_edit(&after, &base, cx, Scope::Feature).unwrap());
+                let edited = ask(&|cx| {
+                    scx_check::check_edit(&after, &base, Some(&before), cx, Scope::Feature).unwrap()
+                });
                 let since = ask(&|cx| {
-                    scx_check::check_since(&after, &base, &[], cx, Scope::Feature).unwrap()
+                    scx_check::check_since(&after, &base, Some(&before), &[], cx, Scope::Feature)
+                        .unwrap()
                 });
                 let whole = ask(&|cx| scx_check::check(&after, cx, Scope::Full).unwrap());
                 for found in [&before, &edited, &since, &whole] {
